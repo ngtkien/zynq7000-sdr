@@ -49,6 +49,9 @@ snapshot (HTML + assets). Open the `index.html`-equivalent file listed.
 
 ## 3. `repos/` — Source trees (the real "docs" for hacking)
 
+The trees are upstream checkouts and stay out of this git repo. `repos.manifest.json`
+pins each URL and commit. Recreate or refresh them with `docs/scripts/sync-repos.py`.
+
 ### `open-sdr/` (all shallow clones, `--depth 1`)
 
 | Repo | Purpose | Where the docs are |
@@ -64,8 +67,8 @@ snapshot (HTML + assets). Open the `index.html`-equivalent file listed.
 
 | Repo | Checkout scope | Key paths |
 |------|----------------|-----------|
-| `linux/` | `--filter=blob:none` + sparse: `drivers/iio`, `Documentation`, `devicetree/bindings/iio`, `arch/arm/boot/dts` | `drivers/iio/adc/ad9361.c`, `ad9361_conv.c` — the kernel driver |
-| `hdl/` | sparse: `projects/fmcomms2`, `projects/common/zed`, `library`, `docs` | `projects/fmcomms2/zed/` — **your exact ref design** (`system_bd.tcl`, `system_top.v`); `library/axi_ad9361/`; `docs/` |
+| `linux/` | `--filter=blob:none` + sparse cone: `Documentation`, `arch/arm/boot/dts`, `devicetree/bindings/iio`, `drivers/iio/{adc,amplifiers,frequency}` | `drivers/iio/adc/ad9361.c`, `ad9361_conv.c` — the kernel driver |
+| `hdl/` | `--filter=blob:none`, Git LFS for images | `projects/fmcomms2/zed/` — **your exact ref design** (`system_bd.tcl`, `system_top.v`); `library/axi_ad9361/`; `docs/` |
 | `libiio/`, `iio-oscilloscope/` | full | IIO userspace lib + oscilloscope app |
 | `libad9361-iio/` | full | AD9361-specific IIO lib: FIR filter design, MCS sync |
 | `no-OS/` | full | `drivers/rf-transceiver/ad9361/` — bare-metal driver (best register-level reference alongside UG-671) |

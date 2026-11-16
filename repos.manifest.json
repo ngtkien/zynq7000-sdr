@@ -1,0 +1,121 @@
+{
+  "note": "Pins for repos/. The trees stay untracked. Recreate them with docs/scripts/sync-repos.py.",
+  "repos": [
+    {
+      "path": "repos/open-sdr/openwifi",
+      "url": "https://github.com/open-sdr/openwifi",
+      "commit": "9d4d1b0030df7756a2cf99458f970af7cb66f53f",
+      "branch": "master",
+      "depth": 1
+    },
+    {
+      "path": "repos/open-sdr/openwifi-hw",
+      "url": "https://github.com/open-sdr/openwifi-hw",
+      "commit": "fa6c89687e4637f07adbfb41299056b6d18fd80e",
+      "branch": "master",
+      "depth": 1
+    },
+    {
+      "path": "repos/open-sdr/openwifi-hw-img",
+      "url": "https://github.com/open-sdr/openwifi-hw-img",
+      "commit": "64f27c5f897a807cf58fc383dd4b08c728abc07c",
+      "branch": "master",
+      "depth": 1
+    },
+    {
+      "path": "repos/open-sdr/openofdm",
+      "url": "https://github.com/open-sdr/openofdm",
+      "commit": "2f0e0ba95385affa426dc11eba6effab37b8778b",
+      "branch": "master",
+      "depth": 1
+    },
+    {
+      "path": "repos/open-sdr/openwrt-openwifi",
+      "url": "https://github.com/open-sdr/openwrt-openwifi",
+      "commit": "042afe1f3df558ce3ec4584d3999ef7b56e38a8a",
+      "branch": "main",
+      "depth": 1
+    },
+    {
+      "path": "repos/open-sdr/openwrt-openwifi-packages-feed",
+      "url": "https://github.com/open-sdr/openwrt-openwifi-packages-feed",
+      "commit": "6bb5043fe6909ac88e36fa8f74d59e1a23f92f1f",
+      "branch": "main",
+      "depth": 1
+    },
+    {
+      "path": "repos/openwifi-community-wiki",
+      "url": "https://github.com/thomas-montano/OpenWifi-Wiki",
+      "commit": "024a741298593b5ba9025e4cf8abbdd74dfeb36d",
+      "branch": "master",
+      "depth": 1
+    },
+    {
+      "path": "repos/analogdevicesinc/linux",
+      "url": "https://github.com/analogdevicesinc/linux",
+      "commit": "22534a028813fc8e9f283b0b52dce09b05df6387",
+      "branch": "main",
+      "depth": 1,
+      "filter": "blob:none",
+      "sparse": [
+        "Documentation",
+        "arch/arm/boot/dts",
+        "devicetree/bindings/iio",
+        "drivers/iio/adc",
+        "drivers/iio/amplifiers",
+        "drivers/iio/frequency"
+      ]
+    },
+    {
+      "path": "repos/analogdevicesinc/hdl",
+      "url": "https://github.com/analogdevicesinc/hdl",
+      "commit": "745e174d911199ecf0187faa197d7890df4f3502",
+      "branch": "main",
+      "depth": 1,
+      "filter": "blob:none",
+      "lfs": true
+    },
+    {
+      "path": "repos/analogdevicesinc/libiio",
+      "url": "https://github.com/analogdevicesinc/libiio",
+      "commit": "a0cd13c889ea2359568389d38e4efa6f92b9c64c",
+      "branch": "main",
+      "depth": 1
+    },
+    {
+      "path": "repos/analogdevicesinc/libad9361-iio",
+      "url": "https://github.com/analogdevicesinc/libad9361-iio",
+      "commit": "7d8e7cadd07636cafb7a87d6bcdcc4dd4fcca9b3",
+      "branch": "main",
+      "depth": 1
+    },
+    {
+      "path": "repos/analogdevicesinc/iio-oscilloscope",
+      "url": "https://github.com/analogdevicesinc/iio-oscilloscope",
+      "commit": "6b12baa36787db44a9f18a24026352f5dad1fc37",
+      "branch": "main",
+      "depth": 1
+    },
+    {
+      "path": "repos/analogdevicesinc/no-OS",
+      "url": "https://github.com/analogdevicesinc/no-OS",
+      "commit": "b87ffaf4f8e1fb6d1d6e1ab004507bcdf895d7ba",
+      "branch": "main",
+      "depth": 1
+    },
+    {
+      "path": "repos/analogdevicesinc/pyadi-iio",
+      "url": "https://github.com/analogdevicesinc/pyadi-iio",
+      "commit": "3029b4bcc770998ce59163ebaf63475f1956947c",
+      "branch": "main",
+      "depth": 1
+    },
+    {
+      "path": "repos/analogdevicesinc/TransceiverToolbox",
+      "url": "https://github.com/analogdevicesinc/TransceiverToolbox",
+      "commit": "fbbe2831f9c6cfd02ae01b7992a2ade0fa439122",
+      "branch": "main",
+      "depth": 1
+    }
+  ]
+}

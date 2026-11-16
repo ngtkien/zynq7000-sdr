@@ -7,6 +7,7 @@ stay free of lab secrets and of other people's source trees.
 ## What this git repo tracks
 
 - `INDEX.md`, the guides under `docs/*.md`, and `docs/scripts/`
+- `repos.manifest.json`, the pin file for the upstream checkouts
 - `.cursor/rules/` and `.cursor/skills/`
 - This policy
 
