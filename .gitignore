@@ -1,0 +1,40 @@
+# Third-party clones and redistributed manuals stay on disk.
+# They have their own upstream git history and are not part of this repo.
+/repos/
+/docs/pdf/
+/docs/wiki/
+
+# Generated hardware and build output
+*.bit
+*.xsa
+*.hdf
+*.ltx
+*.xpr
+*.jou
+*.str
+/build/
+/output/
+*.o
+*.ko
+*.elf
+*.bin
+*.img
+*.ub
+*.wic
+
+# Secrets and credentials
+.env
+.env.*
+*.pem
+*.key
+id_rsa
+id_ed25519
+id_ed25519_*
+*.lic
+*license*.dat
+.secrets/
+
+# Editor and OS
+.DS_Store
+*~
+*.swp

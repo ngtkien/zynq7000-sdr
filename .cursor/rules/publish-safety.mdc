@@ -1,0 +1,21 @@
+---
+description: Keep commits free of lab secrets and keep shared build hosts on open-source tools
+alwaysApply: true
+---
+
+# Publish safety
+
+This repo may be pushed later. `SECURITY.md` is the policy.
+
+- Track guides, scripts, and this policy. Leave `repos/`, `docs/pdf/`, `docs/wiki/`, bitstreams, XSA/HDF files, and SD images untracked.
+- Never stage license files, license-server addresses, private keys, tokens, or `.env` files.
+- After `git add` and before `git commit`, run `.cursor/skills/publish-safety/scripts/scan-staged.sh`. Do not commit if it fails.
+- On shared lab hosts, build with `docs/scripts/build-zedboard-sd-image.sh` only. Do not run Vivado, Vitis, PetaLinux, `xsct`, or `bootgen`, and do not pass a license file or license server.
+
+```bash
+# Bad: sources a commercial tool on a lab host
+source /opt/xilinx/Vivado/2022.2/settings64.sh
+
+# Good: open-source image build
+docs/scripts/build-zedboard-sd-image.sh "$HOME/zedboard-sd-image"
+```
