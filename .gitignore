@@ -25,6 +25,7 @@
 # Secrets and credentials
 .env
 .env.*
+/build-machine.env
 *.pem
 *.key
 id_rsa

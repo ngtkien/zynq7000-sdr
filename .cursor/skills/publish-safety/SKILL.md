@@ -22,11 +22,11 @@ Follow `SECURITY.md`. This skill is the check to run, not a second policy.
 
 4. Read the staged diff yourself for hostnames tied to a license server, passwords, and tokens. The scanner does not see every secret shape.
 
-## Lab hosts
+## Image builds
 
-Use `docs/scripts/build-zedboard-sd-image.sh`. That script clones Buildroot and builds `zynq_zed_defconfig`.
+Use `docs/scripts/build-kuiper.sh` for the AD9361/openwifi card and `docs/scripts/build-petalinux.sh` for the PetaLinux console image. Do not start a Buildroot image for this board.
 
-Do not source or execute Vivado, Vitis, PetaLinux, `xsct`, or `bootgen`. Do not print or copy a license file or a license-server address into the repo, the script, or the shell history of the command you run.
+Load paths from `build-machine.env`. In anything that is committed or printed as a log, call the host `<build-machine>`. Do not print or copy a hostname, license file, or license-server address into the repo or a script.
 
 ## If the scanner fails
 

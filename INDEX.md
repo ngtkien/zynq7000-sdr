@@ -99,7 +99,7 @@ Note: `hdl` uses git-lfs — installed locally at `~/.local/bin/git-lfs`.
 1. `docs/pdf/ZedBoard_Getting_Started.pdf` + `ZedBoard_HW_UG_v2_2.pdf` — board basics, FMC/jumper settings.
 2. `docs/wiki/analog/fmcomms3-ebz/` + `ad-fmcomms2-ebz/` — the FMC card.
 3. `repos/open-sdr/openwifi/README.md` → `doc/img_build_instruction/kuiper.md` — SD image + driver build (or use a prebuilt image + `openwifi-hw-img/boards/zed_fmcs2/`).
-4. `docs/scripts/build-zedboard-sd-image.sh` — open-source ZedBoard SD image (Buildroot). This is the build to run on shared hosts. `docs/petalinux-zynq7020-quickstart.md` is the PetaLinux 2022.2 recipe for a workstation that already has those tools.
+4. `docs/scripts/build-kuiper.sh` for the AD9361/openwifi card, or `docs/scripts/build-petalinux.sh` for a PetaLinux 2022.2 console image. Details in `docs/petalinux-zynq7020-quickstart.md`.
 5. `docs/pdf/AD9361_datasheet_RevG.pdf` → `UG-570` for theory; keep `UG-671` + `no-OS/drivers/rf-transceiver/ad9361/` open when touching registers.
 6. `docs/pdf/openwifi_VTC2020_paper.pdf` + `doc/app_notes/` — architecture deep-dive, then CSI/IQ/radar recipes.
 7. `docs/pdf/Zynq-7000_TRM_UG585.pdf` — PS/PL, DMA, interrupts reference while hacking FPGA/driver.
@@ -108,8 +108,6 @@ Note: `hdl` uses git-lfs — installed locally at `~/.local/bin/git-lfs`.
 
 | Path | Doc | What it boots |
 |------|-----|----------------|
-| ADI Kuiper (the openwifi path) | `repos/open-sdr/openwifi/doc/img_build_instruction/kuiper.md` | Full `sdr0` stack on `zed_fmcs2` |
+| ADI Kuiper (the openwifi path) | `docs/scripts/build-kuiper.sh` and `repos/open-sdr/openwifi/doc/img_build_instruction/kuiper.md` | Full `sdr0` stack on `zed_fmcs2`. Needs a mounted Kuiper card and Vitis 2022.2 |
+| PetaLinux 2022.2 console | `docs/scripts/build-petalinux.sh` and `docs/petalinux-zynq7020-quickstart.md` | `BOOT.BIN` + `image.ub` from the `zed_fmcs2` XSA. Serial and Ethernet. No AD9361 driver |
 | OpenWrt | `repos/open-sdr/openwifi/doc/img_build_instruction/openwrt/README.md` | openwifi on OpenWrt |
-| Buildroot | `repos/open-sdr/openwifi/doc/img_build_instruction/buildroot/README.md` | openwifi on Buildroot (U-Boot SPL `BOOT.BIN`, not an FSBL composite) |
-| Open-source ZedBoard SD image | `docs/scripts/build-zedboard-sd-image.sh` | Buildroot `zynq_zed_defconfig`: U-Boot SPL `boot.bin`, `uImage`, `system.dtb`, ext4 root. Serial console on `ttyPS0`. No AD9361 driver |
-| PetaLinux 2022.2 quick sample | `docs/petalinux-zynq7020-quickstart.md` | Workstation recipe only. Shared lab hosts use the Buildroot script |

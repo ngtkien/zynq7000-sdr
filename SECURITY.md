@@ -20,15 +20,17 @@ stay free of lab secrets and of other people's source trees.
 - License files, license-server addresses, SSH private keys, tokens, and
   `.env` files.
 
-## Lab build hosts
+## Image builds
 
-Builds on shared machines such as `kien-172` use open-source tools only:
-Buildroot, U-Boot, and the Linux kernel from their public git trees.
+The supported ZedBoard images are:
 
-Do not run Vivado, Vitis, PetaLinux, `xsct`, or `bootgen` on those hosts.
-Do not read a license file or point a tool at a license server.
+- `docs/scripts/build-kuiper.sh` — ADI Kuiper card for `zed_fmcs2` (needs Vitis 2022.2)
+- `docs/scripts/build-petalinux.sh` — PetaLinux 2022.2 console image (needs PetaLinux and Vivado 2022.2)
 
-The SD-image script is `docs/scripts/build-zedboard-sd-image.sh`.
+Do not start a Buildroot image build for this board. Tool paths and the
+build host live in `build-machine.env` (see `build-machine.env.example`).
+Logs name that host `<build-machine>`. Do not copy a license file or a
+license-server address into the repo.
 
 ## Before every commit
 

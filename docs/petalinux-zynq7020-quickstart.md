@@ -9,11 +9,10 @@ PetaLinux kernel, so it does not bring up `sdr0`, the AD9361 IIO driver, or
 the openwifi kernel module. For that path use
 `repos/open-sdr/openwifi/doc/img_build_instruction/kuiper.md`.
 
-Shared lab hosts, including `kien-172`, do not run this PetaLinux flow.
-Build the open-source SD image with `docs/scripts/build-zedboard-sd-image.sh`
-(Buildroot `zynq_zed_defconfig`). That script never calls Vivado, Vitis,
-PetaLinux, `xsct`, or `bootgen`. The steps below are for a workstation
-where PetaLinux 2022.2 is already installed.
+Run it with `docs/scripts/build-petalinux.sh` on a machine that already has
+PetaLinux 2022.2 and Vivado 2022.2. The radio image is
+`docs/scripts/build-kuiper.sh`. The steps below are what that PetaLinux
+script does.
 
 ## What you are building against
 

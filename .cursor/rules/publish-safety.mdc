@@ -10,12 +10,11 @@ This repo may be pushed later. `SECURITY.md` is the policy.
 - Track guides, scripts, and this policy. Leave `repos/`, `docs/pdf/`, `docs/wiki/`, bitstreams, XSA/HDF files, and SD images untracked.
 - Never stage license files, license-server addresses, private keys, tokens, or `.env` files.
 - After `git add` and before `git commit`, run `.cursor/skills/publish-safety/scripts/scan-staged.sh`. Do not commit if it fails.
-- On shared lab hosts, build with `docs/scripts/build-zedboard-sd-image.sh` only. Do not run Vivado, Vitis, PetaLinux, `xsct`, or `bootgen`, and do not pass a license file or license server.
+- Supported image builds are `docs/scripts/build-kuiper.sh` and `docs/scripts/build-petalinux.sh`. Do not start a Buildroot image for this board.
+- Read tool paths from `build-machine.env`. In logs and docs, call the host `<build-machine>`. Do not write a hostname, license file, or license-server address into the repo.
 
 ```bash
-# Bad: sources a commercial tool on a lab host
-source /opt/xilinx/Vivado/2022.2/settings64.sh
-
-# Good: open-source image build
-docs/scripts/build-zedboard-sd-image.sh "$HOME/zedboard-sd-image"
+cp build-machine.env.example build-machine.env
+docs/scripts/build-kuiper.sh
+docs/scripts/build-petalinux.sh
 ```
