@@ -9,9 +9,9 @@ PetaLinux kernel, so it does not bring up `sdr0`, the AD9361 IIO driver, or
 the openwifi kernel module. For that path use
 `repos/open-sdr/openwifi/doc/img_build_instruction/kuiper.md`.
 
-Run it with `docs/scripts/build-petalinux.sh` on a machine that already has
+Run it with `scripts/build-petalinux.sh` on a machine that already has
 PetaLinux 2022.2 and Vivado 2022.2. The radio image is
-`docs/scripts/build-kuiper.sh`. The steps below are what that PetaLinux
+`scripts/build-kuiper.sh`. The steps below are what that PetaLinux
 script does.
 
 ## What you are building against
@@ -142,7 +142,11 @@ from this XSA + initramfs).
 
 ## 5. SD card
 
-One partition is enough for this initramfs sample.
+On a Linux host with the card in a USB reader (board powered off), use
+`scripts/sdcard-setup.sh` and `docs/sdcard-flash.md` to copy
+`output/petalinux` or `output/kuiper` onto the BOOT partition.
+
+One partition is enough for this initramfs-only sample.
 
 1. Partition a card (8 GB is plenty) with a single FAT32 partition, type `c`
    or `0c`, boot flag set. Label it `BOOT`.
