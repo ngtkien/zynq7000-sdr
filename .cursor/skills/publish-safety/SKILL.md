@@ -24,7 +24,7 @@ Follow `SECURITY.md`. This skill is the check to run, not a second policy.
 
 ## Image builds
 
-Use `scripts/build-kuiper.sh` for the AD9361/openwifi card and `scripts/build-petalinux.sh` for the PetaLinux console image. Do not start a Buildroot image for this board.
+Use `scripts/adi-kuiper-linux.sh` for the self-built ADI Linux/openwifi card artifacts. Do not start a Buildroot image for this board.
 
 Load paths from `build-machine.env`. In anything that is committed or printed as a log, call the host `<build-machine>`. Do not print or copy a hostname, license file, or license-server address into the repo or a script.
 

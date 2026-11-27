@@ -1,5 +1,5 @@
 {
-  "note": "Pins for repos/. The trees stay untracked. Recreate them with docs/scripts/sync-repos.py.",
+  "note": "Pins for repos/ plus the ADI Linux self-build source. The trees stay untracked. Recreate repos/ with scripts/sync-repos.py.",
   "repos": [
     {
       "path": "repos/open-sdr/openwifi",
@@ -32,14 +32,21 @@
     {
       "path": "repos/open-sdr/openwrt-openwifi",
       "url": "https://github.com/open-sdr/openwrt-openwifi",
-      "commit": "042afe1f3df558ce3ec4584d3999ef7b56e38a8a",
-      "branch": "main",
+      "commit": "0e28e04c3e6b7c00612a3a76da48255da7b1f11e",
+      "branch": "openwrt-openwifi_v25.12.5",
       "depth": 1
     },
     {
       "path": "repos/open-sdr/openwrt-openwifi-packages-feed",
       "url": "https://github.com/open-sdr/openwrt-openwifi-packages-feed",
       "commit": "6bb5043fe6909ac88e36fa8f74d59e1a23f92f1f",
+      "branch": "main",
+      "depth": 1
+    },
+    {
+      "path": "repos/opensourcesdrlab/PlutoSky-R2",
+      "url": "https://github.com/OpenSourceSDRLab/PlutoSky-R2",
+      "commit": "6b426673e62aa8518fd817b8f0c2148f43afb2b3",
       "branch": "main",
       "depth": 1
     },
@@ -117,5 +124,13 @@
       "branch": "main",
       "depth": 1
     }
-  ]
+  ],
+  "build_pins": {
+    "adi_linux": {
+      "url": "https://github.com/analogdevicesinc/linux",
+      "branch": "2026_R1",
+      "commit": "40201abd70d8f7848547a09fc7e366fba064483c",
+      "purpose": "pinned source for scripts/build-openwifi-boot.sh; not a prebuilt kernel"
+    }
+  }
 }

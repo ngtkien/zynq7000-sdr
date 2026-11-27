@@ -14,6 +14,12 @@
 *.str
 /build/
 /output/
+/.backup/
+/.cache/
+
+# HE lab tree (optional separate git under projects/wifi6-zed-lab/.git)
+/projects/wifi6-zed-lab/
+/wifi6-zed-lab/
 *.o
 *.ko
 *.elf
@@ -26,6 +32,8 @@
 .env
 .env.*
 /build-machine.env
+/build-machine.env.*
+!/build-machine.env.example
 *.pem
 *.key
 id_rsa
@@ -39,3 +47,5 @@ id_ed25519_*
 .DS_Store
 *~
 *.swp
+__pycache__/
+*.py[cod]

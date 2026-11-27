@@ -11,7 +11,7 @@ The AD9361 has two transmitters, two receivers, two local oscillators, and an an
 | ADI `projects/fmcomms2/zed` | Both chains over IIO. No `sdr0` | `labs/adi_2x2/` |
 | openwifi `zed_fmcs2` on Kuiper | `sdr0`, 802.11a/g/n, one spatial stream, a 20 MHz channel | `labs/openwifi/` |
 
-These two images are separate boot files. The Kuiper set in `output/kuiper/` is the openwifi image. The ramdisk `output/petalinux/image.ub` has the AD9361 IIO driver and can take a one-channel capture. The 2x2 labs need the ADI `fmcomms2/zed` design. See [datapath-and-iq-streaming.md](../datapath-and-iq-streaming.md) for the PS/PL datapath flowcharts, `/boot` switching, and `pyadi-iio` / `iio_readdev` / Gqrx / SDR++ streaming steps.
+These two images are separate boot files. The self-built openwifi set in `output/openwifi-boot/` is the openwifi image. The ramdisk `output/petalinux/image.ub` has the AD9361 IIO driver and can take a one-channel capture. The 2x2 labs need the ADI `fmcomms2/zed` design. See [datapath-and-iq-streaming.md](../datapath-and-iq-streaming.md) for the PS/PL datapath flowcharts, `/boot` switching, and `pyadi-iio` / `iio_readdev` / Gqrx / SDR++ streaming steps.
 
 openwifi in this tree is Wi-Fi 4 (802.11a/g/n OFDM). `openofdm_rx` and `openofdm_tx` take one IQ stream. A 40 MHz channel appears only in the 802.11n note.
 

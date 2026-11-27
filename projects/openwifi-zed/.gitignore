@@ -1,0 +1,5 @@
+# Build artifacts — the OpenWrt image output (multi-hundred-MB .img.gz files)
+# and any staged PetaLinux copies stay local.
+openwrt/output/
+output/
+*.log

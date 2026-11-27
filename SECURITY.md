@@ -6,13 +6,14 @@ stay free of lab secrets and of other people's source trees.
 
 ## What this git repo tracks
 
-- `INDEX.md`, the guides under `docs/*.md`, and `docs/scripts/`
+- `INDEX.md`, the guides under `docs/*.md`, `projects/*.md`, and `scripts/`
 - `repos.manifest.json`, the pin file for the upstream checkouts
 - `.cursor/rules/` and `.cursor/skills/`
 - This policy
 
 ## What stays untracked
 
+- `projects/wifi6-zed-lab/` — HE PHY lab tree (may use separate Git history; gitignored by default).
 - `repos/` — upstream clones (openwifi, Analog Devices, and the rest). They
   keep their own remotes.
 - `docs/pdf/` and `docs/wiki/` — vendor manuals and wiki snapshots.
@@ -24,8 +25,8 @@ stay free of lab secrets and of other people's source trees.
 
 The supported ZedBoard images are:
 
-- `docs/scripts/build-kuiper.sh` — ADI Kuiper card for `zed_fmcs2` (needs Vitis 2022.2)
-- `docs/scripts/build-petalinux.sh` — PetaLinux 2022.2 console image (needs PetaLinux and Vivado 2022.2)
+- `scripts/adi-kuiper-linux.sh` — canonical self-built ADI Linux/openwifi boot artifacts for `zed_fmcs2`
+- `scripts/adi-kuiper-linux.sh --remote` — Xilinx-dependent BOOT.BIN packaging on `<build-machine>`
 
 Do not start a Buildroot image build for this board. Tool paths and the
 build host live in `build-machine.env` (see `build-machine.env.example`).

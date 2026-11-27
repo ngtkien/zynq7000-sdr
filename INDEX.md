@@ -1,17 +1,31 @@
-# ZedBoard + AD9361 (openwifi / SDR) — Documentation Collection
+# Zynq-7000 SDR (openwifi) — Documentation Collection
 
-Target platform: **ZedBoard (Zynq-7020) + AD-FMCOMMS3-EBZ (AD9361, 70 MHz–6 GHz)**
-openwifi board name: `zed_fmcs2` (works with FMCOMMS2/3/4; FMCOMMS3 = wide-range AD9361)
+Two target platforms share this workspace:
 
-Collected: 2026-11-10. Everything below is local; online-only resources are
-listed at the bottom.
+| | Board A | Board B |
+|---|---|---|
+| **Platform** | **ZedBoard (Zynq-7020) + AD-FMCOMMS3-EBZ** | **PlutoSky R2** (OpenSourceSDRLab) |
+| **RFIC** | AD9361, 70 MHz–6 GHz | AD9361 or AD9363 (bundle-dependent — verify!) |
+| **openwifi board name** | `zed_fmcs2` | `plutosky_r2` |
+| **openwifi build flow** | Kuiper overlay, OpenWrt, PetaLinux | buildroot (QSPI/DFU) |
+| **Board docs** | flat `docs/` files + `docs/wiki/analog/` (sections below) | **`docs/plutosky/`** |
+
+The transceiver (AD936x), SoC family (Zynq-7000) and openwifi stack are common
+to both — sections 1–4 are mostly shared material. Board-specific reading
+orders are in section 5.
+
+Collected: 2026-11-10 (PlutoSky added 2026-11-27). Everything below is local;
+online-only resources are listed at the bottom.
 
 ---
 
 ## 1. `docs/pdf/` — Official hardware documents
 
+(Board A material at top level; **`docs/pdf/plutosky/`** holds the Board B PDFs:
+PlutoSky-R2 schematic, Quick Start Guide, GNU Radio video-transmission guide.)
+
 | File | Description | Source |
-|------|-------------|--------|
+| ------ | ------------- | -------- |
 | `AD9361_datasheet_RevG.pdf` | AD9361 data sheet, Rev G (Mar 2024, latest) | ADI via datasheetall mirror |
 | `AD9361_Reference_Manual_UG-570.pdf` | AD9361 Reference Manual, Rev A — **the** functional doc: ENSM, gain control, filters, calibration, digital interface | ADI via github mirror |
 | `AD9361_Register_Map_UG-671.pdf` | AD9361 Register Map Reference Manual — every SPI register bit | ADI via github mirror |
@@ -23,6 +37,7 @@ listed at the bottom.
 | `zedboard_master_XDC_RevC_D_v3.xdc` (in `docs/pdf/`) | ZedBoard master constraints file | Avnet via github mirror |
 
 Not fetched (registration-gated or no clean mirror):
+
 - **AD9361 Design File Package** (schematics, BOM, Allegro/Gerber for FMCOMMS boards):
   `https://www.analog.com/media/en/engineering-tools/design-tools/AD9361_Design_File_Package.zip` — requires analog.com login.
 - **DS190** Zynq-7000 Overview datasheet — AMD docs.amd.com only serves an HTML viewer now.
@@ -34,9 +49,9 @@ ADI migrated most wiki docs to Sphinx sites; each directory contains a wget
 snapshot (HTML + assets). Open the `index.html`-equivalent file listed.
 
 | Dir | Page | Content |
-|-----|------|---------|
+| ----- | ------ | --------- |
 | `fmcomms3-ebz/` | AD-FMCOMMS3-EBZ User Guide (legacy wiki) | Board overview, jumpers, connectors |
-| `ad-fmcomms2-ebz/` | AD-FMCOMMS2-EBZ system doc | Carrier/FMC hardware doc (applies to FMCS3 too) |
+| `ad-fmcomms2-ebz/` | AD-FMCOMMS2-EBZ system doc | Carrier/FMC hardware doc (applies to FMCOMMS3 too) |
 | `quickstart/` | FMCOMMS quickstart hub | Bring-up flow |
 | `zynq/`…`/quickstart/zynq.html` | Quickstart on Zynq carriers | SD card prep for ZedBoard-class carriers |
 | `zynq/`…`/linux-drivers/platforms/zynq.html` | Zynq platform driver doc | IIO + Zynq specifics |
@@ -46,16 +61,34 @@ snapshot (HTML + assets). Open the `index.html`-equivalent file listed.
 | `axi_ad9361/` | AXI AD9361 IP core (HDL docs) | FPGA interface registers/utilities |
 | `build/` | Build an HDL project | How to build ADI HDL reference designs |
 | `kuiper-linux/` | ADI Kuiper Linux | The SD-card image openwifi builds on |
+| `2x2/`…`/hardware.html` | FMCOMMS2/3 hardware | Bandwidth, connectors, and the carrier. The old wiki URL redirects to the developer.analog.com hardware page |
+| `2x2/`…`/reference_hdl.html` | HDL projects list | The old `reference_hdl` URL now redirects here |
+| `2x2/github.io/fmcomms2-hdl.html` | FMCOMMS2/3/4 HDL project | The carrier project page for `projects/fmcomms2` |
+| `2x2/`…`/basic_iq_datafiles.html` | Basic IQ data files | IQ file layout and sample rate |
+| `2x2/`…`/filters.html` | FMCOMMS2 system page | The old filters URL now redirects to this page. A separate filter-wizard URL returned an error on the retry |
+| `2x2/`…`/multi-chip-sync.html` | Multi-chip sync | `libad9361-iio` sync for more than one AD9361. The same calls apply to two FMCOMMS3 cards |
+| `2x2/github.io/adi.ad936x.html` | pyadi-iio `adi.ad9361` | Class page. `ad9361` is documented on `adi.ad936x` |
+| `2x2/`…`/pyadi-iio.html` | pyadi-iio wiki | Device-specific Python interfaces for IIO drivers |
+| `2x2/github.io/pyadi-buffers.html` | pyadi-iio buffers | Buffer how-to. The Kuiper snapshot has no buffer page |
+| `2x2/github.io/libiio-buffer.html` | libiio Buffer | Buffer API. The libiio wiki page returned an error, so this API page is the saved copy |
+
+### `docs/wiki/opensourcesdrlab/` — PlutoSky R2 vendor manuals (offline snapshots)
+
+| Dir | Content |
+| ----- | --------- |
+| `plutosky-r2-user-manual/` | Full user manual: hardware, clocks, both firmwares, Windows/Linux usage |
+| `plutosky-r2-tezuka-firmware-user-manual/` | Tezuka deployment: SD boot, config.txt, web dashboard, Maia-SDR, brick recovery |
+| `plutosky-r2-openwifi-user-manual/` | Vendor's openwifi flashing/usage guide |
 
 ## 3. `repos/` — Source trees (the real "docs" for hacking)
 
 The trees are upstream checkouts and stay out of this git repo. `repos.manifest.json`
-pins each URL and commit. Recreate or refresh them with `docs/scripts/sync-repos.py`.
+pins each URL and commit. Recreate or refresh them with `scripts/sync-repos.py`.
 
 ### `open-sdr/` (all shallow clones, `--depth 1`)
 
 | Repo | Purpose | Where the docs are |
-|------|---------|--------------------|
+| ------ | --------- | -------------------- |
 | `openwifi/` | Linux driver + user-space tools + all docs | `doc/README.md` (master index), `doc/app_notes/` (CSI, IQ capture, radar, fuzzer, 802.11n, HLS, ad-hoc/AP two-SDR, inject_80211, dynamic FPGA loading, perf counters, known tricks), `doc/img_build_instruction/{kuiper.md,openwrt/,buildroot/}`, `doc/known_issue/`, `doc/publications.md`, `doc/videos.md`, `AGENTS.md` |
 | `openwifi-hw/` | FPGA design | `README.md` (build/migrate instructions), `boards/zed_fmcs2/` (your board project), `ip/` (openofdm_rx, xpu, rx_intf, tx_intf, side_ch cores), `gpio_led.md` |
 | `openwifi-hw-img/` | Prebuilt bitstreams | `boards/zed_fmcs2/sdk/` (system_top.xsa etc.) |
@@ -63,10 +96,16 @@ pins each URL and commit. Recreate or refresh them with `docs/scripts/sync-repos
 | `openwrt-openwifi/` + `openwrt-openwifi-packages-feed/` | OpenWrt build path | `doc/img_build_instruction/openwrt/` in openwifi repo |
 | `openwifi-community-wiki/` | Third-party openwifi notes (thomas-montano/OpenWifi-Wiki) | MkDocs source, FAQ/resources |
 
+### `opensourcesdrlab/`
+
+| Repo | Purpose | Where the docs are |
+| ------ | --------- | -------------------- |
+| `PlutoSky-R2/` | Board B vendor repo: schematic, Quick Start Guide, firmware source patches, GNU Radio examples, Vivado bare-metal tests | `README.md`, `docs/Quick-Start-Guide.md`; details digested in `docs/plutosky/` |
+
 ### `analogdevicesinc/` (sparse/blobless clones — offline-friendly)
 
 | Repo | Checkout scope | Key paths |
-|------|----------------|-----------|
+| ------ | ---------------- | ----------- |
 | `linux/` | `--filter=blob:none` + sparse cone: `Documentation`, `arch/arm/boot/dts`, `devicetree/bindings/iio`, `drivers/iio/{adc,amplifiers,frequency}` | `drivers/iio/adc/ad9361.c`, `ad9361_conv.c` — the kernel driver |
 | `hdl/` | `--filter=blob:none`, Git LFS for images | `projects/fmcomms2/zed/` — **your exact ref design** (`system_bd.tcl`, `system_top.v`); `library/axi_ad9361/`; `docs/` |
 | `libiio/`, `iio-oscilloscope/` | full | IIO userspace lib + oscilloscope app |
@@ -83,31 +122,61 @@ Note: `hdl` uses git-lfs — installed locally at `~/.local/bin/git-lfs`.
 ## 4. Online-only essentials
 
 | Resource | URL |
-|----------|-----|
-| openwifi repo (live) | https://github.com/open-sdr/openwifi |
-| openwifi commercial/subscription site | https://openwifi.tech |
-| ADI AD9361 product page + design files | https://www.analog.com/en/products/ad9361.html |
-| AD9361 Linux driver wiki (live) | https://wiki.analog.com/resources/tools-software/linux-drivers/iio-transceiver/ad9361 |
-| AD9361 HDL ref design docs (live) | https://wiki.analog.com/resources/fpga/docs/axi_ad9361 |
-| FMCOMMS3 user guide (live) | https://wiki.analog.com/resources/eval/user-guides/ad-fmcomms3-ebz |
-| libiio Doxygen docs | https://analogdevicesinc.github.io/libiio/ |
-| EngineerZone AD9361 support | https://ez.analog.com/rf/wide-band-rf-transceivers/ |
-| AMD docs portal (UG585 viewer, DS190, etc.) | https://docs.amd.com |
+| ---------- | ----- |
+| openwifi repo (live) | <https://github.com/open-sdr/openwifi> |
+| openwifi commercial/subscription site | <https://openwifi.tech> |
+| ADI AD9361 product page + design files | <https://www.analog.com/en/products/ad9361.html> |
+| AD9361 Linux driver wiki (live) | <https://wiki.analog.com/resources/tools-software/linux-drivers/iio-transceiver/ad9361> |
+| AD9361 HDL ref design docs (live) | <https://wiki.analog.com/resources/fpga/docs/axi_ad9361> |
+| FMCOMMS3 user guide (live) | <https://wiki.analog.com/resources/eval/user-guides/ad-fmcomms3-ebz> |
+| libiio Doxygen docs | <https://analogdevicesinc.github.io/libiio/> |
+| EngineerZone AD9361 support | <https://ez.analog.com/rf/wide-band-rf-transceivers/> |
+| AMD docs portal (UG585 viewer, DS190, etc.) | <https://docs.amd.com> |
 
-## 5. Suggested reading order (ZedBoard + FMCS3 bring-up)
+## 5. Suggested reading order
+
+### Board A — ZedBoard + FMCOMMS3 bring-up
 
 1. `docs/pdf/ZedBoard_Getting_Started.pdf` + `ZedBoard_HW_UG_v2_2.pdf` — board basics, FMC/jumper settings.
 2. `docs/wiki/analog/fmcomms3-ebz/` + `ad-fmcomms2-ebz/` — the FMC card.
 3. `repos/open-sdr/openwifi/README.md` → `doc/img_build_instruction/kuiper.md` — SD image + driver build (or use a prebuilt image + `openwifi-hw-img/boards/zed_fmcs2/`).
-4. `docs/scripts/build-kuiper.sh` for the AD9361/openwifi card, or `docs/scripts/build-petalinux.sh` for a PetaLinux 2022.2 console image. Details in `docs/petalinux-zynq7020-quickstart.md`.
-5. `docs/pdf/AD9361_datasheet_RevG.pdf` → `UG-570` for theory; keep `UG-671` + `no-OS/drivers/rf-transceiver/ad9361/` open when touching registers.
-6. `docs/pdf/openwifi_VTC2020_paper.pdf` + `doc/app_notes/` — architecture deep-dive, then CSI/IQ/radar recipes.
-7. `docs/pdf/Zynq-7000_TRM_UG585.pdf` — PS/PL, DMA, interrupts reference while hacking FPGA/driver.
+4. `scripts/adi-kuiper-linux.sh` for the self-built ADI Linux/openwifi card artifacts (see `scripts/README.md`).
+5. `scripts/sdcard-setup.sh` and `docs/sdcard-flash.md` to flash `output/openwifi-boot` onto a card on the host PC.
+6. `docs/fpga-programming-and-ad9361-control.md` — `.bit`/`.bit.bin`/`BOOT.BIN` formats, boot-time vs. runtime FPGA programming (fpga manager), and how the AD9361 is controlled over SPI (IIO sysfs, `pyadi-iio`, openwifi `sdr0`).
+7. `docs/datapath-and-iq-streaming.md` — Zynq-7020 PS/PL datapath flowcharts, ADI 2×2 vs. `openwifi` `/boot` switching, and I/Q streaming (`pyadi-iio`, `iio_readdev`, Gqrx, SDR++).
+8. `docs/pdf/AD9361_datasheet_RevG.pdf` → `UG-570` for theory; keep `UG-671` + `no-OS/drivers/rf-transceiver/ad9361/` open when touching registers.
+9. `docs/pdf/openwifi_VTC2020_paper.pdf` + `doc/app_notes/` — architecture deep-dive, then CSI/IQ/radar recipes.
+10. `docs/wiki/analog/2x2/` — FMCOMMS2/3 hardware, IQ file layout, multi-chip sync, the FMCOMMS2/3/4 HDL project, and the pyadi-iio `adi.ad9361` class and buffer pages. AN-2597 is still not fetched.
+11. `docs/course/README.md` — OFDM labs in `labs/adi_2x2/` and `labs/openwifi/`, plus `report-template.md` and `data-collection.md`.
+12. `projects/README.md` — extended lab programs: HE-shaped PHY (`projects/wifi6-zed-lab/`, host then PL HE slice per its milestones), PS+PL openwifi router bench (`zed-router-lab/`), and the self-built openwifi image versions (`openwifi-zed/` — OpenWrt and PetaLinux).
+13. `docs/pdf/Zynq-7000_TRM_UG585.pdf` — PS/PL, DMA, interrupts reference while hacking FPGA/driver.
 
-## 6. Image-build paths for this board
+### Board B — PlutoSky R2 bring-up
+
+1. `docs/plutosky/README.md` — board overview, **variant check (AD9361 vs AD9363)**, documentation map.
+2. `docs/plutosky/first-boot-notes.md` — what our unit actually did on first power-up; open verification items.
+3. `docs/plutosky/hardware.md` + `docs/pdf/plutosky/PlutoSky-R2_Schematic.pdf` — connectors, boot switch, clocking.
+4. `docs/plutosky/connecting.md` — serial console, USB gadget `192.168.2.1`, Ethernet, iio host tools.
+5. `docs/plutosky/firmware-and-boot.md` — the three firmware worlds, flashing, unbrick. **Back up the factory SD before experimenting.**
+6. `docs/plutosky/openwifi-on-plutosky.md` — the buildroot/QSPI openwifi path and its limitations.
+7. Vendor manuals offline under `docs/wiki/opensourcesdrlab/` for the deep dives (Tezuka features, Windows tooling).
+8. Shared AD9361/IIO material: same as Board A steps 6–9 (the chips and driver are identical).
+
+## 6. Image-build paths
+
+### Board A — ZedBoard + FMCOMMS2/3
 
 | Path | Doc | What it boots |
-|------|-----|----------------|
-| ADI Kuiper (the openwifi path) | `docs/scripts/build-kuiper.sh` and `repos/open-sdr/openwifi/doc/img_build_instruction/kuiper.md` | Full `sdr0` stack on `zed_fmcs2`. Needs a mounted Kuiper card and Vitis 2022.2 |
-| PetaLinux 2022.2 console | `docs/scripts/build-petalinux.sh` and `docs/petalinux-zynq7020-quickstart.md` | `BOOT.BIN` + `image.ub` from the `zed_fmcs2` XSA. Serial and Ethernet. No AD9361 driver |
-| OpenWrt | `repos/open-sdr/openwifi/doc/img_build_instruction/openwrt/README.md` | openwifi on OpenWrt |
+| ------ | ----- | ---------------- |
+| Self-built ADI Linux/openwifi | `scripts/adi-kuiper-linux.sh` and `scripts/README.md` | Locally built kernel, modules, device tree, and `zed_fmcs2` boot artifacts. BOOT.BIN packaging uses `<build-machine>` when Xilinx tools are not local |
+| PetaLinux 2022.2 console | `scripts/penta-linux.sh` and `docs/petalinux-build-workflow.md` | Step-by-step FSBL/U-Boot/kernel/rootfs build, optional AD9361 integration. Serial + Ethernet console |
+| openwifi OpenWrt version | `projects/openwifi-zed/openwrt/` | Fully source-built small openwifi image — one-command `build.sh`, no Xilinx tools needed |
+| openwifi PetaLinux version | `projects/openwifi-zed/petalinux/` | Fully source-built boot chain + rootfs incl. proper FSBL, with openwifi integration guide |
+| OpenWrt (upstream doc) | `repos/open-sdr/openwifi/doc/img_build_instruction/openwrt/README.md` | openwifi on OpenWrt |
+
+### Board B — PlutoSky R2
+
+| Path | Doc | What it boots |
+| ------ | ----- | ---------------- |
+| openwifi buildroot (only supported openwifi flow) | `docs/plutosky/openwifi-on-plutosky.md` | Fully source-built kernel+rootfs+bitstream FIT image, flashed to QSPI `/dev/mtd3` via DFU — 2.4 GHz only |
+| Vendor stock/Tezuka reinstall | `docs/plutosky/firmware-and-boot.md` | PlutoSDR-compatible firmware (no build, vendor binaries) |

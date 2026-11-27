@@ -148,7 +148,7 @@ iio_info -u ip:<board-ip> | grep -E "iio:device|buffer capable"
 
 ### Switch back to `openwifi` (`zed_fmcs2`) for `docs/course/labs/openwifi/`
 
-Restore the `zed_fmcs2` `BOOT.BIN` and `devicetree.dtb` (and ensure `/boot/uImage` matches `/lib/modules/$(uname -r)` if using prebuilt `.ko` modules from `/root/openwifi` or `output/kuiper/modules/`):
+Restore the `zed_fmcs2` `BOOT.BIN` and `devicetree.dtb` (and ensure `/boot/uImage` matches `/lib/modules/$(uname -r)` when using locally built `.ko` modules from `/root/openwifi` or `output/openwifi-boot/modules/`):
 
 ```bash
 cp -f /boot/backup-openwifi/BOOT.BIN /boot/BOOT.BIN

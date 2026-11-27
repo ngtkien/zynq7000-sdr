@@ -8,7 +8,7 @@ Bring up an access point, connect one client, and show a beacon and one data fra
 
 ## What you need
 
-- Two ZedBoard + FMCOMMS3 boards, each booted from the Kuiper `zed_fmcs2` image (`sdr0`). The boot files collected for that image are under `output/kuiper/`.
+- Two ZedBoard + FMCOMMS3 boards, each booted from the self-built openwifi `zed_fmcs2` image (`sdr0`). The boot files for that image are under `output/openwifi-boot/`.
 - Two computers, each with Ethernet to one board. The app note uses static IP 192.168.10.1 on the computer and `ssh root@192.168.10.122`. The password in the note is `openwifi`. A serial console on `ttyPS0` at 115200 also works; the note says so.
 - Follow `repos/open-sdr/openwifi/doc/app_notes/ap-client-two-sdr.md`. The shipped AP config in this tree is `repos/open-sdr/openwifi/user_space/hostapd-openwifi.conf`: `hw_mode=a`, `channel=36`, SSID `openwifi`.
 
