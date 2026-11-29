@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Clone or refresh the untracked repos/ trees from repos.manifest.json.
+"""Clone or refresh the untracked thirdparty/ trees from repos.manifest.json.
 
 Existing checkouts are left in place when their HEAD already matches the pin.
 A dirty worktree is never reset.
@@ -97,7 +97,7 @@ def main():
     parser.add_argument(
         "path",
         nargs="?",
-        help="sync only this repos/ path (as listed in the manifest)",
+        help="sync only this thirdparty/ path (as listed in the manifest)",
     )
     args = parser.parse_args()
     data = json.loads(MANIFEST.read_text())
