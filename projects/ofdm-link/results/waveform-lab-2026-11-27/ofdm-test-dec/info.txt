@@ -1,0 +1,13 @@
+ok=1
+sc_metric_max=1.32946
+cfo_coarse_hz=0
+ltf_start=102593
+cfo_fine_hz=0
+cfo_total_hz=0
+snr_proxy_db=NaN
+mbps=6
+nbytes=94
+parity_ok=1
+capture_samples=260960
+decoded_text=PLUTOSKY OFDM DEMO: IEEE80211A-INSPIRED TIME-SCALED WAVEFORM OVER TWO-BOARD RF LINK. SEQ=0001
+

@@ -1,0 +1,182 @@
+{
+  "freq": 2450000000.0,
+  "bandwidth": 768000,
+  "tx_attenuation": 10.0,
+  "rx_gain": 35.0,
+  "tx_buffer_size": 262144,
+  "symbol_rate": 64000,
+  "modulations": {
+    "bpsk": {
+      "generation": {
+        "modulation": "bpsk",
+        "fs": 1024000,
+        "offset": 150000.0,
+        "symbol_rate": 64000,
+        "samples": 359936,
+        "duration_s": 0.3515,
+        "data_symbols": 1024,
+        "payload_bits": 1024,
+        "payload_bit_rate_active": 64000,
+        "repeats": 3,
+        "cw_len": 5120,
+        "pre_gap": 1024,
+        "post_gap": 25600,
+        "frame_len": 51712,
+        "lead": 102400,
+        "amplitude": 0.25
+      },
+      "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/pskmqam_bpsk-capture.cf32",
+      "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/pskmqam_bpsk-analysis",
+      "metrics": {
+        "modulation": "bpsk",
+        "payload_bits": 1024,
+        "bit_errors": 0,
+        "ber": 0.0,
+        "evm_rms": 0.163462085148212,
+        "evm_snr_db": 15.731659309055662,
+        "cfo_hz": -500.0,
+        "acquisition_start": 42083,
+        "timing_delta": 0,
+        "preamble_evm": 0.3338244285614128,
+        "corr_peak": 60.49173739226124,
+        "symbols_expected": 1248,
+        "symbols_valid": 1248,
+        "data_symbols": 1024,
+        "cfo_info": {
+          "envelope_start": 14682,
+          "threshold": 0.03598266400464844,
+          "cfo_fft_hz": -500.0
+        }
+      }
+    },
+    "qpsk": {
+      "generation": {
+        "modulation": "qpsk",
+        "fs": 1024000,
+        "offset": 150000.0,
+        "symbol_rate": 64000,
+        "samples": 359936,
+        "duration_s": 0.3515,
+        "data_symbols": 1024,
+        "payload_bits": 2048,
+        "payload_bit_rate_active": 128000,
+        "repeats": 3,
+        "cw_len": 5120,
+        "pre_gap": 1024,
+        "post_gap": 25600,
+        "frame_len": 51712,
+        "lead": 102400,
+        "amplitude": 0.25
+      },
+      "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/pskmqam_qpsk-capture.cf32",
+      "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/pskmqam_qpsk-analysis",
+      "metrics": {
+        "modulation": "qpsk",
+        "payload_bits": 2048,
+        "bit_errors": 0,
+        "ber": 0.0,
+        "evm_rms": 0.16138890019768726,
+        "evm_snr_db": 15.842526758903855,
+        "cfo_hz": -500.0,
+        "acquisition_start": 218649,
+        "timing_delta": 0,
+        "preamble_evm": 0.33412450138123306,
+        "corr_peak": 59.48922301871737,
+        "symbols_expected": 1248,
+        "symbols_valid": 1248,
+        "data_symbols": 1024,
+        "cfo_info": {
+          "envelope_start": 37136,
+          "threshold": 0.03529621510316439,
+          "cfo_fft_hz": -500.0
+        }
+      }
+    },
+    "8psk": {
+      "generation": {
+        "modulation": "8psk",
+        "fs": 1024000,
+        "offset": 150000.0,
+        "symbol_rate": 64000,
+        "samples": 359936,
+        "duration_s": 0.3515,
+        "data_symbols": 1024,
+        "payload_bits": 3072,
+        "payload_bit_rate_active": 192000,
+        "repeats": 3,
+        "cw_len": 5120,
+        "pre_gap": 1024,
+        "post_gap": 25600,
+        "frame_len": 51712,
+        "lead": 102400,
+        "amplitude": 0.25
+      },
+      "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/pskmqam_8psk-capture.cf32",
+      "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/pskmqam_8psk-analysis",
+      "metrics": {
+        "modulation": "8psk",
+        "payload_bits": 3072,
+        "bit_errors": 1,
+        "ber": 0.0003255208333333333,
+        "evm_rms": 0.16250314540253713,
+        "evm_snr_db": 15.782764568441245,
+        "cfo_hz": -500.0,
+        "acquisition_start": 361819,
+        "timing_delta": 0,
+        "preamble_evm": 0.2899024280579067,
+        "corr_peak": 62.53509724534732,
+        "symbols_expected": 1248,
+        "symbols_valid": 1248,
+        "data_symbols": 1024,
+        "cfo_info": {
+          "envelope_start": 337,
+          "threshold": 0.035416778097625,
+          "cfo_fft_hz": -500.0
+        }
+      }
+    },
+    "16qam": {
+      "generation": {
+        "modulation": "16qam",
+        "fs": 1024000,
+        "offset": 150000.0,
+        "symbol_rate": 64000,
+        "samples": 359936,
+        "duration_s": 0.3515,
+        "data_symbols": 1024,
+        "payload_bits": 4096,
+        "payload_bit_rate_active": 256000,
+        "repeats": 3,
+        "cw_len": 5120,
+        "pre_gap": 1024,
+        "post_gap": 25600,
+        "frame_len": 51712,
+        "lead": 102400,
+        "amplitude": 0.25
+      },
+      "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/pskmqam_16qam-capture.cf32",
+      "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/pskmqam_16qam-analysis",
+      "metrics": {
+        "modulation": "16qam",
+        "payload_bits": 4096,
+        "bit_errors": 0,
+        "ber": 0.0,
+        "evm_rms": 0.06838819488599138,
+        "evm_snr_db": 23.300377187336565,
+        "cfo_hz": -500.0,
+        "acquisition_start": 307027,
+        "timing_delta": 0,
+        "preamble_evm": 0.252716868748089,
+        "corr_peak": 51.951944583185146,
+        "symbols_expected": 1248,
+        "symbols_valid": 1248,
+        "data_symbols": 1024,
+        "cfo_info": {
+          "envelope_start": 35530,
+          "threshold": 0.03531901913174635,
+          "cfo_fft_hz": -500.0
+        }
+      }
+    }
+  }
+}

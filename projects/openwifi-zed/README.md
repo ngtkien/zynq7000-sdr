@@ -60,7 +60,7 @@ Both end with an SD image artifact; flash with `scripts/sdcard-setup.sh` /
 ## Shared hardware notes
 
 - ZedBoard + AD-FMCOMMS3 on the FMC connector, jumper **J18 = 2.5 V**, SD boot
-  mode jumpers per `docs/pdf/ZedBoard_HW_UG_v2_2.pdf`.
+  mode jumpers per `docs/pdf/zedboard/ZedBoard_HW_UG_v2_2.pdf`.
 - Serial console: USB-UART, 115200 8N1 (`ttyPS0`).
 - First boot check regardless of version:
   `cat /sys/class/fpga_manager/fpga0/state` → `operating`, and

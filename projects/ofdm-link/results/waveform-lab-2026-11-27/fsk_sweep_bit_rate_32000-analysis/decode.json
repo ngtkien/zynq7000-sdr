@@ -1,0 +1,8 @@
+{
+  "frames_detected": 0,
+  "frames_crc_ok": 0,
+  "unique_payloads": [],
+  "peak_threshold": 333147.24056747585,
+  "corr_peak": 740327.2012610574,
+  "sps_after_decimation": 2
+}

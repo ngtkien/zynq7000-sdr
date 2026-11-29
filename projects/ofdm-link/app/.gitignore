@@ -1,0 +1,7 @@
+imgtx
+imgrx
+vidtx
+vidrx
+*.o
+rx/
+vrx/

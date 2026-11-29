@@ -56,8 +56,9 @@ Welcome to Pluto / pluto login:
 
 ## Open items / next checks
 
+- [x] ~~RFIC variant check~~ **RESOLVED 2026-11-27: genuine AD9361.** LO tunes to 150 MHz and 5.8 GHz — far outside the AD9363 range (325–3800 MHz). `hw_model: PlutoSDR Rev.C (Z7020-AD9361)`, `ad9361-phy,model: ad9361`, FULL gain table. Our unit is the AD9361 bundle.
+- [x] ~~Verify iio from host~~ **RESOLVED: `iio_info -u ip:192.168.5.200` works over the lab Ethernet** — full device tree visible (`ad9361-phy`, `cf-ad9361-dds/lpc` buffer devices, xadc). Note: the board takes **`192.168.5.200` on the lab LAN** (not the stock `192.168.1.10` — the Ethernet environment was already customized). The USB gadget address `192.168.2.1` times out from this host — USB cable path not in use.
+- [x] ~~IQ capture smoke test~~ **RESOLVED: pyadi-iio capture works** — 2×2 channels at 20 MSPS / 18 MHz BW / 2.437 GHz, real data on both RX channels (rms ~116/136). The `wifi6-zed-lab` `zed_he` tooling drives this board unmodified — same ADI IIO interface as the ZedBoard.
 - [ ] Determine firmware identity: Tezuka dashboard present? `cat /etc/os-release` on board
-- [ ] RFIC variant check (`fw_printenv compatible`, try tuning outside 325–3800 MHz)
-- [ ] Verify `iio_info -u ip:192.168.2.1` from this host
 - [ ] Back up the factory SD card contents **before** any experiments (five files; see `firmware-and-boot.md`)
 - [ ] Back up / note the QSPI state — the factory boot chain is irreplaceable-by-source for now

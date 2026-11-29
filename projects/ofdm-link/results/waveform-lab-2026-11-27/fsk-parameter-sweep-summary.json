@@ -1,0 +1,748 @@
+{
+  "freq": 2450000000.0,
+  "bandwidth": 768000,
+  "seconds": 2.0,
+  "base": {
+    "bit_rate": 8000,
+    "deviation_hz": 8000,
+    "tx_attenuation": 10.0,
+    "rx_gain": 35.0
+  },
+  "results": [
+    {
+      "name": "fsk_sweep_bit_rate_4000",
+      "group": "bit_rate",
+      "key": "bit_rate",
+      "value": 4000,
+      "config": {
+        "bit_rate": 4000,
+        "deviation_hz": 8000,
+        "tx_attenuation": 10.0,
+        "rx_gain": 35.0
+      },
+      "generation": {
+        "fs": 1024000,
+        "offset": 150000.0,
+        "bit_rate": 4000,
+        "deviation_hz": 8000.0,
+        "samples": 169984,
+        "duration_s": 0.166,
+        "frame_bits": 584,
+        "text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+        "repeats": 1
+      },
+      "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_bit_rate_4000-capture.cf32",
+      "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_bit_rate_4000-analysis",
+      "metrics": {
+        "frames_detected": 12,
+        "frames_crc_ok": 11,
+        "unique_payloads": [
+          {
+            "start_index": 963,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": true,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "8c7627b4"
+          },
+          {
+            "start_index": 64707,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=71.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627be",
+            "crc_calc": "77cb6d4f"
+          }
+        ],
+        "peak_threshold": 3616362.839104742,
+        "corr_peak": 8036361.864677204,
+        "sps_after_decimation": 16
+      },
+      "crc_ok_ratio": 0.9166666666666666
+    },
+    {
+      "name": "fsk_sweep_bit_rate_8000",
+      "group": "bit_rate",
+      "key": "bit_rate",
+      "value": 8000,
+      "config": {
+        "bit_rate": 8000,
+        "deviation_hz": 8000,
+        "tx_attenuation": 10.0,
+        "rx_gain": 35.0
+      },
+      "generation": {
+        "fs": 1024000,
+        "offset": 150000.0,
+        "bit_rate": 8000,
+        "deviation_hz": 8000.0,
+        "samples": 95232,
+        "duration_s": 0.093,
+        "frame_bits": 584,
+        "text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+        "repeats": 1
+      },
+      "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_bit_rate_8000-capture.cf32",
+      "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_bit_rate_8000-analysis",
+      "metrics": {
+        "frames_detected": 21,
+        "frames_crc_ok": 21,
+        "unique_payloads": [
+          {
+            "start_index": 606,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": true,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "8c7627b4"
+          }
+        ],
+        "peak_threshold": 1775055.0133946396,
+        "corr_peak": 3944566.6964325323,
+        "sps_after_decimation": 8
+      },
+      "crc_ok_ratio": 1.0
+    },
+    {
+      "name": "fsk_sweep_bit_rate_16000",
+      "group": "bit_rate",
+      "key": "bit_rate",
+      "value": 16000,
+      "config": {
+        "bit_rate": 16000,
+        "deviation_hz": 8000,
+        "tx_attenuation": 10.0,
+        "rx_gain": 35.0
+      },
+      "generation": {
+        "fs": 1024000,
+        "offset": 150000.0,
+        "bit_rate": 16000,
+        "deviation_hz": 8000.0,
+        "samples": 57856,
+        "duration_s": 0.0565,
+        "frame_bits": 584,
+        "text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+        "repeats": 1
+      },
+      "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_bit_rate_16000-capture.cf32",
+      "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_bit_rate_16000-analysis",
+      "metrics": {
+        "frames_detected": 35,
+        "frames_crc_ok": 35,
+        "unique_payloads": [
+          {
+            "start_index": 343,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": true,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "8c7627b4"
+          }
+        ],
+        "peak_threshold": 825411.9364618985,
+        "corr_peak": 1834248.7476931077,
+        "sps_after_decimation": 4
+      },
+      "crc_ok_ratio": 1.0
+    },
+    {
+      "name": "fsk_sweep_bit_rate_32000",
+      "group": "bit_rate",
+      "key": "bit_rate",
+      "value": 32000,
+      "config": {
+        "bit_rate": 32000,
+        "deviation_hz": 8000,
+        "tx_attenuation": 10.0,
+        "rx_gain": 35.0
+      },
+      "generation": {
+        "fs": 1024000,
+        "offset": 150000.0,
+        "bit_rate": 32000,
+        "deviation_hz": 8000.0,
+        "samples": 39168,
+        "duration_s": 0.03825,
+        "frame_bits": 584,
+        "text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+        "repeats": 1
+      },
+      "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_bit_rate_32000-capture.cf32",
+      "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_bit_rate_32000-analysis",
+      "metrics": {
+        "frames_detected": 0,
+        "frames_crc_ok": 0,
+        "unique_payloads": [],
+        "peak_threshold": 333147.24056747585,
+        "corr_peak": 740327.2012610574,
+        "sps_after_decimation": 2
+      },
+      "crc_ok_ratio": 0.0
+    },
+    {
+      "name": "fsk_sweep_deviation_4000",
+      "group": "deviation",
+      "key": "deviation_hz",
+      "value": 4000,
+      "config": {
+        "bit_rate": 8000,
+        "deviation_hz": 4000,
+        "tx_attenuation": 10.0,
+        "rx_gain": 35.0
+      },
+      "generation": {
+        "fs": 1024000,
+        "offset": 150000.0,
+        "bit_rate": 8000,
+        "deviation_hz": 4000.0,
+        "samples": 95232,
+        "duration_s": 0.093,
+        "frame_bits": 584,
+        "text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+        "repeats": 1
+      },
+      "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_deviation_4000-capture.cf32",
+      "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_deviation_4000-analysis",
+      "metrics": {
+        "frames_detected": 21,
+        "frames_crc_ok": 21,
+        "unique_payloads": [
+          {
+            "start_index": 4208,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": true,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "8c7627b4"
+          }
+        ],
+        "peak_threshold": 887456.329068994,
+        "corr_peak": 1972125.1757088755,
+        "sps_after_decimation": 8
+      },
+      "crc_ok_ratio": 1.0
+    },
+    {
+      "name": "fsk_sweep_deviation_16000",
+      "group": "deviation",
+      "key": "deviation_hz",
+      "value": 16000,
+      "config": {
+        "bit_rate": 8000,
+        "deviation_hz": 16000,
+        "tx_attenuation": 10.0,
+        "rx_gain": 35.0
+      },
+      "generation": {
+        "fs": 1024000,
+        "offset": 150000.0,
+        "bit_rate": 8000,
+        "deviation_hz": 16000.0,
+        "samples": 95232,
+        "duration_s": 0.093,
+        "frame_bits": 584,
+        "text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+        "repeats": 1
+      },
+      "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_deviation_16000-capture.cf32",
+      "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_deviation_16000-analysis",
+      "metrics": {
+        "frames_detected": 17,
+        "frames_crc_ok": 17,
+        "unique_payloads": [
+          {
+            "start_index": 25218,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": true,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "8c7627b4"
+          }
+        ],
+        "peak_threshold": 3428001.6428141445,
+        "corr_peak": 7617781.428475876,
+        "sps_after_decimation": 8
+      },
+      "crc_ok_ratio": 1.0
+    },
+    {
+      "name": "fsk_sweep_tx_attenuation_20p0",
+      "group": "tx_attenuation",
+      "key": "tx_attenuation",
+      "value": 20.0,
+      "config": {
+        "bit_rate": 8000,
+        "deviation_hz": 8000,
+        "tx_attenuation": 20.0,
+        "rx_gain": 35.0
+      },
+      "generation": {
+        "fs": 1024000,
+        "offset": 150000.0,
+        "bit_rate": 8000,
+        "deviation_hz": 8000.0,
+        "samples": 95232,
+        "duration_s": 0.093,
+        "frame_bits": 584,
+        "text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+        "repeats": 1
+      },
+      "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_tx_attenuation_20p0-capture.cf32",
+      "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_tx_attenuation_20p0-analysis",
+      "metrics": {
+        "frames_detected": 21,
+        "frames_crc_ok": 19,
+        "unique_payloads": [
+          {
+            "start_index": 99,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": true,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "8c7627b4"
+          },
+          {
+            "start_index": 95331,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY:!UEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "bef12c6d"
+          },
+          {
+            "start_index": 101283,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUZOSKY FSK\ufffdTELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "cae7d5cb"
+          }
+        ],
+        "peak_threshold": 1654770.351689993,
+        "corr_peak": 3677267.448199984,
+        "sps_after_decimation": 8
+      },
+      "crc_ok_ratio": 0.9047619047619048
+    },
+    {
+      "name": "fsk_sweep_tx_attenuation_30p0",
+      "group": "tx_attenuation",
+      "key": "tx_attenuation",
+      "value": 30.0,
+      "config": {
+        "bit_rate": 8000,
+        "deviation_hz": 8000,
+        "tx_attenuation": 30.0,
+        "rx_gain": 35.0
+      },
+      "generation": {
+        "fs": 1024000,
+        "offset": 150000.0,
+        "bit_rate": 8000,
+        "deviation_hz": 8000.0,
+        "samples": 95232,
+        "duration_s": 0.093,
+        "frame_bits": 584,
+        "text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+        "repeats": 1
+      },
+      "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_tx_attenuation_30p0-capture.cf32",
+      "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_tx_attenuation_30p0-analysis",
+      "metrics": {
+        "frames_detected": 21,
+        "frames_crc_ok": 14,
+        "unique_payloads": [
+          {
+            "start_index": 1838,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": true,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "8c7627b4"
+          },
+          {
+            "start_index": 7790,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: \\EMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "b40039b5"
+          },
+          {
+            "start_index": 25646,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK`TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "c0af820c"
+          },
+          {
+            "start_index": 37550,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOW-a\u0018FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "5827e0ac"
+          },
+          {
+            "start_index": 43502,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627a4",
+            "crc_calc": "8c7627b4"
+          },
+          {
+            "start_index": 49454,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=2001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "267fef3f"
+          },
+          {
+            "start_index": 103022,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TGLEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "098e057b"
+          },
+          {
+            "start_index": 114926,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0501",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "8abde55f"
+          }
+        ],
+        "peak_threshold": 1777696.326871349,
+        "corr_peak": 3950436.281936331,
+        "sps_after_decimation": 8
+      },
+      "crc_ok_ratio": 0.6666666666666666
+    },
+    {
+      "name": "fsk_sweep_tx_attenuation_40p0",
+      "group": "tx_attenuation",
+      "key": "tx_attenuation",
+      "value": 40.0,
+      "config": {
+        "bit_rate": 8000,
+        "deviation_hz": 8000,
+        "tx_attenuation": 40.0,
+        "rx_gain": 35.0
+      },
+      "generation": {
+        "fs": 1024000,
+        "offset": 150000.0,
+        "bit_rate": 8000,
+        "deviation_hz": 8000.0,
+        "samples": 95232,
+        "duration_s": 0.093,
+        "frame_bits": 584,
+        "text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+        "repeats": 1
+      },
+      "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_tx_attenuation_40p0-capture.cf32",
+      "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_tx_attenuation_40p0-analysis",
+      "metrics": {
+        "frames_detected": 21,
+        "frames_crc_ok": 2,
+        "unique_payloads": [
+          {
+            "start_index": 4370,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VO\fT=5.82V SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7327b4",
+            "crc_calc": "d73c34be"
+          },
+          {
+            "start_index": 10322,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C`VOLT=5.02V SEQ=\u0010001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "19bc289c"
+          },
+          {
+            "start_index": 16274,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY \ufffdS\ufffd TELEMETRY: TEMR=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "14e6cf70"
+          },
+          {
+            "start_index": 22226,
+            "sync_errors": 2,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": true,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "8c7627b4"
+          },
+          {
+            "start_index": 28178,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PO\u0013\ufffd\ufffdzKY fSK TE\\EMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "204b6bbb"
+          },
+          {
+            "start_index": 34130,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FS\ufffd T\ufffdLEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "bc0f9901"
+          },
+          {
+            "start_index": 40082,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMET_{\ufffd$tEMP?31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "c0c619f3"
+          },
+          {
+            "start_index": 46034,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK`TELEMETRY: TEMP=31\ufffd\u0012C VOLT=5.02V SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "ab41ab50"
+          },
+          {
+            "start_index": 51986,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT%5\f\ufffd2v SES=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "b0e13107"
+          },
+          {
+            "start_index": 57938,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SET1\u0010f\ufffd1",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "eacb3e71"
+          },
+          {
+            "start_index": 63890,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31>2C VOLT=5.02V SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7625b5",
+            "crc_calc": "8d04a1f8"
+          },
+          {
+            "start_index": 69842,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP\ufffd31.2C VOLT=5.02V SEQ?0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "a473bcd3"
+          },
+          {
+            "start_index": 81746,
+            "sync_errors": 2,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8cf627b4",
+            "crc_calc": "8c7627b4"
+          },
+          {
+            "start_index": 87698,
+            "sync_errors": 3,
+            "length": 54,
+            "payload_text": "PLUTOWKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "dc85913b"
+          },
+          {
+            "start_index": 93650,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PL@TO\ufffdJ8 FWk TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "b94b6b4b"
+          },
+          {
+            "start_index": 99602,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSJ\u0006TU\ufffdEMETR{: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "2a5f48b9"
+          },
+          {
+            "start_index": 105554,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOqKY FSI\u0010TELE\fCT^x\u007f-TEMP=31.2C VK\f\u0014=5.42V$sEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "5975bc91"
+          },
+          {
+            "start_index": 111506,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK$TELEMETRY: TEMP=31&\ufffdg\b\ufffdOMT=5,02V SEQ=0009",
+            "crc_ok": false,
+            "crc_rx": "8c762fb4",
+            "crc_calc": "cd9e0551"
+          },
+          {
+            "start_index": 117458,
+            "sync_errors": 1,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=\u0017\u001e|rV SEQ=0001",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "44249570"
+          },
+          {
+            "start_index": 123410,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TeLEMETRY: TEMP=31.2C VOLT=5.02V SEQ1\u0010\u0010i\ufffd",
+            "crc_ok": false,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "658747eb"
+          }
+        ],
+        "peak_threshold": 1783915.9288724854,
+        "corr_peak": 3964257.619716634,
+        "sps_after_decimation": 8
+      },
+      "crc_ok_ratio": 0.09523809523809523
+    },
+    {
+      "name": "fsk_sweep_rx_gain_25p0",
+      "group": "rx_gain",
+      "key": "rx_gain",
+      "value": 25.0,
+      "config": {
+        "bit_rate": 8000,
+        "deviation_hz": 8000,
+        "tx_attenuation": 10.0,
+        "rx_gain": 25.0
+      },
+      "generation": {
+        "fs": 1024000,
+        "offset": 150000.0,
+        "bit_rate": 8000,
+        "deviation_hz": 8000.0,
+        "samples": 95232,
+        "duration_s": 0.093,
+        "frame_bits": 584,
+        "text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+        "repeats": 1
+      },
+      "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_rx_gain_25p0-capture.cf32",
+      "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_rx_gain_25p0-analysis",
+      "metrics": {
+        "frames_detected": 21,
+        "frames_crc_ok": 21,
+        "unique_payloads": [
+          {
+            "start_index": 4215,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": true,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "8c7627b4"
+          }
+        ],
+        "peak_threshold": 1777702.0562487575,
+        "corr_peak": 3950449.0138861276,
+        "sps_after_decimation": 8
+      },
+      "crc_ok_ratio": 1.0
+    },
+    {
+      "name": "fsk_sweep_rx_gain_45p0",
+      "group": "rx_gain",
+      "key": "rx_gain",
+      "value": 45.0,
+      "config": {
+        "bit_rate": 8000,
+        "deviation_hz": 8000,
+        "tx_attenuation": 10.0,
+        "rx_gain": 45.0
+      },
+      "generation": {
+        "fs": 1024000,
+        "offset": 150000.0,
+        "bit_rate": 8000,
+        "deviation_hz": 8000.0,
+        "samples": 95232,
+        "duration_s": 0.093,
+        "frame_bits": 584,
+        "text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+        "repeats": 1
+      },
+      "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_rx_gain_45p0-capture.cf32",
+      "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_sweep_rx_gain_45p0-analysis",
+      "metrics": {
+        "frames_detected": 21,
+        "frames_crc_ok": 21,
+        "unique_payloads": [
+          {
+            "start_index": 1256,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": true,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "8c7627b4"
+          }
+        ],
+        "peak_threshold": 1771836.31449893,
+        "corr_peak": 3937414.0322198444,
+        "sps_after_decimation": 8
+      },
+      "crc_ok_ratio": 1.0
+    }
+  ]
+}

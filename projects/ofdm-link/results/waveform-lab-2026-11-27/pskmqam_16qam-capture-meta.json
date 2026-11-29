@@ -1,0 +1,19 @@
+{
+  "name": "pskmqam_16qam",
+  "waveform": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/generated-waveforms/digital-16qam.cf32",
+  "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/pskmqam_16qam-capture.cf32",
+  "seconds": 1.5,
+  "sample_rate": 1024000,
+  "bandwidth": 768000,
+  "freq": 2450000000.0,
+  "tx_attenuation": 10.0,
+  "rx_gain": 35.0,
+  "tx_buffer_size": 262144,
+  "expected_samples": 1536000,
+  "captured_samples": 1536000,
+  "capture_bytes": 12288000,
+  "rx_returncode": 0,
+  "tx_returncode": 0,
+  "rx_log": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/pskmqam_16qam-rx-capture.log",
+  "tx_log": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/pskmqam_16qam-tx.log"
+}

@@ -34,7 +34,7 @@ on CachyOS) is not a supported PetaLinux host.
 
 ## 1. Board setup
 
-From `docs/pdf/ZedBoard_HW_UG_v2_2.pdf`:
+From `docs/pdf/zedboard/ZedBoard_HW_UG_v2_2.pdf`:
 
 - Fit **JP6**. The SD socket stays off the bus until that jumper is installed.
 - Leave the boot-mode jumpers at the factory SD setting in Table 18:

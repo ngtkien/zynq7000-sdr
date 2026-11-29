@@ -1,0 +1,2 @@
+bootargs=console=ttyPS0,115200 maxcpus=1 rootfstype=ramfs root=/dev/ram0 rw clk_ignore_unused
+uenvcmd=load mmc 0 ${fit_load_address} hybrid.itb && bootm ${fit_load_address}#config@0

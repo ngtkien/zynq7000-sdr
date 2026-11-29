@@ -42,6 +42,11 @@ log line `PlutoSDR Rev.C (Z7020/AD9363)` does **not** prove the chip. Check:
 This matters for openwifi: openwifi's `plutosky_r2` device tree declares
 `AD9361` and the openwifi build assumes the wide-range chip.
 
+**Our unit — resolved 2026-11-27: genuine AD9361.** Verified by tuning the LO
+to 150 MHz and 5.8 GHz (both outside the AD9363's 325–3800 MHz range) with
+correct readback, plus `hw_model: (Z7020-AD9361)` and a FULL gain table over
+IIO. Details in `first-boot-notes.md`.
+
 ## Documentation map
 
 | File | Content |

@@ -1,0 +1,105 @@
+# AGENTS.md — zynq7000-sdr workspace
+
+## Language policy
+
+- **All code and documentation must be written entirely in English.** This
+  includes comments, docstrings, reports, milestone trackers, README files,
+  commit messages, and any file content.
+- Chat conversation with the user may be in Vietnamese, but nothing written
+  into a file should be.
+
+## Project layout
+
+- `projects/ofdm-link/` — active project: OFDM link for image transfer (D0)
+  and video streaming (D1) between two PlutoSky boards. The boards are now
+  known to be original PlutoSky 7020/clg400 hardware, not PlutoSky R2/clg484.
+  Milestone tracker in `milestones.md`, per-milestone reports in `reports/`
+  (use `_template.md`).
+- `projects/ofdm-link/octave/` — validated 802.11a/g TX/RX reference models
+  (Octave, MATLAB-compatible). Regression: `test_regression.m` — must stay
+  12/12 PASS when editing PHY code.
+- `projects/ofdm-link/refdec/` — independent Python validation chain used for
+  brute-force cross-checks against openofdm golden captures.
+
+## Hard-won lessons (read before touching DSP code)
+
+- MATLAB/Octave integer division rounds instead of truncating — always cast
+  bytes to double before bit arithmetic (`v = double(payload_bytes(k))`).
+- Loopback validation cannot catch consistent-but-wrong implementations
+  (the convolutional encoder tap-reversal bug passed 12/12 loopback gates).
+  Validate every DSP block against external reference data.
+- Receiver detection must use LTS-pair verification (twin correlation peaks
+  exactly 64 samples apart), not plain STF autocorrelation plateaus.
+- 802.11 scrambler is self-synchronizing (x^7+x^4+1); RX must not assume the
+  TX seed.
+
+## Verification commands
+
+- Octave regression: `cd projects/ofdm-link/octave && flatpak run org.octave.Octave --no-gui --quiet test_regression.m` — expect `== 12/12 gates passed ==`
+- Octave runs via flatpak (user scope): `flatpak run org.octave.Octave`
+
+## Hardware access
+
+- PlutoSky boards: ssh `root@<ip>` password `analog` (vendor firmware).
+  Board at 192.168.5.200 confirmed reachable.
+- Factory backup of PlutoSky SD + QSPI: `projects/ofdm-link/results/plutosky-factory-backup/` — restore before any firmware experiment goes wrong.
+- Build machine: docker container `zed-petalinux` (ssh alias `petalinux-docker`), PetaLinux 2022.2. Setup script: `docker/petalinux/setup.sh`.
+
+## Live state (2026-11-27)
+
+- Both PlutoSky boards currently run vendor firmware `v0.38`; runtime bench
+  addresses are board 1/TX `192.168.5.200` and board 2/RX `192.168.5.201`.
+  These addresses are not persistent across power-cycles; configure them with
+  busybox `ip addr add ... dev eth0` over serial if needed.
+- Both boards expose the same Digilent USB serial string. Never rely on ttyUSB
+  numbers or by-id; use `/dev/serial/by-path/` and do not run two readers on
+  the same tty.
+- openwifi upstream is blocked on these boards because they are clg400 while
+  the openwifi plutosky_r2 bitstream targets clg484. Read
+  `projects/ofdm-link/reports/M-OS2-rootcause-clg400-vs-clg484.md` before any
+  openwifi work. The hybrid FIT control experiment is complete and positive.
+- Current application path is the vendor-firmware GNU Radio QPSK link.
+  GNU Radio equivalents of M-D0 file transfer and M-D1 live video are complete;
+  see `projects/ofdm-link/reports/M-D0-gnuradio-file-transfer.md` and
+  `projects/ofdm-link/reports/M-D1-gnuradio-live-video.md`.
+- Live-video working copies and the experiment harness are in
+  `projects/ofdm-link/gnuradio/live-video/`. Accepted bench defaults:
+  2.45 GHz, 1.024 Mbps QPSK, 640x360 at 8 fps, JPEG max 10 kB,
+  TX attenuation 10 dB, RX gain 35 dB, IIO buffer 32768 samples,
+  video credit 4096 bytes.
+
+## Historical live state (2026-06-10)
+
+- Both PlutoSky boards currently run VENDOR firmware (no openwifi anywhere yet).
+  Board probe: ssh root@<ip> pw `analog`; serial consoles on /dev/ttyUSB*.
+  `.110` is an unrelated OpenWrt device on the home LAN — NOT a PlutoSky.
+- openwifi buildroot build running in container petalinux-docker (docker name:
+  `zed-petalinux`; ssh alias `petalinux-docker`) at
+  /home/petalinux/owbuild/openwifi — log: /home/petalinux/owbuild/build.log
+  (host-side copy of container home: .cache/petalinux-home/owbuild/)
+- DEPLOYMENT DECISION: openwifi goes on SD CARDS, QSPI stays factory everywhere.
+  Build artifact: openwifi-plutosky_r2-sdcard.img. Warning: upstream says the
+  buildroot SPL boot chain never booted on plutosky hardware — fallback if it
+  fails: keep vendor BOOT.BIN (proven), swap only kernel/dtb/rootfs on SD.
+- SD backups BOTH boards done (byte-identical clones): projects/ofdm-link/results/plutosky-factory-backup/
+  (mmcblk0p1-dd.gz = board1, mmcblk0p1-board2-dd.gz = board2)
+- container needed `apt-get install curl` once (already done inside running
+  container; Dockerfile fixed for rebuilds)
+- BUILD FIX 2026-06-10: zlib-1.3.1.tar.xz is gone from zlib.net AND
+  sources.buildroot.net (404). Exact original (sha256 38ef96b8...) recovered
+  via web.archive.org (`web/2024id_/https://www.zlib.net/zlib-1.3.1.tar.xz`)
+  and seeded into dl/zlib/. If other tarballs 404, try archive.org `id_` raw
+  download first, then verify against the package .hash file.
+- rootfs has NO python. IMG1 image transfer implemented twice: python reference
+  + zero-dep C99 (imgtx.c/imgrx.c, shared sha256.c) in projects/ofdm-link/app/,
+  both host-verified incl. corruption/path-traversal. VID1 UDP video transport
+  (vidtx/vidrx) in progress. Cross-compile: arm-buildroot-linux-musleabihf-gcc
+  in container output/common/host/bin once toolchain is built.
+- refdec validation chain hardened 2026-06-10: no more exec-imports, argparse
+  paths, Viterbi terminated/argmin modes, depuncture length checks, true 127-entry
+  POLARITY. validate_full.py: all 7 golden captures service_ok+fcs_ok+rate_match.
+
+## Safety
+
+- Read `.cursor/rules/publish-safety.mdc` before any git operation — this repo
+  may be published; never commit secrets, license files, or binary artifacts.

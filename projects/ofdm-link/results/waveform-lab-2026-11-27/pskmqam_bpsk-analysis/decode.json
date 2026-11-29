@@ -1,0 +1,21 @@
+{
+  "modulation": "bpsk",
+  "payload_bits": 1024,
+  "bit_errors": 0,
+  "ber": 0.0,
+  "evm_rms": 0.163462085148212,
+  "evm_snr_db": 15.731659309055662,
+  "cfo_hz": -500.0,
+  "acquisition_start": 42083,
+  "timing_delta": 0,
+  "preamble_evm": 0.3338244285614128,
+  "corr_peak": 60.49173739226124,
+  "symbols_expected": 1248,
+  "symbols_valid": 1248,
+  "data_symbols": 1024,
+  "cfo_info": {
+    "envelope_start": 14682,
+    "threshold": 0.03598266400464844,
+    "cfo_fft_hz": -500.0
+  }
+}

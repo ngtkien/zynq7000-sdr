@@ -19,22 +19,65 @@ online-only resources are listed at the bottom.
 
 ---
 
+## 0. Master plan — OFDM image/audio link between the two boards
+
+**`docs/ofdm-link/masterplan.md`** — the deep plan for the 20–30 m (later 1 km+)
+OFDM link demo: one PetaLinux OS for both boards, openwifi as the OFDM link,
+Octave/MATLAB simulation validated against real captures, bitstream strategy.
+Start here if you are picking up the link project.
+
+---
+
 ## 1. `docs/pdf/` — Official hardware documents
 
-(Board A material at top level; **`docs/pdf/plutosky/`** holds the Board B PDFs:
-PlutoSky-R2 schematic, Quick Start Guide, GNU Radio video-transmission guide.)
+Grouped by topic for quick lookup — shared chip documents first, then per-board:
+
+| Group | Contents |
+| ------ | -------- |
+| **`docs/pdf/ad9361/`** | AD9361 RF transceiver documents — shared by **both** boards |
+| **`docs/pdf/zynq7000/`** | Zynq-7000 SoC TRM — shared by **both** boards (same XC7Z020) |
+| **`docs/pdf/zedboard/`** | Board A hardware documents |
+| **`docs/pdf/plutosky/`** | Board B hardware documents (schematic, QSG, GNU Radio guide) |
+| **`docs/pdf/openwifi/`** | openwifi research: papers + master's theses (see subsection below) |
+
+### `docs/pdf/ad9361/` — the RF transceiver (both boards)
 
 | File | Description | Source |
 | ------ | ------------- | -------- |
 | `AD9361_datasheet_RevG.pdf` | AD9361 data sheet, Rev G (Mar 2024, latest) | ADI via datasheetall mirror |
 | `AD9361_Reference_Manual_UG-570.pdf` | AD9361 Reference Manual, Rev A — **the** functional doc: ENSM, gain control, filters, calibration, digital interface | ADI via github mirror |
 | `AD9361_Register_Map_UG-671.pdf` | AD9361 Register Map Reference Manual — every SPI register bit | ADI via github mirror |
-| `openwifi_VTC2020_paper.pdf` | Jiao et al., "openwifi: a free and open-source IEEE802.11 SDR implementation on SoC", IEEE VTC2020-Spring — the cite-as paper | orca-project.eu |
+
+### `docs/pdf/zynq7000/` — the SoC (both boards)
+
+| File | Description | Source |
+| ------ | ------------- | -------- |
+| `Zynq-7000_TRM_UG585.pdf` | Zynq-7000 SoC Technical Reference Manual v1.12.2 (Jul 2018, latest) — PS/PL architecture, all registers | AMD via university mirror |
+
+### `docs/pdf/zedboard/` — Board A hardware
+
+| File | Description | Source |
+| ------ | ------------- | -------- |
 | `ZedBoard_HW_UG_v2_2.pdf` | ZedBoard Hardware User's Guide (jumpers, FMC pinout, clocks, DDR3) | Digilent |
 | `ZedBoard_RevD2_Schematic.pdf` | ZedBoard Rev D.2 full schematic | Avnet via github mirror |
 | `ZedBoard_Getting_Started.pdf` | ZedBoard getting-started guide | Avnet via github mirror |
-| `Zynq-7000_TRM_UG585.pdf` | Zynq-7000 SoC Technical Reference Manual v1.12.2 (Jul 2018, latest) — PS/PL architecture, all registers | AMD via university mirror |
-| `zedboard_master_XDC_RevC_D_v3.xdc` (in `docs/pdf/`) | ZedBoard master constraints file | Avnet via github mirror |
+| `zedboard_master_XDC_RevC_D_v3.xdc` | ZedBoard master constraints file | Avnet via github mirror |
+
+### `docs/pdf/openwifi/` — openwifi research & theses (from `openwifi-hw-img/doc_repo`)
+
+Academic documents behind the openwifi project — the deep-dives for PHY,
+SICS/HLS design, security research and CSI sensing.
+
+| File | Topic | Use it for |
+| ------ | ------ | ---------- |
+| `openwifi_VTC2020_paper.pdf` | Jiao et al., "openwifi: a free and open-source IEEE802.11 SDR implementation on SoC" (IEEE VTC2020-Spring) | **The cite-as paper** — overall architecture; read this first |
+| `Thijs-FCCM2023.pdf` (+ `-poster.jpg`) | "Accelerating FPGA-Based Wi-Fi Transceiver Design and Prototyping by High-Level Synthesis" (FCCM 2023) | The HLS design methodology behind openwifi's baseband — how/why the tx/rx chains are written in Vivado HLS |
+| `Jasper_Devreker_masterproef.pdf` | Developing IEEE 802.11 PHY fuzzing capabilities using openwifi | PHY fuzzing setup; how to inject malformed frames at the physical layer |
+| `Steven_Heijse_masterproef.pdf` | IEEE 802.11 Physical Layer Fuzzing Using OpenWifi (marked confidential until 2030 by the author — distributed publicly in the upstream repo; keep local) | Continuation/deeper PHY-fuzzing work |
+| `Thomas_Schuddinck_masterproef.pdf` | Cybersecurity: Breaking IEEE 802.11 Devices at the Physical Layer | PHY-layer attack surface, jamming/protocol-breakdown experiments |
+| `Cedric_Den_Haese_masterproef.pdf` | Implementation of spatial diversity and multiplexing on openwifi | MIMO/spatial-diversity modifications, multi-antenna experimentation |
+| `Seppe_Dejonckheere_masterproef.pdf` | CSI sensing authorisation mechanism using openwifi | CSI (channel state information) extraction architecture — pairs with the CSI app notes |
+| `openwifi-Entity.pdf` / `openwifi-Individual.pdf` | openwifi Contributor License Agreement templates (blank legal forms) | Only needed if contributing code upstream to open-sdr |
 
 Not fetched (registration-gated or no clean mirror):
 
@@ -137,19 +180,19 @@ Note: `hdl` uses git-lfs — installed locally at `~/.local/bin/git-lfs`.
 
 ### Board A — ZedBoard + FMCOMMS3 bring-up
 
-1. `docs/pdf/ZedBoard_Getting_Started.pdf` + `ZedBoard_HW_UG_v2_2.pdf` — board basics, FMC/jumper settings.
+1. `docs/pdf/zedboard/ZedBoard_Getting_Started.pdf` + `ZedBoard_HW_UG_v2_2.pdf` — board basics, FMC/jumper settings.
 2. `docs/wiki/analog/fmcomms3-ebz/` + `ad-fmcomms2-ebz/` — the FMC card.
 3. `repos/open-sdr/openwifi/README.md` → `doc/img_build_instruction/kuiper.md` — SD image + driver build (or use a prebuilt image + `openwifi-hw-img/boards/zed_fmcs2/`).
 4. `scripts/adi-kuiper-linux.sh` for the self-built ADI Linux/openwifi card artifacts (see `scripts/README.md`).
 5. `scripts/sdcard-setup.sh` and `docs/sdcard-flash.md` to flash `output/openwifi-boot` onto a card on the host PC.
 6. `docs/fpga-programming-and-ad9361-control.md` — `.bit`/`.bit.bin`/`BOOT.BIN` formats, boot-time vs. runtime FPGA programming (fpga manager), and how the AD9361 is controlled over SPI (IIO sysfs, `pyadi-iio`, openwifi `sdr0`).
 7. `docs/datapath-and-iq-streaming.md` — Zynq-7020 PS/PL datapath flowcharts, ADI 2×2 vs. `openwifi` `/boot` switching, and I/Q streaming (`pyadi-iio`, `iio_readdev`, Gqrx, SDR++).
-8. `docs/pdf/AD9361_datasheet_RevG.pdf` → `UG-570` for theory; keep `UG-671` + `no-OS/drivers/rf-transceiver/ad9361/` open when touching registers.
-9. `docs/pdf/openwifi_VTC2020_paper.pdf` + `doc/app_notes/` — architecture deep-dive, then CSI/IQ/radar recipes.
+8. `docs/pdf/ad9361/AD9361_datasheet_RevG.pdf` → `UG-570` for theory; keep `UG-671` + `no-OS/drivers/rf-transceiver/ad9361/` open when touching registers.
+9. `docs/pdf/openwifi/openwifi_VTC2020_paper.pdf` + `doc/app_notes/` — architecture deep-dive, then CSI/IQ/radar recipes.
 10. `docs/wiki/analog/2x2/` — FMCOMMS2/3 hardware, IQ file layout, multi-chip sync, the FMCOMMS2/3/4 HDL project, and the pyadi-iio `adi.ad9361` class and buffer pages. AN-2597 is still not fetched.
 11. `docs/course/README.md` — OFDM labs in `labs/adi_2x2/` and `labs/openwifi/`, plus `report-template.md` and `data-collection.md`.
 12. `projects/README.md` — extended lab programs: HE-shaped PHY (`projects/wifi6-zed-lab/`, host then PL HE slice per its milestones), PS+PL openwifi router bench (`zed-router-lab/`), and the self-built openwifi image versions (`openwifi-zed/` — OpenWrt and PetaLinux).
-13. `docs/pdf/Zynq-7000_TRM_UG585.pdf` — PS/PL, DMA, interrupts reference while hacking FPGA/driver.
+13. `docs/pdf/zynq7000/Zynq-7000_TRM_UG585.pdf` — PS/PL, DMA, interrupts reference while hacking FPGA/driver.
 
 ### Board B — PlutoSky R2 bring-up
 

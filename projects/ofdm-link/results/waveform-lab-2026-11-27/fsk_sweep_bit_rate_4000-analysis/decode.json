@@ -1,0 +1,27 @@
+{
+  "frames_detected": 12,
+  "frames_crc_ok": 11,
+  "unique_payloads": [
+    {
+      "start_index": 963,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+      "crc_ok": true,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "8c7627b4"
+    },
+    {
+      "start_index": 64707,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=71.2C VOLT=5.02V SEQ=0001",
+      "crc_ok": false,
+      "crc_rx": "8c7627be",
+      "crc_calc": "77cb6d4f"
+    }
+  ],
+  "peak_threshold": 3616362.839104742,
+  "corr_peak": 8036361.864677204,
+  "sps_after_decimation": 16
+}

@@ -1,0 +1,21 @@
+{
+  "modulation": "16qam",
+  "payload_bits": 4096,
+  "bit_errors": 0,
+  "ber": 0.0,
+  "evm_rms": 0.06838819488599138,
+  "evm_snr_db": 23.300377187336565,
+  "cfo_hz": -500.0,
+  "acquisition_start": 307027,
+  "timing_delta": 0,
+  "preamble_evm": 0.252716868748089,
+  "corr_peak": 51.951944583185146,
+  "symbols_expected": 1248,
+  "symbols_valid": 1248,
+  "data_symbols": 1024,
+  "cfo_info": {
+    "envelope_start": 35530,
+    "threshold": 0.03531901913174635,
+    "cfo_fft_hz": -500.0
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "freq": 2450000000.0,
+  "sample_rate": 1024000,
+  "bandwidth": 1100000,
+  "tx_attenuation": 10.0,
+  "rx_gain": 15.0,
+  "payload_text": "PLUTOSKY OFDM DEMO: IEEE80211A-INSPIRED TIME-SCALED WAVEFORM OVER TWO-BOARD RF LINK. SEQ=0001\n",
+  "waveform": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/generated-waveforms/ofdm-80211a-scaled.cf32",
+  "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/ofdm_80211a_scaled-capture.cf32",
+  "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/ofdm_80211a_scaled-analysis",
+  "metrics": {
+    "info": {
+      "ok": "1",
+      "sc_metric_max": "5.73745",
+      "sc_plateau_len": "146",
+      "cfo_coarse_hz": "3277.32",
+      "ltf_start": "631030",
+      "cfo_fine_hz": "-3904.96",
+      "cfo_total_hz": "-627.635",
+      "snr_proxy_db": "NaN",
+      "mbps": "6",
+      "nbytes": "94",
+      "parity_ok": "1",
+      "capture_samples": "1.536e+06",
+      "decoded_text": "PLUTOSKY OFDM DEMO: IEEE80211A-INSPIRED TIME-SCALED WAVEFORM OVER TWO-BOARD RF LINK. SEQ=0001"
+    },
+    "decoded_text": "PLUTOSKY OFDM DEMO: IEEE80211A-INSPIRED TIME-SCALED WAVEFORM OVER TWO-BOARD RF LINK. SEQ=0001\n",
+    "payload_exact_match": true,
+    "payload_bytes": 94
+  }
+}

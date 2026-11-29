@@ -1,0 +1,81 @@
+{
+  "frames_detected": 21,
+  "frames_crc_ok": 14,
+  "unique_payloads": [
+    {
+      "start_index": 1838,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+      "crc_ok": true,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "8c7627b4"
+    },
+    {
+      "start_index": 7790,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK TELEMETRY: \\EMP=31.2C VOLT=5.02V SEQ=0001",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "b40039b5"
+    },
+    {
+      "start_index": 25646,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK`TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "c0af820c"
+    },
+    {
+      "start_index": 37550,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOW-a\u0018FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "5827e0ac"
+    },
+    {
+      "start_index": 43502,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+      "crc_ok": false,
+      "crc_rx": "8c7627a4",
+      "crc_calc": "8c7627b4"
+    },
+    {
+      "start_index": 49454,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=2001",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "267fef3f"
+    },
+    {
+      "start_index": 103022,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK TGLEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "098e057b"
+    },
+    {
+      "start_index": 114926,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0501",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "8abde55f"
+    }
+  ],
+  "peak_threshold": 1777696.326871349,
+  "corr_peak": 3950436.281936331,
+  "sps_after_decimation": 8
+}

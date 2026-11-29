@@ -1,0 +1,11 @@
+ok=0
+sc_metric_max=109.08
+sc_plateau_len=21712
+cfo_coarse_hz=-59096.6
+ltf_start=1.24856e+06
+cfo_fine_hz=-5647.02
+cfo_total_hz=-64743.6
+snr_proxy_db=NaN
+err=SIGNAL rate bits invalid: 0000
+capture_samples=3.072e+06
+decoded_text=

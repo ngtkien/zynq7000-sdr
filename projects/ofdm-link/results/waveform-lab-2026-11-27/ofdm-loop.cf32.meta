@@ -1,0 +1,8 @@
+mbps=6
+rf_fs=2.048e+06
+payload_bytes=94
+base_samples=3040
+one_samples=11232
+total_samples=260960
+repeats=5
+gap_s=0.004000000

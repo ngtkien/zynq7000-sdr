@@ -1,0 +1,218 @@
+{
+  "freq": 2450000000.0,
+  "bandwidth": 768000,
+  "tx_attenuation": 10.0,
+  "rx_gain": 35.0,
+  "tx_buffer_size": 262144,
+  "demos": {
+    "ook_morse": {
+      "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/ook_morse-capture.cf32",
+      "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/ook_morse-analysis",
+      "metrics": {
+        "decoded_text": "OFDM LINK",
+        "threshold": 0.04436973251343207,
+        "envelope_low_p30": 0.00014596686558218848,
+        "envelope_high_p98": 0.20116308344671802,
+        "events": [
+          {
+            "start_s": 0.0864921875,
+            "duration_s": 0.1187421875,
+            "symbol": "-"
+          },
+          {
+            "start_s": 0.2465,
+            "duration_s": 0.118734375,
+            "symbol": "-"
+          },
+          {
+            "start_s": 0.4064765625,
+            "duration_s": 0.1187578125,
+            "symbol": "-"
+          },
+          {
+            "start_s": 0.646484375,
+            "duration_s": 0.03875,
+            "symbol": "."
+          },
+          {
+            "start_s": 0.726484375,
+            "duration_s": 0.038734375,
+            "symbol": "."
+          },
+          {
+            "start_s": 0.8064921875,
+            "duration_s": 0.118734375,
+            "symbol": "-"
+          },
+          {
+            "start_s": 0.966484375,
+            "duration_s": 0.03875,
+            "symbol": "."
+          },
+          {
+            "start_s": 1.126484375,
+            "duration_s": 0.11875,
+            "symbol": "-"
+          },
+          {
+            "start_s": 1.286484375,
+            "duration_s": 0.03875,
+            "symbol": "."
+          },
+          {
+            "start_s": 1.3665,
+            "duration_s": 0.038734375,
+            "symbol": "."
+          },
+          {
+            "start_s": 1.5264765625,
+            "duration_s": 0.1187578125,
+            "symbol": "-"
+          },
+          {
+            "start_s": 1.686484375,
+            "duration_s": 0.11875,
+            "symbol": "-"
+          },
+          {
+            "start_s": 2.0865,
+            "duration_s": 0.038734375,
+            "symbol": "."
+          },
+          {
+            "start_s": 2.1664765625,
+            "duration_s": 0.1187578125,
+            "symbol": "-"
+          },
+          {
+            "start_s": 2.326484375,
+            "duration_s": 0.03875,
+            "symbol": "."
+          },
+          {
+            "start_s": 2.406484375,
+            "duration_s": 0.03875,
+            "symbol": "."
+          },
+          {
+            "start_s": 2.566484375,
+            "duration_s": 0.03875,
+            "symbol": "."
+          },
+          {
+            "start_s": 2.6464765625,
+            "duration_s": 0.0387578125,
+            "symbol": "."
+          },
+          {
+            "start_s": 2.8065,
+            "duration_s": 0.118734375,
+            "symbol": "-"
+          },
+          {
+            "start_s": 2.9664921875,
+            "duration_s": 0.038734375,
+            "symbol": "."
+          },
+          {
+            "start_s": 3.126484375,
+            "duration_s": 0.11875,
+            "symbol": "-"
+          },
+          {
+            "start_s": 3.286484375,
+            "duration_s": 0.03875,
+            "symbol": "."
+          },
+          {
+            "start_s": 3.366484375,
+            "duration_s": 0.11875,
+            "symbol": "-"
+          }
+        ],
+        "event_count": 23,
+        "fs": 1024000,
+        "offset": 150000.0,
+        "dot_s": 0.04
+      }
+    },
+    "am_audio": {
+      "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/am_audio-capture.cf32",
+      "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/am_audio-analysis",
+      "metrics": {
+        "audio_corr_peak": 0.3979102526126334,
+        "audio_lag_samples": 1633,
+        "audio_lag_ms": 34.020833333333336,
+        "rx_audio_len_s": 5.2
+      }
+    },
+    "nbfm_audio": {
+      "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/nbfm_audio-capture.cf32",
+      "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/nbfm_audio-analysis",
+      "metrics": {
+        "audio_corr_peak": 0.9989405803701076,
+        "audio_lag_samples": 1988,
+        "audio_lag_ms": 41.416666666666664,
+        "rx_audio_len_s": 5.2
+      }
+    },
+    "fsk_text": {
+      "capture": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_text-capture.cf32",
+      "analysis": "/home/kienngo/work/wifi/zynq7000-sdr/projects/ofdm-link/results/waveform-lab-2026-11-27/fsk_text-analysis",
+      "metrics": {
+        "frames_detected": 31,
+        "frames_crc_ok": 31,
+        "unique_payloads": [
+          {
+            "start_index": 3465,
+            "sync_errors": 0,
+            "length": 54,
+            "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+            "crc_ok": true,
+            "crc_rx": "8c7627b4",
+            "crc_calc": "8c7627b4"
+          }
+        ],
+        "peak_threshold": 1772600.3451097652,
+        "corr_peak": 3939111.8780217003,
+        "sps_after_decimation": 8
+      }
+    }
+  },
+  "generation": {
+    "ook": {
+      "message": "OFDM LINK",
+      "fs": 1024000,
+      "offset": 150000.0,
+      "dot_s": 0.04,
+      "duration_s": 8.0,
+      "samples": 8192000,
+      "pad_to_s": 8.0
+    },
+    "am": {
+      "fs": 1024000,
+      "offset": 150000.0,
+      "duration_s": 4.0,
+      "samples": 4096000,
+      "modulation": 0.8
+    },
+    "nbfm": {
+      "fs": 1024000,
+      "offset": 150000.0,
+      "duration_s": 4.0,
+      "samples": 4096000,
+      "deviation_hz": 5000
+    },
+    "fsk": {
+      "fs": 1024000,
+      "offset": 150000.0,
+      "bit_rate": 8000,
+      "deviation_hz": 8000,
+      "samples": 761856,
+      "duration_s": 0.744,
+      "frame_bits": 584,
+      "text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+      "repeats": 8
+    }
+  }
+}

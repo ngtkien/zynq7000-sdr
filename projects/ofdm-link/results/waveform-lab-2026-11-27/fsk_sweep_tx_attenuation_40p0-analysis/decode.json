@@ -1,0 +1,189 @@
+{
+  "frames_detected": 21,
+  "frames_crc_ok": 2,
+  "unique_payloads": [
+    {
+      "start_index": 4370,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VO\fT=5.82V SEQ=0001",
+      "crc_ok": false,
+      "crc_rx": "8c7327b4",
+      "crc_calc": "d73c34be"
+    },
+    {
+      "start_index": 10322,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C`VOLT=5.02V SEQ=\u0010001",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "19bc289c"
+    },
+    {
+      "start_index": 16274,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY \ufffdS\ufffd TELEMETRY: TEMR=31.2C VOLT=5.02V SEQ=0001",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "14e6cf70"
+    },
+    {
+      "start_index": 22226,
+      "sync_errors": 2,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+      "crc_ok": true,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "8c7627b4"
+    },
+    {
+      "start_index": 28178,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PO\u0013\ufffd\ufffdzKY fSK TE\\EMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "204b6bbb"
+    },
+    {
+      "start_index": 34130,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FS\ufffd T\ufffdLEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "bc0f9901"
+    },
+    {
+      "start_index": 40082,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK TELEMET_{\ufffd$tEMP?31.2C VOLT=5.02V SEQ=0001",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "c0c619f3"
+    },
+    {
+      "start_index": 46034,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK`TELEMETRY: TEMP=31\ufffd\u0012C VOLT=5.02V SEQ=0001",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "ab41ab50"
+    },
+    {
+      "start_index": 51986,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT%5\f\ufffd2v SES=0001",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "b0e13107"
+    },
+    {
+      "start_index": 57938,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SET1\u0010f\ufffd1",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "eacb3e71"
+    },
+    {
+      "start_index": 63890,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31>2C VOLT=5.02V SEQ=0001",
+      "crc_ok": false,
+      "crc_rx": "8c7625b5",
+      "crc_calc": "8d04a1f8"
+    },
+    {
+      "start_index": 69842,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP\ufffd31.2C VOLT=5.02V SEQ?0001",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "a473bcd3"
+    },
+    {
+      "start_index": 81746,
+      "sync_errors": 2,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+      "crc_ok": false,
+      "crc_rx": "8cf627b4",
+      "crc_calc": "8c7627b4"
+    },
+    {
+      "start_index": 87698,
+      "sync_errors": 3,
+      "length": 54,
+      "payload_text": "PLUTOWKY FSK TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "dc85913b"
+    },
+    {
+      "start_index": 93650,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PL@TO\ufffdJ8 FWk TELEMETRY: TEMP=31.2C VOLT=5.02V SEQ=0001",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "b94b6b4b"
+    },
+    {
+      "start_index": 99602,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSJ\u0006TU\ufffdEMETR{: TEMP=31.2C VOLT=5.02V SEQ=0001",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "2a5f48b9"
+    },
+    {
+      "start_index": 105554,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOqKY FSI\u0010TELE\fCT^x\u007f-TEMP=31.2C VK\f\u0014=5.42V$sEQ=0001",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "5975bc91"
+    },
+    {
+      "start_index": 111506,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK$TELEMETRY: TEMP=31&\ufffdg\b\ufffdOMT=5,02V SEQ=0009",
+      "crc_ok": false,
+      "crc_rx": "8c762fb4",
+      "crc_calc": "cd9e0551"
+    },
+    {
+      "start_index": 117458,
+      "sync_errors": 1,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK TELEMETRY: TEMP=31.2C VOLT=\u0017\u001e|rV SEQ=0001",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "44249570"
+    },
+    {
+      "start_index": 123410,
+      "sync_errors": 0,
+      "length": 54,
+      "payload_text": "PLUTOSKY FSK TeLEMETRY: TEMP=31.2C VOLT=5.02V SEQ1\u0010\u0010i\ufffd",
+      "crc_ok": false,
+      "crc_rx": "8c7627b4",
+      "crc_calc": "658747eb"
+    }
+  ],
+  "peak_threshold": 1783915.9288724854,
+  "corr_peak": 3964257.619716634,
+  "sps_after_decimation": 8
+}
