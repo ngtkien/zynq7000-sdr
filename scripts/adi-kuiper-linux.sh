@@ -54,7 +54,7 @@ run_remote() {
   mkdir -p "$ROOT/output/openwifi-boot"
 
   zed_info "syncing scripts and input repositories to <build-machine>"
-  ssh "$ssh_host" "mkdir -p '$remote_rel/scripts' '$remote_rel/repos/open-sdr' '$remote_rel/output/openwifi-boot'"
+  ssh "$ssh_host" "mkdir -p '$remote_rel/scripts' '$remote_rel/thirdparty/open-sdr' '$remote_rel/output/openwifi-boot'"
   rsync -az "$ROOT/scripts/" "$ssh_host:$remote_rel/scripts/"
   rsync -az "$ROOT/repos.manifest.json" "$ssh_host:$remote_rel/repos.manifest.json"
 
@@ -70,11 +70,11 @@ run_remote() {
   rm -f "$remote_env"
 
   rsync -az --exclude .git \
-    "$ROOT/repos/open-sdr/openwifi/" \
-    "$ssh_host:$remote_rel/repos/open-sdr/openwifi/"
+    "$ROOT/thirdparty/open-sdr/openwifi/" \
+    "$ssh_host:$remote_rel/thirdparty/open-sdr/openwifi/"
   rsync -az --exclude .git \
-    "$ROOT/repos/open-sdr/openwifi-hw-img/" \
-    "$ssh_host:$remote_rel/repos/open-sdr/openwifi-hw-img/"
+    "$ROOT/thirdparty/open-sdr/openwifi-hw-img/" \
+    "$ssh_host:$remote_rel/thirdparty/open-sdr/openwifi-hw-img/"
   rsync -az "$ROOT/output/openwifi-boot/" \
     "$ssh_host:$remote_rel/output/openwifi-boot/"
 
@@ -105,8 +105,8 @@ try: print(json.load(open(sys.argv[1]))["build_pins"]["adi_linux"]["commit"])
 except Exception: pass' "$ROOT/repos.manifest.json" 2>/dev/null || true)
 ADI_LINUX_COMMIT=${ADI_LINUX_COMMIT:-${MANIFEST_ADI_COMMIT:-40201abd70d8f7848547a09fc7e366fba064483c}}
 ADI_LINUX_SRC=${ADI_LINUX_SRC:-$ROOT/.cache/adi-linux}
-OPENWIFI=${OPENWIFI_DIR:-$ROOT/repos/open-sdr/openwifi}
-OPENWIFI_HW_IMG=${OPENWIFI_HW_IMG_DIR:-$ROOT/repos/open-sdr/openwifi-hw-img}
+OPENWIFI=${OPENWIFI_DIR:-$ROOT/thirdparty/open-sdr/openwifi}
+OPENWIFI_HW_IMG=${OPENWIFI_HW_IMG_DIR:-$ROOT/thirdparty/open-sdr/openwifi-hw-img}
 OUT=${OUT_DIR:-$ROOT/output/openwifi-boot}
 KERNEL_CONFIG=${KERNEL_CONFIG:-$OPENWIFI/kernel_boot/kernel_config}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
@@ -114,8 +114,8 @@ ARCH=arm
 STAMP_NAME=.zed-openwifi-prepared
 
 require_inputs() {
-  [[ -d "$OPENWIFI" ]] || zed_die "missing openwifi checkout; run scripts/sync-repos.py repos/open-sdr/openwifi"
-  [[ -d "$OPENWIFI_HW_IMG" ]] || zed_die "missing openwifi-hw-img checkout; run scripts/sync-repos.py repos/open-sdr/openwifi-hw-img"
+  [[ -d "$OPENWIFI" ]] || zed_die "missing openwifi checkout; run scripts/sync-repos.py thirdparty/open-sdr/openwifi"
+  [[ -d "$OPENWIFI_HW_IMG" ]] || zed_die "missing openwifi-hw-img checkout; run scripts/sync-repos.py thirdparty/open-sdr/openwifi-hw-img"
   [[ -f "$KERNEL_CONFIG" ]] || zed_die "missing kernel config: $KERNEL_CONFIG"
 }
 

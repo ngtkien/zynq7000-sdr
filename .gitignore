@@ -1,6 +1,6 @@
 # Third-party clones and redistributed manuals stay on disk.
 # They have their own upstream git history and are not part of this repo.
-/repos/
+/thirdparty/
 /docs/pdf/
 /docs/wiki/
 
@@ -49,3 +49,14 @@ id_ed25519_*
 *.swp
 __pycache__/
 *.py[cod]
+
+# Binary artifacts — regenerate or keep locally, never publish (publish-safety)
+*.cf32
+*.itb
+*.dfu
+*.gz
+uImage
+*.log
+__pycache__/
+# Vendor copyrighted documents — reference upstream repo instead of committing
+projects/*/refs/**/*.pdf

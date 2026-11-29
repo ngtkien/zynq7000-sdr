@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     debianutils iputils-ping python3-git python3-jinja2 libegl1-mesa \
     libsdl1.2-dev xterm mesa-common-dev zstd libgnutls28-dev libtinfo5 \
     bc file bzip2 lz4 sudo locales ca-certificates openssh-server rsync \
-    ncurses-dev nano less \
+    ncurses-dev nano less curl \
  && rm -rf /var/lib/apt/lists/*
 
 # PetaLinux bitbake needs a UTF-8 locale.

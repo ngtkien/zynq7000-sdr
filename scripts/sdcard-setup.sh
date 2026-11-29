@@ -429,8 +429,8 @@ _cmd_flash_ramdisk() {
 _sd_install_openwifi_rootfs() {
   local src=$1
   local dtb=${2:-$src/devicetree.dtb}
-  local openwifi=$REPO_ROOT/repos/open-sdr/openwifi
-  [[ -d "$openwifi/user_space" ]] || _sd_die "missing openwifi user_space; run scripts/sync-repos.py repos/open-sdr/openwifi"
+  local openwifi=$REPO_ROOT/thirdparty/open-sdr/openwifi
+  [[ -d "$openwifi/user_space" ]] || _sd_die "missing openwifi user_space; run scripts/sync-repos.py thirdparty/open-sdr/openwifi"
   [[ -d "$src/modules/openwifi" ]] || _sd_die "missing $src/modules/openwifi; run scripts/adi-kuiper-linux.sh"
   [[ -d "$src/modules/kernel" ]] || _sd_die "missing $src/modules/kernel; run scripts/adi-kuiper-linux.sh"
   [[ -d "$ROOTFS_MNT/root" ]] || _sd_die "no /root directory on mounted rootfs"

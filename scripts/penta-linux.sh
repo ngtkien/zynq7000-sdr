@@ -35,7 +35,7 @@ ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 source "$SCRIPT_DIR/lib/common.sh"
 
 PROJECT=${PETALINUX_PROJECT:-zed7020-quick}
-XSA_REL=repos/open-sdr/openwifi-hw-img/boards/zed_fmcs2/sdk/system_top.xsa
+XSA_REL=thirdparty/open-sdr/openwifi-hw-img/boards/zed_fmcs2/sdk/system_top.xsa
 OUT=${OUT_DIR:-$ROOT/output/petalinux}
 
 usage() {
@@ -57,7 +57,7 @@ run_remote() {
   mkdir -p "$OUT"
 
   zed_info "syncing inputs to <build-machine>"
-  ssh "$ssh_host" "mkdir -p '$remote_rel/scripts' '$remote_rel/repos/open-sdr/openwifi-hw-img/boards' '$remote_rel/output/petalinux'"
+  ssh "$ssh_host" "mkdir -p '$remote_rel/scripts' '$remote_rel/thirdparty/open-sdr/openwifi-hw-img/boards' '$remote_rel/output/petalinux'"
   rsync -az "$ROOT/scripts/" "$ssh_host:$remote_rel/scripts/"
 
   # Don't forward PETALINUX_WORK; the remote project should live under the
@@ -75,8 +75,8 @@ run_remote() {
   rm -f "$remote_env"
 
   rsync -az --exclude .git \
-    "$ROOT/repos/open-sdr/openwifi-hw-img/boards/zed_fmcs2/" \
-    "$ssh_host:$remote_rel/repos/open-sdr/openwifi-hw-img/boards/zed_fmcs2/"
+    "$ROOT/thirdparty/open-sdr/openwifi-hw-img/boards/zed_fmcs2/" \
+    "$ssh_host:$remote_rel/thirdparty/open-sdr/openwifi-hw-img/boards/zed_fmcs2/"
 
   zed_info "running penta-linux $step on <build-machine>"
   ssh "$ssh_host" bash -s -- "$remote_rel" "$step" "$remote_work" <<'REMOTE_EOF'
@@ -101,7 +101,7 @@ pln_setup() {
   zed_load_env
   WORK=${WORK:-${PETALINUX_WORK:-"$HOME/zed7020-petalinux"}}
   XSA=$ROOT/$XSA_REL
-  [[ -f "$XSA" ]] || zed_die "missing XSA: $XSA (run scripts/sync-repos.py repos/open-sdr/openwifi-hw-img)"
+  [[ -f "$XSA" ]] || zed_die "missing XSA: $XSA (run scripts/sync-repos.py thirdparty/open-sdr/openwifi-hw-img)"
   [[ -n "${PETALINUX_SETTINGS:-}" && -f "${PETALINUX_SETTINGS:-}" ]] || \
     zed_die "set PETALINUX_SETTINGS in build-machine.env"
   set +u
