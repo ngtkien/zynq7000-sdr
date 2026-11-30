@@ -2,6 +2,12 @@
 
 JPEG video over the vendor-firmware QPSK link (same RF path as file-transfer).
 
+**Standalone kit (OS / FPGA / portable split):** [`DEMO-KIT.md`](DEMO-KIT.md)  
+**Full operator guide:** [`../../docs/live-video-streaming-demo.md`](../../docs/live-video-streaming-demo.md)  
+**Datapath (TX→RX):** [`../../docs/live-video-datapath.md`](../../docs/live-video-datapath.md)  
+**Milestone reports:** [M-D1-GR](../../reports/M-D1-gnuradio-live-video.md), [M-D1b](../../reports/M-D1b-live-video-mp4-split-pc.md)  
+**Package tarball:** `../../scripts/package-live-video-demo.sh`
+
 ## Bench split
 
 | Host | Role | Board URI |

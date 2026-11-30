@@ -9,7 +9,7 @@ Complete guide to running every example in `projects/ofdm-link/` (over-the-air t
 | Example | Hardware Required | Entrypoint | Expected Output |
 |---|---|---|---|
 | **QPSK Image / File Transfer (RF)** | 2x PlutoSky 7020 (`v0.38`) | [gnuradio/file-transfer/](gnuradio/file-transfer/TX/r2_two_pc_tx.py) | Byte-identical received file (`crc_ok: true`, matching `sha256sum`) |
-| **QPSK Live Video Streaming (RF)** | 2x PlutoSky 7020 (`v0.38`) | [gnuradio/live-video/](gnuradio/live-video/TX/r2_camera_only_tx.py) | ~8 fps @ 640x360 JPEG video, ~162 ms median latency |
+| **QPSK Live Video Streaming (RF)** | 2x PlutoSky 7020 (`v0.38`) | [docs/live-video-streaming-demo.md](docs/live-video-streaming-demo.md) | ~8 fps @ 640x360 JPEG video, ~162 ms median latency |
 | **Live Video Benchmark Harness** | 2x PlutoSky 7020 (`v0.38`) | [run_video_experiment.py](gnuradio/live-video/run_video_experiment.py) | JSONL metrics + summary JSON + sampled JPEG frames |
 | **Basic Waveform Demos (OOK, AM, NBFM, 2-FSK)** | 2x PlutoSky 7020 (or `--generate-only`) | [run_basic_waveform_demos.py](gnuradio/waveform-lab/run_basic_waveform_demos.py) | Decoded text/audio, WAVs, spectrograms, JSON summary |
 | **2-FSK Parameter Sweep** | 2x PlutoSky 7020 (`v0.38`) | [run_fsk_parameter_sweep.py](gnuradio/waveform-lab/run_fsk_parameter_sweep.py) | Bitrate/deviation sweep plot + JSON summary |
@@ -104,7 +104,8 @@ sha256sum projects/ofdm-link/gnuradio/file-transfer/TX/<sent_file> \
 
 ### 1.2 Live Video Streaming (QPSK + JPEG)
 
-Working directory: [gnuradio/live-video/](gnuradio/live-video/) (report: [M-D1-gnuradio-live-video.md](reports/M-D1-gnuradio-live-video.md), runbook: [live-video/README.md](gnuradio/live-video/README.md)).
+Working directory: [gnuradio/live-video/](gnuradio/live-video/).  
+**Operator guide:** [docs/live-video-streaming-demo.md](docs/live-video-streaming-demo.md) · **datapath:** [docs/live-video-datapath.md](docs/live-video-datapath.md) · short runbook: [live-video/README.md](gnuradio/live-video/README.md) · reports: [M-D1-GR](reports/M-D1-gnuradio-live-video.md), [M-D1b](reports/M-D1b-live-video-mp4-split-pc.md).
 
 **Split bench:** Mac = RX `ip:192.168.5.200` (start first), this Linux PC = TX `ip:192.168.5.201` (≥30 s).
 

@@ -34,6 +34,8 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[!]` blocked
 | 13a | M-D0-GR — file transfer over vendor-firmware GNU Radio link | file transferred over real two-board RF link, sha256 verified | [x] | [M-D0 GNU Radio file transfer](reports/M-D0-gnuradio-file-transfer.md) |
 | 14 | M-D1 — video streaming over real openwifi link | live video over the link, measurable fps/latency | [!] blocked | VID1 transport remains host-validated; blocked by openwifi clg400 retarget |
 | 14a | M-D1-GR — live video over vendor-firmware GNU Radio link | live video over real two-board RF link, measurable fps/latency | [x] | [M-D1 GNU Radio live video](reports/M-D1-gnuradio-live-video.md) |
+| 14a2 | M-D1b — MP4 source + split-PC operator path | no camera; Linux TX / Mac RX; timed 30 s; operator docs | [x] | [M-D1b](reports/M-D1b-live-video-mp4-split-pc.md), [operator guide](docs/live-video-streaming-demo.md) |
+| 14a3 | E2E technical report (live-video QPSK) | full VN report: theory, DSP, test, metrics, package | [x] | [E2E report](reports/E2E-bao-cao-ky-thuat-live-video-qpsk-plutosky.md) |
 | 14b | M-WAVEFORM-LAB — multi-waveform RF demo campaign | OOK/AM/FM/FSK/PSK/QAM/OFDM evidence and metrics archived | [x] | [waveform-lab campaign](reports/waveform-lab-rf-demo-campaign.md) |
 | 15 | M-B1 — 20–30 m link characterization | RSSI/loss/throughput table at 4 distances | [ ] | can be re-scoped to the GNU Radio vendor link if desired |
 

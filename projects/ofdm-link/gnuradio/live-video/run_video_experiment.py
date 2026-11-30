@@ -81,6 +81,10 @@ def main():
     ap.add_argument('--iio-buffer-size', type=int, default=32768)
     ap.add_argument('--credit-bytes', type=int, default=32768)
     ap.add_argument('--duration', type=float, default=30)
+    ap.add_argument('--rx-warmup', type=float, default=float(os.environ.get('VIDEO_RX_WARMUP', '12')),
+                    help='Seconds to wait after starting RX before TX')
+    ap.add_argument('--tx-uri', default=os.environ.get('TX_URI', 'ip:192.168.5.201'))
+    ap.add_argument('--rx-uri', default=os.environ.get('RX_URI', 'ip:192.168.5.200'))
     args = ap.parse_args()
 
     RESULTS.mkdir(parents=True, exist_ok=True)
@@ -100,12 +104,20 @@ def main():
     env['PYTHONUNBUFFERED'] = '1'
     env['VIDEO_RX_METRICS_LOG'] = str(rx_metrics)
     env['VIDEO_RX_FRAME_DIR'] = str(frame_dir)
+    env['RX_URI'] = args.rx_uri
+    # Headless-friendly when no Wayland/X11 is attached to this process.
+    if not env.get('DISPLAY') and not env.get('WAYLAND_DISPLAY'):
+        env.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        env.setdefault('VIDEO_TX_NOTIFY', '0')
     with rx_log.open('wb') as rf:
-        rx = subprocess.Popen(['python3', 'r2_camera_only_rx.py'], cwd=RXDIR, stdout=rf, stderr=subprocess.STDOUT, env=env)
-    time.sleep(4)
+        rx = subprocess.Popen(
+            ['python3', 'r2_camera_only_rx.py', '--rx-uri', args.rx_uri],
+            cwd=RXDIR, stdout=rf, stderr=subprocess.STDOUT, env=env)
+    time.sleep(max(2.0, args.rx_warmup))
     with tx_log.open('wb') as tf:
         tx = subprocess.Popen([
             'python3', 'r2_camera_only_tx.py', '--source-mode', 'test',
+            '--tx-uri', args.tx_uri,
             '--bit-rate', str(args.bit_rate), '--video-fps', str(args.video_fps),
             '--max-frame-bytes', str(args.max_frame_bytes),
             '--iio-buffer-size', str(args.iio_buffer_size),
