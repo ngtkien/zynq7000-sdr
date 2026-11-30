@@ -23,8 +23,8 @@ Check:
 2. Set board URIs if needed (defaults match the lab bench):
 
 ```bash
-export TX_URI=ip:192.168.5.200
-export RX_URI=ip:192.168.5.201
+export TX_URI=ip:192.168.5.201
+export RX_URI=ip:192.168.5.200
 ```
 
 3. From a **desktop terminal** (so Qt has a display):
@@ -50,8 +50,8 @@ completion instead.
 Manual (two terminals):
 
 ```bash
-cd RX && python3 r2_two_pc_rx_.py --rx-uri ip:192.168.5.201
-cd TX && python3 r2_two_pc_tx.py --tx-uri ip:192.168.5.200 --file sample.jpg
+cd RX && python3 r2_two_pc_rx_.py --rx-uri ip:192.168.5.200
+cd TX && python3 r2_two_pc_tx.py --tx-uri ip:192.168.5.201 --file sample.jpg
 ```
 
 Verify:
@@ -82,7 +82,7 @@ Use the same RF settings: 2.45 GHz, antennas on TX1/RX1, observe local regulatio
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `TX_URI` / `RX_URI` | `ip:192.168.5.200` / `.201` | IIO device URIs |
+| `TX_URI` / `RX_URI` | `ip:192.168.5.201` / `.200` | IIO device URIs |
 | `TX_FILE` / `RX_FILE` | `sample.jpg` / `received.jpg` | Payload paths |
 | `AUTO_TX_DELAY` | `12` | Seconds before auto-send |
 | `AUTO_TX_STOP` / `AUTO_RX_STOP` | `0` | Quit when done (`1` = quit; default keep open) |

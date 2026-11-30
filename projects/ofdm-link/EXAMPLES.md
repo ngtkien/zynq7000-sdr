@@ -37,20 +37,20 @@ Complete guide to running every example in `projects/ofdm-link/` (over-the-air t
 
 Both boards run vendor firmware **`v0.38`**:
 
-- **Board 1 (TX):** `ip:192.168.5.200`
-- **Board 2 (RX):** `ip:192.168.5.201`
+- **TX board:** `ip:192.168.5.201`
+- **RX board:** `ip:192.168.5.200`
 - **Accepted RF defaults:** center frequency `2.45 GHz`, TX attenuation `10.0 dB`, RX manual gain `35 dB`, antennas (or coax + attenuators) connected.
 
 Verify both boards before starting any RF example:
 
 ```bash
-iio_info -u ip:192.168.5.200 | grep -E "fw_version|ad9361-phy"
-iio_info -u ip:192.168.5.201 | grep -E "fw_version|ad9361-phy"
+iio_info -u ip:192.168.5.201 | grep -E "fw_version|ad9361-phy"   # TX
+iio_info -u ip:192.168.5.200 | grep -E "fw_version|ad9361-phy"   # RX
 ```
 
 > **Note:** Runtime IP addresses (`192.168.5.200` / `192.168.5.201`) are **not persistent** across power cycles. If a board reboots without its bench IP, restore it over its serial console using `/dev/serial/by-path/` (avoid `/dev/ttyUSB*` since both boards share the same USB serial string):
 > ```sh
-> ip addr add 192.168.5.200/24 dev eth0   # use .201 on Board 2 (RX)
+> ip addr add 192.168.5.200/24 dev eth0   # RX; use .201 on the TX board
 > ```
 > Always stop the **TX** process first when a demo completes to end RF transmission cleanly.
 
@@ -111,13 +111,13 @@ Accepted bench defaults: `1.024 Mbps` QPSK, `640x360` @ `8 fps`, JPEG quality `6
 **Interactive run (RX first, then TX):**
 
 ```bash
-# Terminal 1 — RX (Board 2: ip:192.168.5.201)
+# Terminal 1 — RX (ip:192.168.5.200)
 cd projects/ofdm-link/gnuradio/live-video/RX
 PYTHONUNBUFFERED=1 python3 r2_camera_only_rx.py
 ```
 
 ```bash
-# Terminal 2 — TX (Board 1: ip:192.168.5.200)
+# Terminal 2 — TX (ip:192.168.5.201)
 # Use --source-mode test (moving test pattern) or --source-mode camera (/dev/video*)
 cd projects/ofdm-link/gnuradio/live-video/TX
 PYTHONUNBUFFERED=1 python3 r2_camera_only_tx.py --source-mode test

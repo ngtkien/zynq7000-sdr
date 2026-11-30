@@ -102,7 +102,7 @@ class r2_camera_only_rx(gr.top_block, Qt.QWidget):
         self.variable_adaptive_algorithm = variable_adaptive_algorithm = digital.adaptive_algorithm_cma( qpsk, 0.001, 4).base()
         self.uhd_gain = uhd_gain = 35
         self.samp_rate_after_constellation = samp_rate_after_constellation = int(symbol_rate*sps)
-        self.rx_uri = rx_uri = 'ip:192.168.5.201'
+        self.rx_uri = rx_uri = 'ip:192.168.5.200'
         self.rrc_taps = rrc_taps = firdes.root_raised_cosine(nfilts, nfilts, 1.0/float(sps), 0.35, 11*sps*nfilts)
         self.phase_bw = phase_bw = 0.0628
         self.one_frame_data = one_frame_data = 796

@@ -78,7 +78,7 @@ def default_mode():
 
 def main():
     parser = argparse.ArgumentParser(description='PlutoSky two-board live video transmitter')
-    parser.add_argument('--tx-uri', default='ip:192.168.5.200')
+    parser.add_argument('--tx-uri', default='ip:192.168.5.201')
     parser.add_argument('--freq', type=float, default=2.45e9)
     parser.add_argument('--tx-attenuation', type=float, default=10.0)
     parser.add_argument('--bit-rate', type=int, default=1024000)

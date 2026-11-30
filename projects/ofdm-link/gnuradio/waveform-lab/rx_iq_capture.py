@@ -28,7 +28,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('output')
     ap.add_argument('--num-samples', type=int, required=True)
-    ap.add_argument('--rx-uri', default='ip:192.168.5.201')
+    ap.add_argument('--rx-uri', default='ip:192.168.5.200')
     ap.add_argument('--freq', type=float, default=2.45e9)
     ap.add_argument('--sample-rate', type=int, default=1024000)
     ap.add_argument('--bandwidth', type=int, default=768000)

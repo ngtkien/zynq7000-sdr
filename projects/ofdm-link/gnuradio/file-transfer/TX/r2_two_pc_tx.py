@@ -72,7 +72,7 @@ class r2_two_pc_tx(gr.top_block, Qt.QWidget):
         self.bit_rate = bit_rate = 1000*one_frame_data*8
         self.symbol_rate = symbol_rate = bit_rate/2
         self.sps = sps = 4
-        self.tx_uri = tx_uri = os.environ.get('TX_URI', 'ip:192.168.5.200')
+        self.tx_uri = tx_uri = os.environ.get('TX_URI', 'ip:192.168.5.201')
         self.tx_attenuation = tx_attenuation = 10.0
         self.samp_rate_after_constellation = samp_rate_after_constellation = int(symbol_rate*sps)
         self.qpsk = qpsk = digital.constellation_rect([0.707+0.707j, -0.707+0.707j, -0.707-0.707j, 0.707-0.707j], [0, 1, 2, 3],
@@ -472,7 +472,7 @@ class r2_two_pc_tx(gr.top_block, Qt.QWidget):
 
 def main(top_block_cls=r2_two_pc_tx, options=None):
     parser = ArgumentParser(description='PlutoSky QPSK file TX')
-    parser.add_argument('--tx-uri', default=os.environ.get('TX_URI', 'ip:192.168.5.200'))
+    parser.add_argument('--tx-uri', default=os.environ.get('TX_URI', 'ip:192.168.5.201'))
     parser.add_argument('--file', default=os.environ.get('TX_FILE', 'sample.jpg'))
     args, qt_args = parser.parse_known_args()
     os.environ['TX_URI'] = args.tx_uri
