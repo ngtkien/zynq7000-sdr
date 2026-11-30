@@ -1,6 +1,9 @@
 """Version 1 live JPEG video transport, independent of the old file protocol."""
 import json
+import os
+import shutil
 import struct
+import subprocess
 import time
 import zlib
 import numpy as np
@@ -265,6 +268,7 @@ class LiveQtBridge(QtCore.QObject):
         self.stop_requested.connect(self.finish)
         self.panel=None
         self.camera=None
+        self.ffmpeg=None
         self.video_timer=None
         self.capture_timer=None
         self.serial=None
@@ -273,6 +277,7 @@ class LiveQtBridge(QtCore.QObject):
         self.test_index=0
         self._stopping=False
         self._preview_kind=None
+        self._frame_bytes=0
 
     @QtCore.pyqtSlot()
     def begin(self):
@@ -285,6 +290,8 @@ class LiveQtBridge(QtCore.QObject):
                     self.capture_timer.timeout.connect(self._test_tick)
                     self.capture_timer.start(max(1,round(1000/self.block._fps)))
                     self._test_tick()
+                elif self.block._mode=='file':
+                    self._start_file()
                 else:
                     self._start_camera()
         except Exception as exc:
@@ -308,7 +315,7 @@ class LiveQtBridge(QtCore.QObject):
             controls=QtWidgets.QHBoxLayout()
             if self.role=='tx':
                 self.preview_choice=QtWidgets.QComboBox()
-                self.preview_choice.addItems(['Original camera image','Image sent over the air'])
+                self.preview_choice.addItems(['Original source image','Image sent over the air'])
                 controls.addWidget(self.preview_choice)
             self.enlarge=QtWidgets.QCheckBox('Fit to window (may look blurry)')
             self.enlarge.setChecked(False)
@@ -340,7 +347,7 @@ class LiveQtBridge(QtCore.QObject):
         kind='original' if original else 'transmitted'
         if kind!=self._preview_kind:
             self._preview_kind=kind;self.serial=None;self.last_size=None
-            if self.role=='tx':self.title.setText('Transmitter: original camera image' if original else 'Image sent over the air (the same JPEG as the receiver gets)')
+            if self.role=='tx':self.title.setText('Transmitter: original source image' if original else 'Image sent over the air (the same JPEG as the receiver gets)')
         latest=self.block.get_original_frame() if original else self.block.get_latest_frame()
         if latest and latest[0]!=self.serial:
             self.serial,payload=latest
@@ -361,6 +368,40 @@ class LiveQtBridge(QtCore.QObject):
     def _test_tick(self):
         self.block.accept_image(live_test_image(self.test_index,self.block._width,self.block._height))
         self.test_index+=1
+
+    def _start_file(self):
+        path=self.block._video_path
+        if not path or not os.path.isfile(path):
+            raise RuntimeError('Video file not found: '+str(path))
+        if shutil.which('ffmpeg') is None:
+            raise RuntimeError('ffmpeg is required for --source-mode file')
+        w,h=self.block._width,self.block._height
+        self._frame_bytes=w*h*3
+        vf=f'scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1'
+        cmd=['ffmpeg','-hide_banner','-loglevel','error',
+             '-stream_loop','-1','-i',path,
+             '-vf',vf,'-r',str(self.block._fps),
+             '-f','rawvideo','-pix_fmt','rgb24','-an','-']
+        self.ffmpeg=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=self._frame_bytes*4)
+        self.block._camera_label='MP4 file: '+os.path.basename(path)
+        print('[Live video] streaming file '+path,flush=True)
+        self.capture_timer=QtCore.QTimer(self)
+        self.capture_timer.timeout.connect(self._file_tick)
+        self.capture_timer.start(max(1,round(1000/self.block._fps)))
+        self._file_tick()
+
+    def _file_tick(self):
+        if self._stopping or self.ffmpeg is None or self.ffmpeg.stdout is None:
+            return
+        data=self.ffmpeg.stdout.read(self._frame_bytes)
+        if data is None or len(data)<self._frame_bytes:
+            self.block._error='ffmpeg ended early while reading '+os.path.basename(self.block._video_path)
+            print('[Live video] '+self.block._error,flush=True)
+            if self.capture_timer:self.capture_timer.stop()
+            return
+        image=QtGui.QImage(data,self.block._width,self.block._height,
+                           self.block._width*3,QtGui.QImage.Format_RGB888).copy()
+        self.block.accept_image(image)
 
     def _start_camera(self):
         devices=QtMultimedia.QCameraInfo.availableCameras()
@@ -424,6 +465,14 @@ class LiveQtBridge(QtCore.QObject):
         self._stopping=True
         if self.capture_timer:self.capture_timer.stop()
         if self.video_timer:self.video_timer.stop()
+        if self.ffmpeg is not None:
+            try:
+                self.ffmpeg.terminate()
+                self.ffmpeg.wait(timeout=2)
+            except Exception:
+                try:self.ffmpeg.kill()
+                except Exception:pass
+            self.ffmpeg=None
         if self.camera:
             self.camera.stop()
             self.camera.unload()
@@ -436,10 +485,10 @@ from gnuradio import gr
 
 
 class VideoSource(gr.sync_block):
-    """Self-contained Windows camera -> JPEG video stream. F5 starts capture."""
+    """Camera / test-pattern / MP4-file -> JPEG video stream over QPSK."""
     def __init__(self,source_mode='camera',camera_name='default',video_width=320,
                  video_height=240,video_fps=8,jpeg_quality=65,max_frame_bytes=10000,
-                 radio_bitrate=1024000):
+                 radio_bitrate=1024000,video_path=''):
         gr.sync_block.__init__(self,name='Camera Live Stream (Qt/JPEG)',in_sig=None,out_sig=[np.uint8])
         self.set_max_output_buffer(65536)
         self.set_max_noutput_items(4096)
@@ -448,12 +497,15 @@ class VideoSource(gr.sync_block):
         self._metrics_log=None
         self._frame_dump_dir=None
         self._mode,self._camera=str(source_mode),str(camera_name)
+        self._video_path=str(video_path or '')
         self._width,self._height=int(video_width),int(video_height)
         self._fps,self._quality=int(video_fps),int(jpeg_quality)
         self._max_bytes=int(max_frame_bytes)
         self._radio_bitrate=int(radio_bitrate)
-        if self._mode not in ('camera','test') or not 1<=self._fps<=30 or not 10<=self._quality<=90 or min(self._width,self._height)<64 or not 2000<=self._max_bytes<=20000:
+        if self._mode not in ('camera','test','file') or not 1<=self._fps<=30 or not 10<=self._quality<=90 or min(self._width,self._height)<64 or not 2000<=self._max_bytes<=20000:
             raise ValueError('Invalid video settings')
+        if self._mode=='file' and not self._video_path:
+            raise ValueError('source_mode=file requires video_path')
         if self._fps*((self._max_bytes+4+PAYLOAD-1)//PAYLOAD)*WIRE_SIZE*8>0.85*self._radio_bitrate:
             raise ValueError('The video exceeds the link budget: lower video_fps or max_frame_bytes')
         self._lock=threading.Lock()
@@ -466,7 +518,12 @@ class VideoSource(gr.sync_block):
         self._raw_pending=None;self._encoder_stop=threading.Event();self._encoder_thread=None
         self._capture_size=(0,0);self._last_quality=0;self._last_size=0;self._tx_size=(0,0)
         self.oversize_frames=0
-        self._camera_label='Opening the default camera' if self._mode=='camera' else 'Software test pattern (not the camera)'
+        if self._mode=='camera':
+            self._camera_label='Opening the default camera'
+        elif self._mode=='file':
+            self._camera_label='MP4 file: '+os.path.basename(self._video_path)
+        else:
+            self._camera_label='Software test pattern (not the camera)'
         self.encoded_frames=0;self.dropped_frames=0;self.sent_packets=0;self.encoded_bytes=0
         self._bridge=LiveQtBridge(self,'tx')
 

@@ -104,26 +104,23 @@ sha256sum projects/ofdm-link/gnuradio/file-transfer/TX/<sent_file> \
 
 ### 1.2 Live Video Streaming (QPSK + JPEG)
 
-Working directory: [gnuradio/live-video/](gnuradio/live-video/TX/r2_camera_only_tx.py) (report: [M-D1-gnuradio-live-video.md](reports/M-D1-gnuradio-live-video.md)).
+Working directory: [gnuradio/live-video/](gnuradio/live-video/) (report: [M-D1-gnuradio-live-video.md](reports/M-D1-gnuradio-live-video.md), runbook: [live-video/README.md](gnuradio/live-video/README.md)).
 
-Accepted bench defaults: `1.024 Mbps` QPSK, `640x360` @ `8 fps`, JPEG quality `65`, max frame `10,000` bytes, IIO buffer `32,768` samples, credit `4,096` bytes, `2.45 GHz`.
-
-**Interactive run (RX first, then TX):**
+**Split bench:** Mac = RX `ip:192.168.5.200` (start first), this Linux PC = TX `ip:192.168.5.201` (≥30 s).
 
 ```bash
-# Terminal 1 — RX (ip:192.168.5.200)
+# Mac RX first — wait until the video window is up
 cd projects/ofdm-link/gnuradio/live-video/RX
-PYTHONUNBUFFERED=1 python3 r2_camera_only_rx.py
+python3 r2_camera_only_rx.py --rx-uri ip:192.168.5.200
+
+# Linux TX — loop projects/samples/sample.mp4 for 30 seconds (needs ffmpeg)
+projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 --video-file projects/samples/sample.mp4
 ```
 
-```bash
-# Terminal 2 — TX (ip:192.168.5.201)
-# Use --source-mode test (moving test pattern) or --source-mode camera (/dev/video*)
-cd projects/ofdm-link/gnuradio/live-video/TX
-PYTHONUNBUFFERED=1 python3 r2_camera_only_tx.py --source-mode test
-```
 
-**Automated timed benchmark + metrics analysis:**
+Accepted bench defaults: `1.024 Mbps` QPSK, `640x360` @ `8 fps`, JPEG quality `65`, max frame `10,000` bytes, IIO buffer `32,768` samples, credit `4,096` bytes, `2.45 GHz`. TX stops after `--duration` with alert **send video done done**.
+
+**Automated timed benchmark + metrics analysis (one Linux host):**
 
 ```bash
 python3 projects/ofdm-link/gnuradio/live-video/run_video_experiment.py bench-demo \

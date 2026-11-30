@@ -36,7 +36,8 @@ class LiveVideoTx(gr.top_block):
             video_fps=args.video_fps,
             jpeg_quality=args.jpeg_quality,
             max_frame_bytes=args.max_frame_bytes,
-            radio_bitrate=self.bit_rate)
+            radio_bitrate=self.bit_rate,
+            video_path=args.video_file)
         self.digital_constellation_modulator_0 = digital.generic_mod(
             constellation=self.qpsk,
             differential=True,
@@ -76,6 +77,26 @@ def default_mode():
     return 'camera' if glob.glob('/dev/video*') else 'test'
 
 
+def resolve_video_file(path):
+    if not path:
+        return ''
+    if os.path.isabs(path) and os.path.isfile(path):
+        return path
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        path,
+        os.path.join(here, path),
+        os.path.join(here, '..', '..', '..', 'samples', path),
+        os.path.join(here, '..', '..', '..', '..', 'samples', path),
+        os.path.join(here, '..', '..', '..', '..', 'projects', 'samples', path),
+    ]
+    for cand in candidates:
+        cand = os.path.abspath(cand)
+        if os.path.isfile(cand):
+            return cand
+    return os.path.abspath(path)
+
+
 def main():
     parser = argparse.ArgumentParser(description='PlutoSky two-board live video transmitter')
     parser.add_argument('--tx-uri', default='ip:192.168.5.201')
@@ -84,8 +105,10 @@ def main():
     parser.add_argument('--bit-rate', type=int, default=1024000)
     parser.add_argument('--sps', type=int, default=4)
     parser.add_argument('--excess-bw', type=float, default=0.35)
-    parser.add_argument('--source-mode', choices=('camera', 'test'), default=default_mode())
+    parser.add_argument('--source-mode', choices=('camera', 'test', 'file'), default=default_mode())
     parser.add_argument('--camera-name', default='default')
+    parser.add_argument('--video-file', default=os.environ.get('VIDEO_FILE', 'sample.mp4'),
+                        help='MP4/media path for --source-mode file (default: sample.mp4 from projects/samples)')
     parser.add_argument('--video-width', type=int, default=640)
     parser.add_argument('--video-height', type=int, default=360)
     parser.add_argument('--video-fps', type=int, default=8)
@@ -95,11 +118,24 @@ def main():
     parser.add_argument('--credit-bytes', type=int, default=4096)
     parser.add_argument('--metrics-log', default=None)
     parser.add_argument('--frame-dump-dir', default=None)
+    parser.add_argument('--duration', type=float, default=float(os.environ.get('VIDEO_TX_DURATION', '0')),
+                        help='Seconds to stream then stop (0 = until Ctrl-C). Demo default via launcher: 30')
+    parser.add_argument('--notify', action='store_true', default=os.environ.get('VIDEO_TX_NOTIFY', '1') != '0',
+                        help='Show Qt alert when duration ends')
     args = parser.parse_args()
+    if args.source_mode == 'file':
+        args.video_file = resolve_video_file(args.video_file)
+        if not os.path.isfile(args.video_file):
+            raise SystemExit(f'Video file not found: {args.video_file}')
+    else:
+        args.video_file = ''
 
     app = QtWidgets.QApplication(sys.argv)
     tb = LiveVideoTx(args)
-    print(f"TX uri={args.tx_uri} freq={args.freq/1e9:.4f} GHz mode={args.source_mode} video={args.video_width}x{args.video_height}@{args.video_fps} max={args.max_frame_bytes}", flush=True)
+    extra = f' file={args.video_file}' if args.source_mode == 'file' else ''
+    print(f"TX uri={args.tx_uri} freq={args.freq/1e9:.4f} GHz mode={args.source_mode}{extra} "
+          f"video={args.video_width}x{args.video_height}@{args.video_fps} "
+          f"max={args.max_frame_bytes} duration={args.duration or 'infinite'}s", flush=True)
 
     def report_status():
         print('TX status: ' + tb.epy_block_1.get_status(), flush=True)
@@ -108,15 +144,29 @@ def main():
     timer.timeout.connect(report_status)
     timer.start(2000)
 
+    finished = {'value': False}
+
     def shutdown(*_):
+        if finished['value']:
+            return
+        finished['value'] = True
         tb.stop()
         tb.wait()
         app.quit()
+
+    def duration_done():
+        print('[VIDEO TX] stream duration reached', flush=True)
+        if args.notify:
+            QtWidgets.QMessageBox.information(
+                None, 'ofdm-link TX video', 'send video done done')
+        shutdown()
 
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
     tb.start()
     report_status()
+    if args.duration and args.duration > 0:
+        QtCore.QTimer.singleShot(int(args.duration * 1000), duration_done)
     app.exec_()
 
 
