@@ -60,3 +60,9 @@ uImage
 __pycache__/
 # Vendor copyrighted documents — reference upstream repo instead of committing
 projects/*/refs/**/*.pdf
+
+# ofdm-link local/runtime artifacts (regenerate with package-*.sh / RF demo)
+/projects/ofdm-link/dist/
+/projects/ofdm-link/gnuradio/file-transfer/RX/received.*
+/projects/ofdm-link/gnuradio/file-transfer/RX/*.status.jsonl
+
