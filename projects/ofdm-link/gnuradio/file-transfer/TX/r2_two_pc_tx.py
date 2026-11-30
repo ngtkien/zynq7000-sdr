@@ -510,9 +510,12 @@ def main(top_block_cls=r2_two_pc_tx, options=None):
     auto_notify = os.environ.get('AUTO_TX_NOTIFY', '1') != '0'
 
     def notify_send_done():
-        msg = 'send done done'
-        print(f'[QPSK TX] {msg}', flush=True)
-        Qt.QMessageBox.information(tb, 'ofdm-link TX', msg)
+        # Small delay so the last RF buffers can leave the radio before the alert.
+        def _show():
+            msg = 'send done done'
+            print(f'[QPSK TX] {msg}', flush=True)
+            Qt.QMessageBox.information(tb, 'ofdm-link TX', msg)
+        Qt.QTimer.singleShot(int(max(stop_delay, 0) * 1000), _show)
 
     def shutdown():
         print('[QPSK TX] stopping after send done', flush=True)

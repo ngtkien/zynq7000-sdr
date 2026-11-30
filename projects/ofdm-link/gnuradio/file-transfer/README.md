@@ -62,21 +62,41 @@ sha256sum TX/sample.jpg RX/received.jpg
 
 ## Two PCs (one board each)
 
-On PC-A (TX):
+Bench split used here:
+
+| Host | Role | Board URI |
+|---|---|---|
+| This Linux PC | **TX** | `ip:192.168.5.201` |
+| Mac | **RX** | `ip:192.168.5.200` |
+
+Start **RX on the Mac first**, then TX on this PC. RF: 2.45 GHz, antennas on
+TX1/RX1, observe local regulations.
+
+**Linux PC (TX):**
 
 ```bash
 cd TX
-python3 r2_two_pc_tx.py --tx-uri ip:<tx-board> --file sample.jpg
+python3 r2_two_pc_tx.py --tx-uri ip:192.168.5.201 --file sample.jpg
 ```
 
-On PC-B (RX):
+**Mac (RX)** — leave `QT_QPA_PLATFORM` unset (cocoa):
 
 ```bash
 cd RX
-python3 r2_two_pc_rx_.py --rx-uri ip:<rx-board> --out received.jpg
+# First check the RX board is reachable from the Mac:
+#   iio_info -u ip:192.168.5.200 | head
+python3 r2_two_pc_rx_.py --rx-uri ip:192.168.5.200 --out received.jpg
 ```
 
-Use the same RF settings: 2.45 GHz, antennas on TX1/RX1, observe local regulations.
+### macOS notes
+
+- Install GNU Radio + gr-iio via Homebrew or radioconda; PyQt5 must be present.
+- Prefer Ethernet `ip:192.168.5.200` for the RX board. If that Pluto is USB-only
+  to the Mac, use the USB gadget address (often `ip:192.168.2.1`) instead.
+- `Unable to create context` means the Mac cannot open that IIO URI (wrong IP,
+  firewall, or board not on the same LAN) — fix connectivity before blaming RF.
+- After send finishes, TX idles (zeros) instead of flooding debug frames so RX
+  can complete CRC. Look for Mac RX alert **receive done done**.
 
 ## Environment knobs
 

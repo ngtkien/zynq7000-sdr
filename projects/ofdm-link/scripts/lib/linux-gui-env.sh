@@ -3,8 +3,18 @@
 # Sets: DEMO_SESSION (hyprland|wayland|x11|headless), QT_QPA_PLATFORM, DISPLAY/WAYLAND as needed.
 
 ofdm_detect_linux_gui() {
-  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
   export PYTHONUNBUFFERED=1
+
+  # macOS: Qt uses cocoa; never force wayland/xcb.
+  if [[ "$(uname -s)" == Darwin ]]; then
+    DEMO_SESSION=macos
+    unset QT_QPA_PLATFORM 2>/dev/null || true
+    export DEMO_SESSION
+    echo "[ofdm-link] session=macos QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-<qt-default/cocoa>}"
+    return 0
+  fi
+
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 
   DEMO_SESSION=headless
 

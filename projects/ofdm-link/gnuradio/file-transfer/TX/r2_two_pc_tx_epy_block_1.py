@@ -38,6 +38,7 @@ class epb_blk(gr.sync_block):  # other base classes are basic_block, decim_block
         self.test_data = []
         self.current_position = 0
         self.test_current_position = 0
+        # test: 1=debug frames, 0=file transfer, 2=idle (zeros after send)
         self.test = 1
         self.transfer_done = False
         self.transfer_started = False
@@ -149,19 +150,27 @@ class epb_blk(gr.sync_block):  # other base classes are basic_block, decim_block
             self.transfer_done = False
             self.transfer_started = True
         else:
+            # Manual toggle back to debug training frames
             self.test = 1
         #print(pmt.to_python(msg)[1])
 
     def _mark_transfer_done(self):
         if self.transfer_started and not self.transfer_done:
             self.transfer_done = True
-            print('[QPSK TX] file send done', flush=True)
+            # Idle (zeros) after the file — do NOT resume debug frames.
+            # Debug flood was being decoded as a new file header on RX and
+            # blocked CRC completion (stuck ~99% / missing last frames).
+            self.test = 2
+            print('[QPSK TX] file send done (idling RF)', flush=True)
          
     def work(self, input_items, output_items):
         # Check if there is enough data left in the file
         o_len = len(output_items[0])
         #print(">>>>>",o_len)
-        if self.test == 1:
+        if self.test == 2:
+            # Post-transfer idle: keep the sink fed with zeros (no fake headers)
+            output_items[0][:] = 0
+        elif self.test == 1:
             for idx in range(0,o_len,self.test_data_len):
                 left = o_len - idx
                 if left >= self.test_data_len:
@@ -183,10 +192,9 @@ class epb_blk(gr.sync_block):  # other base classes are basic_block, decim_block
                 output_items[0][0:left] = self.file_data[self.current_position:self.current_position+left]
                 output_items[0][left:] = [0]*(o_len-left)
                 self.current_position += left
-                self.test = 1
                 self._mark_transfer_done()
             else:
-                self.test = 1
                 self._mark_transfer_done()
+                output_items[0][:] = 0
 
         return len(output_items[0]) 

@@ -37,8 +37,8 @@ Complete guide to running every example in `projects/ofdm-link/` (over-the-air t
 
 Both boards run vendor firmware **`v0.38`**:
 
-- **TX board:** `ip:192.168.5.201`
-- **RX board:** `ip:192.168.5.200`
+- **TX board (this Linux PC):** `ip:192.168.5.201`
+- **RX board (Mac):** `ip:192.168.5.200`
 - **Accepted RF defaults:** center frequency `2.45 GHz`, TX attenuation `10.0 dB`, RX manual gain `35 dB`, antennas (or coax + attenuators) connected.
 
 Verify both boards before starting any RF example:
