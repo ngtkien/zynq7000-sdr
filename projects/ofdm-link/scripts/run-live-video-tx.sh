@@ -4,6 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PROJECTS="$(cd "$ROOT/.." && pwd)"
 # shellcheck source=lib/linux-gui-env.sh
 source "$ROOT/scripts/lib/linux-gui-env.sh"
 ofdm_detect_linux_gui
@@ -11,8 +12,7 @@ ofdm_detect_linux_gui
 TX_DIR="$ROOT/gnuradio/live-video/TX"
 TX_URI="${TX_URI:-ip:192.168.5.201}"
 DURATION="${VIDEO_TX_DURATION:-30}"
-# Prefer looping an MP4 when present; else software test pattern.
-DEFAULT_MP4="$ROOT/../samples/sample.mp4"
+DEFAULT_MP4="$PROJECTS/samples/sample.mp4"
 if [[ -z "${VIDEO_SOURCE_MODE:-}" ]]; then
   if [[ -f "$DEFAULT_MP4" ]]; then SOURCE_MODE=file; else SOURCE_MODE=test; fi
 else
@@ -20,6 +20,20 @@ else
 fi
 VIDEO_FILE="${VIDEO_FILE:-$DEFAULT_MP4}"
 WS="${OFDM_DEMO_WS:-}"
+
+resolve_video_path() {
+  local f="$1"
+  if [[ -f "$f" ]]; then realpath "$f"; return; fi
+  if [[ -f "$PWD/$f" ]]; then realpath "$PWD/$f"; return; fi
+  if [[ -f "$PROJECTS/samples/$(basename "$f")" ]]; then
+    realpath "$PROJECTS/samples/$(basename "$f")"; return
+  fi
+  if [[ -f "$PROJECTS/$(basename "$f")" ]]; then
+    realpath "$PROJECTS/$(basename "$f")"; return
+  fi
+  # Fall back to absolute from CWD so Python gets a clear missing path.
+  realpath -m "$PWD/$f"
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -36,6 +50,15 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$WS" ]] && ofdm_hypr_goto_workspace "$WS"
+
+if [[ "$SOURCE_MODE" == file ]]; then
+  VIDEO_FILE="$(resolve_video_path "$VIDEO_FILE")"
+  if [[ ! -f "$VIDEO_FILE" ]]; then
+    echo "Video file not found: $VIDEO_FILE" >&2
+    echo "Tried default: $DEFAULT_MP4" >&2
+    exit 1
+  fi
+fi
 
 echo "[ofdm-link] live-video TX $TX_URI duration=${DURATION}s mode=$SOURCE_MODE"
 [[ "$SOURCE_MODE" == file ]] && echo "[ofdm-link] video-file=$VIDEO_FILE"

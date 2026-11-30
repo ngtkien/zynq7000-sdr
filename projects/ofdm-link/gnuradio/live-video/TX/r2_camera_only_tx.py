@@ -80,21 +80,31 @@ def default_mode():
 def resolve_video_file(path):
     if not path:
         return ''
-    if os.path.isabs(path) and os.path.isfile(path):
-        return path
+    path = os.path.expanduser(path)
+    if os.path.isfile(path):
+        return os.path.abspath(path)
     here = os.path.dirname(os.path.abspath(__file__))
+    # TX/ -> live-video -> gnuradio -> ofdm-link -> projects -> repo
+    ofdm_link = os.path.abspath(os.path.join(here, '..', '..', '..'))
+    projects = os.path.abspath(os.path.join(ofdm_link, '..'))
+    repo = os.path.abspath(os.path.join(projects, '..'))
+    base = os.path.basename(path)
     candidates = [
         path,
+        os.path.join(os.getcwd(), path),
         os.path.join(here, path),
-        os.path.join(here, '..', '..', '..', 'samples', path),
-        os.path.join(here, '..', '..', '..', '..', 'samples', path),
-        os.path.join(here, '..', '..', '..', '..', 'projects', 'samples', path),
+        os.path.join(here, base),
+        os.path.join(projects, 'samples', base),
+        os.path.join(projects, 'samples', path),
+        os.path.join(ofdm_link, path),
+        os.path.join(repo, path),
+        os.path.join(repo, 'projects', 'samples', base),
     ]
     for cand in candidates:
         cand = os.path.abspath(cand)
         if os.path.isfile(cand):
             return cand
-    return os.path.abspath(path)
+    return os.path.abspath(os.path.join(os.getcwd(), path))
 
 
 def main():
