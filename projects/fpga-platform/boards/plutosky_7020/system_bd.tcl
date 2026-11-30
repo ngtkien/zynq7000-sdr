@@ -16,6 +16,15 @@
 ## SPDX short identifier: ADIBSD (derived from Analog Devices pluto project)
 ###############################################################################
 
+# Vivado message overrides (after adi_xilinx_msg.tcl inside adi_project_create).
+if {[info exists ::env(FPGA_PLATFORM_DIR)]} {
+  set _fpga_platform_msg [file normalize \
+    [file join $::env(FPGA_PLATFORM_DIR) scripts fpga_platform_vivado_msg.tcl]]
+  if {[file exists $_fpga_platform_msg]} {
+    source $_fpga_platform_msg
+  }
+}
+
 # create board design
 source $ad_hdl_dir/projects/common/xilinx/adi_fir_filter_bd.tcl
 source $ad_hdl_dir/library/axi_tdd/scripts/axi_tdd.tcl

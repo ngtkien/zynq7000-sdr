@@ -33,16 +33,34 @@ git clone git@github.com:ngtkien/zynq7000-sdr.git && cd zynq7000-sdr
 python3 scripts/sync-repos.py
 
 # 3. install Vivado+Vitis 2026.1 to /opt/Xilinx/2026.1 (host prerequisite,
-#    not redistributable — see Xilinx unified installer)
+#    not redistributable — see Xilinx unified installer). Optional: copy
+#    build-machine.env.example to build-machine.env and set VIVADO_LAUNCHER
+#    when vivado is not on PATH or you use a host wrapper script.
 
-# 4. build the bypass profile for plutosky_7020 (synthesis through bitstream,
-#    ~60-80 min on a fast host)
+# 4. package ADI library IPs once (required before any project or full build):
+projects/fpga-platform/scripts/build-libs.sh
+
+# 5. build the bypass profile for plutosky_7020 (synthesis through bitstream,
+#    ~60-80 min on a fast host). To create the Vivado project only (BD + .xpr,
+#    no synth), use --project-only (~minutes). build-libs can be chained with
+#    --with-libs on the first run:
+#    projects/fpga-platform/scripts/build.sh --with-libs --project-only plutosky_7020 bypass
 projects/fpga-platform/scripts/build.sh plutosky_7020 bypass
 
-# 5. artifacts land in output/fpga-platform/plutosky_7020-bypass/ —
-#    package runtime-loadable bitstream + boot image with:
+# 6. artifacts land in output/fpga-platform/plutosky_7020-bypass/ —
+
+# Vitis workspace (platform + FSBL from XSA) for the IDE or BOOT.BIN packaging:
+projects/fpga-platform/scripts/create-vitis-workspace.sh \
+    output/fpga-platform/plutosky_7020-bypass
+# GUI (Hyprland: vitis-gui.sh forces XWayland; bare vitis -w may crash on Wayland):
+projects/fpga-platform/scripts/vitis-gui.sh \
+    output/fpga-platform/plutosky_7020-bypass/vitis-workspace
+# Host once: projects/fpga-platform/scripts/setup-vitis-host.sh (xlsclients stub)
+
+# package runtime-loadable bitstream + boot image:
 projects/fpga-platform/scripts/package-boot.sh \
-    output/fpga-platform/plutosky_7020-bypass output/release-plutosky-bypass
+    output/fpga-platform/plutosky_7020-bypass \
+    output/fpga-platform/plutosky_7020-bypass/release
 ```
 
 No other state is needed: no Vivado project files, no copies of the ADI tree

@@ -63,6 +63,26 @@ lands.
 | TC-IMP-04 | Pinout vs XDC | all pins per XDC, DIFF_TERM correct | partial `[V]`: rx_clk_in_p verified bank34/LVDS_25/100Ω; full diff when slot pins are added |
 | TC-IMP-05 | Reproducible build | clean rebuild, no manual steps | `[V]`: first build was from clean TCL |
 
+#### Vivado log triage (project creation vs implementation)
+
+Build scripts export `REQUIRED_VIVADO_VERSION=2026.1` so the ADI pin (2025.1) does
+not emit a version mismatch line. Additional BD-time noise is downgraded in
+`scripts/fpga_platform_vivado_msg.tcl` (sourced from `system_bd.tcl`):
+
+| Message | Disposition | Notes |
+|---------|-------------|-------|
+| `BD 41-1306` GPIO/SPI pin override | INFO | Same as upstream ADI pluto pin-level PS7 hookup |
+| `BD 5-230` no `axi_gp0_interconnect` yet | INFO | First `ad_cpu_interconnect` updates `NUM_MI` before the cell exists |
+| `Common 17-55` | INFO | Cosmetic ADI TCL (`puts`/`connect_bd_net` tracing) |
+| `Ipptcl 7-1638` no catalog IPs | WARNING | Missing `build-libs.sh`; fails at `ad_ip_instance` if ignored |
+| `Project 1-5713` board part | INFO | No Xilinx `board_part` for PlutoSky; part-only flow |
+| `IP_Flow 19-4318` mref `component.xml` | INFO | BD submodule under `axi_tdd`; package `util_pulse_gen` + auto-gen |
+| `Timing 38-436` `set_bus_skew` | INFO | Batch build writes `fpga_platform_bus_skew.rpt` after impl |
+| Timing `38-472`, DRC `IOSTD` PS7 DDR | Review on impl | Benign on prior bypass signoff — re-check each release |
+
+Full (non `--project-only`) builds enable Vivado **phys_opt** and **post_route_phys_opt**
+via `scripts/fpga_platform_design.tcl` for modest WNS margin on top of the ADI default flow.
+
 ### Tier 3 — hardware bring-up (BENCH, half day)
 
 Scripts in `tests/hw/` implement these as push-button SSH scripts

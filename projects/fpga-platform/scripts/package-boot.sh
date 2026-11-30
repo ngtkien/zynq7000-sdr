@@ -38,17 +38,13 @@ PY
 # 2) BOOT.BIN via bootgen when FSBL is available.
 FSBL=$(find "$BUILD" -name 'fsbl.elf' -o -name 'fsbl*executable*' 2>/dev/null | head -1)
 if [ -z "$FSBL" ]; then
-  echo "NOTE: no FSBL in build dir — generating with xsct (first time takes a few minutes)"
-  export PATH=/opt/Xilinx/2026.1/Vitis/bin:/opt/Xilinx/2026.1/Vivado/bin:$PATH
-  xsct -eval "
-    set hw [openhw $XSA]
-    # create platform + fsbl app using vitis classic flow
-    platform create -name pfsbl -hw $XSA -proc ps7_cortexa9_0 -os standalone -out $BUILD/fsblws
-    platform generate
-    app create -name fsbl -platform pfsbl -template {Zynq FSBL} -lang c -proc ps7_cortexa9_0
-    app build fsbl
-  " >"$OUT/fsbl-build.log" 2>&1 && echo "fsbl built" || { echo "FSBL build failed — see $OUT/fsbl-build.log"; exit 1; }
-  FSBL=$(find "$BUILD/fsblws" -name 'fsbl.elf' | head -1)
+  echo "NOTE: no FSBL in build dir — building via create-vitis-workspace.sh"
+  ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
+  "$ROOT/projects/fpga-platform/scripts/create-vitis-workspace.sh" "$BUILD" \
+    >"$OUT/fsbl-build.log" 2>&1 || { echo "FSBL build failed — see $OUT/fsbl-build.log"; exit 1; }
+  echo "fsbl built"
+  FSBL=$(find "$BUILD/vitis-workspace" -name 'fsbl.elf' 2>/dev/null | head -1)
+  [[ -n "$FSBL" ]] || FSBL=$(find "$BUILD/vitis-workspace" -name 'executable.elf' -path '*/fsbl/*' 2>/dev/null | head -1)
 fi
 
 cat > "$OUT/boot.bif" <<BIF
