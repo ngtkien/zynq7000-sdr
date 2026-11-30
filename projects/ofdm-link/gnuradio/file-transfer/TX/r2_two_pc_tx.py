@@ -15,6 +15,7 @@ from gnuradio import digital
 from gnuradio import gr
 from gnuradio.filter import firdes
 from gnuradio.fft import window
+import os
 import sys
 import signal
 from PyQt5 import Qt
@@ -71,13 +72,13 @@ class r2_two_pc_tx(gr.top_block, Qt.QWidget):
         self.bit_rate = bit_rate = 1000*one_frame_data*8
         self.symbol_rate = symbol_rate = bit_rate/2
         self.sps = sps = 4
-        self.tx_uri = tx_uri = 'ip:192.168.5.200'
+        self.tx_uri = tx_uri = os.environ.get('TX_URI', 'ip:192.168.5.200')
         self.tx_attenuation = tx_attenuation = 10.0
         self.samp_rate_after_constellation = samp_rate_after_constellation = int(symbol_rate*sps)
         self.qpsk = qpsk = digital.constellation_rect([0.707+0.707j, -0.707+0.707j, -0.707-0.707j, 0.707-0.707j], [0, 1, 2, 3],
         4, 2, 2, 1, 1).base()
         self.freq = freq = 2.45e9
-        self.file_name = file_name = 'sample.mp4'
+        self.file_name = file_name = os.environ.get('TX_FILE', 'sample.jpg')
         self.excess_bw = excess_bw = 0.35
         self.button_msg = button_msg = 0
         self.bandwidth = bandwidth = int(symbol_rate*1.2)
@@ -470,10 +471,18 @@ class r2_two_pc_tx(gr.top_block, Qt.QWidget):
 
 
 def main(top_block_cls=r2_two_pc_tx, options=None):
+    parser = ArgumentParser(description='PlutoSky QPSK file TX')
+    parser.add_argument('--tx-uri', default=os.environ.get('TX_URI', 'ip:192.168.5.200'))
+    parser.add_argument('--file', default=os.environ.get('TX_FILE', 'sample.jpg'))
+    args, qt_args = parser.parse_known_args()
+    os.environ['TX_URI'] = args.tx_uri
+    os.environ['TX_FILE'] = args.file
+    sys.argv = [sys.argv[0]] + qt_args
 
     qapp = Qt.QApplication(sys.argv)
 
     tb = top_block_cls()
+    print(f"[QPSK TX] uri={tb.tx_uri} file={tb.file_name}", flush=True)
 
     tb.start()
     tb.flowgraph_started.set()
@@ -493,14 +502,51 @@ def main(top_block_cls=r2_two_pc_tx, options=None):
     timer.start(500)
     timer.timeout.connect(lambda: None)
 
-    import os
     auto_delay = float(os.environ.get('AUTO_TX_DELAY', '12'))
+    # Extra RF flush time after the last file byte before optional stop.
+    stop_delay = float(os.environ.get('AUTO_TX_STOP_DELAY', '2'))
+    # Default: keep the GUI open and only notify. Set AUTO_TX_STOP=1 to quit.
+    auto_stop = os.environ.get('AUTO_TX_STOP', '0') == '1'
+    auto_notify = os.environ.get('AUTO_TX_NOTIFY', '1') != '0'
+
+    def notify_send_done():
+        msg = 'send done done'
+        print(f'[QPSK TX] {msg}', flush=True)
+        Qt.QMessageBox.information(tb, 'ofdm-link TX', msg)
+
+    def shutdown():
+        print('[QPSK TX] stopping after send done', flush=True)
+        tb.stop()
+        tb.wait()
+        Qt.QApplication.quit()
+
     if auto_delay > 0:
         def auto_send_file():
             tb.epy_block_1.current_position = 0
+            tb.epy_block_1.transfer_done = False
+            tb.epy_block_1.transfer_started = True
             tb.epy_block_1.test = 0
             print('[QPSK TX] auto-starting file transfer', flush=True)
         Qt.QTimer.singleShot(int(auto_delay * 1000), auto_send_file)
+
+    if auto_notify or auto_stop:
+        done_armed = {'value': False}
+
+        def poll_done():
+            if not getattr(tb.epy_block_1, 'transfer_done', False):
+                done_armed['value'] = False
+                return
+            if done_armed['value']:
+                return
+            done_armed['value'] = True
+            if auto_notify:
+                notify_send_done()
+            if auto_stop:
+                Qt.QTimer.singleShot(int(max(stop_delay, 0) * 1000), shutdown)
+
+        done_timer = Qt.QTimer()
+        done_timer.start(200)
+        done_timer.timeout.connect(poll_done)
 
     qapp.exec_()
 

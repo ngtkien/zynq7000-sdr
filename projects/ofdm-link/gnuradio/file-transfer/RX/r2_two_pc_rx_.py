@@ -17,6 +17,7 @@ from gnuradio import eng_notation
 from gnuradio import gr
 from gnuradio.filter import firdes
 from gnuradio.fft import window
+import os
 import sys
 import signal
 from PyQt5 import Qt
@@ -80,11 +81,11 @@ class r2_two_pc_rx_(gr.top_block, Qt.QWidget):
         self.variable_adaptive_algorithm = variable_adaptive_algorithm = digital.adaptive_algorithm_cma( qpsk, 0.001, 4).base()
         self.uhd_gain = uhd_gain = 35
         self.samp_rate_after_constellation = samp_rate_after_constellation = int(symbol_rate*sps)
-        self.rx_uri = rx_uri = 'ip:192.168.5.201'
+        self.rx_uri = rx_uri = os.environ.get('RX_URI', 'ip:192.168.5.201')
         self.rx_status_label = rx_status_label = rx_status_probe
         self.rrc_taps = rrc_taps = firdes.root_raised_cosine(nfilts, nfilts, 1.0/float(sps), 0.35, 11*sps*nfilts)
         self.phase_bw = phase_bw = 0.0628
-        self.output_file_name = output_file_name = 'received.mp4'
+        self.output_file_name = output_file_name = os.environ.get('RX_FILE', 'received.jpg')
         self.freq = freq = 2.45e9
         self.excess_bw = excess_bw = 0.35
         self.bandwidth = bandwidth = int(symbol_rate*1.2)
@@ -672,10 +673,18 @@ class r2_two_pc_rx_(gr.top_block, Qt.QWidget):
 
 
 def main(top_block_cls=r2_two_pc_rx_, options=None):
+    parser = ArgumentParser(description='PlutoSky QPSK file RX')
+    parser.add_argument('--rx-uri', default=os.environ.get('RX_URI', 'ip:192.168.5.201'))
+    parser.add_argument('--out', default=os.environ.get('RX_FILE', 'received.jpg'))
+    args, qt_args = parser.parse_known_args()
+    os.environ['RX_URI'] = args.rx_uri
+    os.environ['RX_FILE'] = args.out
+    sys.argv = [sys.argv[0]] + qt_args
 
     qapp = Qt.QApplication(sys.argv)
 
     tb = top_block_cls()
+    print(f"[QPSK RX] uri={tb.rx_uri} out={tb.output_file_name}", flush=True)
 
     tb.start()
     tb.flowgraph_started.set()
@@ -694,6 +703,40 @@ def main(top_block_cls=r2_two_pc_rx_, options=None):
     timer = Qt.QTimer()
     timer.start(500)
     timer.timeout.connect(lambda: None)
+
+    # Default: keep the GUI open and only notify. Set AUTO_RX_STOP=1 to quit.
+    auto_stop = os.environ.get('AUTO_RX_STOP', '0') == '1'
+    auto_notify = os.environ.get('AUTO_RX_NOTIFY', '1') != '0'
+    stop_delay = float(os.environ.get('AUTO_RX_STOP_DELAY', '1'))
+
+    if auto_notify or auto_stop:
+        done_armed = {'value': False}
+
+        def notify_receive_done():
+            msg = 'receive done done'
+            print(f'[QPSK RX] {msg} (CRC OK)', flush=True)
+            Qt.QMessageBox.information(tb, 'ofdm-link RX', msg)
+
+        def shutdown():
+            print('[QPSK RX] stopping after reception complete', flush=True)
+            tb.stop()
+            tb.wait()
+            Qt.QApplication.quit()
+
+        def poll_done():
+            if done_armed['value']:
+                return
+            blk = tb.epy_block_0
+            if getattr(blk, 'file_complete', False) and getattr(blk, 'file_crc_ok', False):
+                done_armed['value'] = True
+                if auto_notify:
+                    notify_receive_done()
+                if auto_stop:
+                    Qt.QTimer.singleShot(int(max(stop_delay, 0) * 1000), shutdown)
+
+        done_timer = Qt.QTimer()
+        done_timer.start(200)
+        done_timer.timeout.connect(poll_done)
 
     qapp.exec_()
 

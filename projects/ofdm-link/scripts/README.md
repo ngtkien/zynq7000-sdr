@@ -1,5 +1,16 @@
 # Bench bring-up scripts (M-B0 / M-D0)
 
+## GNU Radio file-transfer (vendor firmware, portable)
+
+- `run-file-transfer.sh` — auto-detect Hyprland / Wayland / X11 and run TX+RX
+- `run-file-transfer-ws9.sh` — same, pinned to Hyprland workspace 9
+- `package-file-transfer-demo.sh` — build a tarball for another Linux PC
+- `lib/linux-gui-env.sh` — shared session/Qt detection
+
+See `../gnuradio/file-transfer/README.md`.
+
+---
+
 These scripts prepare and verify the two-PlutoSky openwifi bench link.
 
 ## Topology

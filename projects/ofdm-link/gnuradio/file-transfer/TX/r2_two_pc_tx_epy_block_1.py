@@ -39,6 +39,8 @@ class epb_blk(gr.sync_block):  # other base classes are basic_block, decim_block
         self.current_position = 0
         self.test_current_position = 0
         self.test = 1
+        self.transfer_done = False
+        self.transfer_started = False
         
         # TEST MODE DATAS: build the debug frames
         self.test_data.extend(preamble)
@@ -144,9 +146,16 @@ class epb_blk(gr.sync_block):  # other base classes are basic_block, decim_block
         if x == 1:
             self.current_position = 0
             self.test = 0
+            self.transfer_done = False
+            self.transfer_started = True
         else:
             self.test = 1
         #print(pmt.to_python(msg)[1])
+
+    def _mark_transfer_done(self):
+        if self.transfer_started and not self.transfer_done:
+            self.transfer_done = True
+            print('[QPSK TX] file send done', flush=True)
          
     def work(self, input_items, output_items):
         # Check if there is enough data left in the file
@@ -175,7 +184,9 @@ class epb_blk(gr.sync_block):  # other base classes are basic_block, decim_block
                 output_items[0][left:] = [0]*(o_len-left)
                 self.current_position += left
                 self.test = 1
+                self._mark_transfer_done()
             else:
                 self.test = 1
+                self._mark_transfer_done()
 
         return len(output_items[0]) 

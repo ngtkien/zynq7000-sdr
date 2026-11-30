@@ -1,7 +1,11 @@
 # ofdm-link
 
 OFDM image/audio link between **ZedBoard + FMCOMMS2/3** (Board A) and
-**PlutoSky R2** (Board B). Master plan: [`../../docs/ofdm-link/masterplan.md`](../../docs/ofdm-link/masterplan.md).
+**PlutoSky 7020** (Board B).
+
+- **How to run all examples:** [`EXAMPLES.md`](EXAMPLES.md)
+- **Master plan:** [`../../docs/ofdm-link/masterplan.md`](../../docs/ofdm-link/masterplan.md)
+- **Milestone tracker:** [`milestones.md`](milestones.md)
 
 ## Strategy recap (decisions 2026-11-27)
 
@@ -14,10 +18,13 @@ OFDM image/audio link between **ZedBoard + FMCOMMS2/3** (Board A) and
 
 ## Layout
 
-| Dir | Content |
+| Dir / File | Content |
 |---|---|
+| [`EXAMPLES.md`](EXAMPLES.md) | **step-by-step guide to run every example (RF, Octave, Python, C99)** |
+| `gnuradio/` | working GNU Radio two-board RF examples (file transfer, live video, waveform lab) |
 | `octave/` | OFDM TX/RX `.m` models (MATLAB-compatible) |
-| `app/` | board-side transfer application (image/audio over UDP) |
+| `refdec/` | independent Python 802.11a/g reference decoder for `openofdm` captures |
+| `app/` | standalone C99 + Python `IMG1`/`VID1` network transfer apps |
 | `scripts/` | bench/diagnostic helpers (host and board) |
 | `results/` | measured data — link tables, BER curves, CSI captures (gitignored bulk) |
 | `reports/` | **one report per milestone** — see `milestones.md` |
