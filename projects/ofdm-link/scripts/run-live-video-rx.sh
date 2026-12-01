@@ -4,11 +4,13 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=lib/bench-env.sh
+[[ -f "$ROOT/scripts/lib/bench-env.sh" ]] && { source "$ROOT/scripts/lib/bench-env.sh"; ofdm_load_bench_env "$ROOT"; }
 # shellcheck source=lib/linux-gui-env.sh
 source "$ROOT/scripts/lib/linux-gui-env.sh"
 ofdm_detect_linux_gui
 
-RX_DIR="$ROOT/gnuradio/live-video/RX"
+RX_DIR="$ROOT/rf-demos/live-video/RX"
 RX_URI="${RX_URI:-ip:192.168.5.200}"
 
 while [[ $# -gt 0 ]]; do
@@ -23,4 +25,4 @@ done
 
 echo "[ofdm-link] live-video RX $RX_URI (wait for video window, then start TX on the other PC)"
 cd "$RX_DIR"
-exec python3 r2_camera_only_rx.py --rx-uri "$RX_URI"
+exec python3 video_rx.py --rx-uri "$RX_URI"

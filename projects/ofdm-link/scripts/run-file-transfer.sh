@@ -3,11 +3,13 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=lib/bench-env.sh
+[[ -f "$ROOT/scripts/lib/bench-env.sh" ]] && { source "$ROOT/scripts/lib/bench-env.sh"; ofdm_load_bench_env "$ROOT"; }
 # shellcheck source=lib/linux-gui-env.sh
 source "$ROOT/scripts/lib/linux-gui-env.sh"
 
-TX_DIR="$ROOT/gnuradio/file-transfer/TX"
-RX_DIR="$ROOT/gnuradio/file-transfer/RX"
+TX_DIR="$ROOT/rf-demos/file-transfer/TX"
+RX_DIR="$ROOT/rf-demos/file-transfer/RX"
 WS="${OFDM_DEMO_WS:-}"
 TX_URI="${TX_URI:-ip:192.168.5.201}"
 RX_URI="${RX_URI:-ip:192.168.5.200}"
@@ -76,19 +78,19 @@ if [[ -n "$WS" ]]; then
   ofdm_hypr_goto_workspace "$WS"
 fi
 
-pkill -f "$RX_DIR/r2_two_pc_rx_.py" 2>/dev/null || true
-pkill -f "$TX_DIR/r2_two_pc_tx.py" 2>/dev/null || true
+pkill -f "$RX_DIR/file_rx.py" 2>/dev/null || true
+pkill -f "$TX_DIR/file_tx.py" 2>/dev/null || true
 sleep 0.4
 
 (
   cd "$RX_DIR"
-  exec python3 r2_two_pc_rx_.py --rx-uri "$RX_URI" --out "$RX_FILE"
+  exec python3 file_rx.py --rx-uri "$RX_URI" --out "$RX_FILE"
 ) &
 RX_PID=$!
 sleep 3
 (
   cd "$TX_DIR"
-  exec python3 r2_two_pc_tx.py --tx-uri "$TX_URI" --file "$TX_FILE"
+  exec python3 file_tx.py --tx-uri "$TX_URI" --file "$TX_FILE"
 ) &
 TX_PID=$!
 

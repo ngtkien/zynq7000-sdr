@@ -21,7 +21,7 @@ online-only resources are listed at the bottom.
 
 ## 0. Master plan — OFDM image/audio link between the two boards
 
-- **`projects/ofdm-link/EXAMPLES.md`** — step-by-step runbook for all runnable examples (two-PlutoSky GNU Radio image/video/waveform-lab RF demos, host Octave PHY & image simulation, Python `refdec`, and C99 `IMG1`/`VID1` apps).
+- **`projects/ofdm-link/README.md`** & **`projects/ofdm-link/EXAMPLES.md`** — unified `./ofdm-link` CLI, `Makefile`, and step-by-step runbook for all runnable examples (two-PlutoSky GNU Radio image/video/waveform-lab RF demos, host Octave PHY & image simulation, Python `refdec`, and legacy C99 `IMG1`/`VID1` apps).
 - **`docs/ofdm-link/masterplan.md`** — the deep plan for the 20–30 m (later 1 km+)
   OFDM link demo: one PetaLinux OS for both boards, openwifi as the OFDM link,
   Octave/MATLAB simulation validated against real captures, bitstream strategy.

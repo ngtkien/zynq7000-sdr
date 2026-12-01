@@ -5,11 +5,13 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROJECTS="$(cd "$ROOT/.." && pwd)"
+# shellcheck source=lib/bench-env.sh
+[[ -f "$ROOT/scripts/lib/bench-env.sh" ]] && { source "$ROOT/scripts/lib/bench-env.sh"; ofdm_load_bench_env "$ROOT"; }
 # shellcheck source=lib/linux-gui-env.sh
 source "$ROOT/scripts/lib/linux-gui-env.sh"
 ofdm_detect_linux_gui
 
-TX_DIR="$ROOT/gnuradio/live-video/TX"
+TX_DIR="$ROOT/rf-demos/live-video/TX"
 TX_URI="${TX_URI:-ip:192.168.5.201}"
 DURATION="${VIDEO_TX_DURATION:-30}"
 DEFAULT_MP4="$PROJECTS/samples/sample.mp4"
@@ -78,4 +80,4 @@ args=(
 if [[ "$SOURCE_MODE" == file ]]; then
   args+=(--video-file "$VIDEO_FILE")
 fi
-exec python3 r2_camera_only_tx.py "${args[@]}"
+exec python3 video_tx.py "${args[@]}"

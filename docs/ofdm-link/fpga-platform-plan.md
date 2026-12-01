@@ -4,7 +4,7 @@
 |---|---|
 | Status | Approved direction, execution not started (2026-11-27) |
 | Owner project | `projects/fpga-platform/` (to be created) |
-| Companion | `docs/ofdm-link/system-specification.md` §13, `fpga-verification.md` (test matrix) |
+| Companion | `docs/ofdm-link/system-specification.md` §13; evaluation gates in `docs/ofdm-link/simulation-before-fpga-evaluation.md`; hardware matrix in `projects/fpga-platform/docs/test-plan.md` |
 | Scope | FPGA only. Linux/userspace is already proven on vendor firmware and will be reused as-is until the platform is stable |
 
 ## 1. Goals
@@ -30,7 +30,7 @@ Everything needed is already on disk:
 | AD9361 control pins in PL | `enable`=T15, `txnrx`=P18, `gpio_en_agc`=P20, `gpio_ctl[0..3]`=J19/K14/L17/J20, `gpio_status[0..7]`, `gpio_resetb`=R19 | pinout XDC |
 | Control SPI | PS SPI0 over EMIO: `spi_csn`=R17, `spi_clk`=V18, `spi_mosi`=P16, `spi_miso`=V17 (LVCMOS25) | pinout XDC |
 | Upstream HDL baseline | `hdl_2026_r1` already contains `projects/pluto/` (with `axi_tdd`) and `projects/fmcomms2/zed/` | `repos/analogdevicesinc/hdl` checkout |
-| Device tree reference | full factory DTB decompiled | `projects/ofdm-link/refdec/plutosky-factory-boot/plutosky-factory.dts` |
+| Device tree reference | full factory DTB decompiled | `projects/ofdm-link/legacy/plutosky-factory-boot/plutosky-factory.dts` |
 | Schematics | 3 revisions incl. PA variant | `projects/ofdm-link/refs/plutosky-hw/` |
 
 ## 3. Repository organization decision
@@ -83,7 +83,7 @@ Linux stays on vendor firmware throughout phases 0–3: the custom bitstream is 
 | **P3 — RF parity with vendor** (days 5–7) | Replay `waveform-lab` key demos through the custom PL: single tone purity, FSK CRC sweep, one OFDM packet | metrics ≥ vendor baseline; no TX underrun regression |
 | **P4 — ZedBoard second target** (days 7–9) | Same RTL, `boards/zedboard_fmcomms2/` only | same gates as P1–P3 on ZedBoard |
 | **P5 — First RF optimization slot `dfe_rf`** (weeks 2–4) | DC blocker, clip/peak detector + telemetry, TX burst/ENSM controller, then DDC/DUC and CFR — each block individually bypass-able, cocotb-verified, A/B measured on coax | test matrix tier 4 (RF) entries pass |
-| **P6 — OFDM PHY in fabric** (later) | fixed-point port of `projects/ofdm-link/octave/` validated against golden captures | decode of 7/7 golden captures in RTL sim, then over RF |
+| **P6 — OFDM PHY in fabric** (later) | fixed-point port of `projects/ofdm-link/sim/octave/` validated against golden captures | decode of 7/7 golden captures in RTL sim, then over RF |
 
 ## 7. Risks and pre-emptive answers
 

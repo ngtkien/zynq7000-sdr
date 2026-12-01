@@ -1,24 +1,29 @@
-# Bench bring-up scripts (M-B0 / M-D0)
+# Bench & packaging scripts
 
-## GNU Radio file-transfer (vendor firmware, portable)
+Active launchers (all wrapped by [`../ofdm-link`](../ofdm-link) and `../Makefile`):
 
-- `run-file-transfer.sh` — auto-detect Hyprland / Wayland / X11 and run TX+RX
+- `run-file-transfer.sh` — auto-detect Hyprland / Wayland / X11 and run QPSK file-transfer TX+RX
 - `run-file-transfer-ws9.sh` — same, pinned to Hyprland workspace 9
-- `package-file-transfer-demo.sh` — build a tarball for another Linux PC
-- `package-live-video-demo.sh` — self-contained live-video kit tarball (+ DEMO-KIT docs)
-- `package-live-video-output.sh` — full deliverable under repo `output/` (SD/BOOT/kernel/docs/host/evidence)
-- `capture-and-package-live-video-delivery.sh` — try fresh RF sample then rebuild sendable `output/*.tar.gz`
 - `run-live-video-rx.sh` — live-video RX (start first; Mac or Linux)
 - `run-live-video-tx.sh` — live-video TX on this PC (default 30 s)
 - `run-live-video-ws9.sh` — one-host Hyprland RX+TX for ~30 s
+- `package-file-transfer.sh` — build a portable tarball for another Linux PC
+- `package-live-video-host.sh` — self-contained live-video kit tarball (+ DEMO-KIT docs)
+- `package-live-video-bundle.sh` — full deliverable under repo `output/` (SD/BOOT/kernel/docs/host/evidence)
+- `capture-and-package-video.sh` — try fresh RF sample then rebuild sendable `output/*.tar.gz`
+- `capture-video-gui.sh` — GUI-env wrapper for `capture-and-package-video.sh`
+- `lib/bench-env.sh` — shared `bench.env` loader (does not override explicit env vars)
 - `lib/linux-gui-env.sh` — shared session/Qt detection (Linux + macOS)
 
-See `../gnuradio/file-transfer/README.md`, `../gnuradio/live-video/DEMO-KIT.md`,
-`../gnuradio/live-video/README.md`, and `../docs/live-video-streaming-demo.md`.
+See `../rf-demos/file-transfer/README.md`, `../rf-demos/live-video/DEMO-KIT.md`,
+`../rf-demos/live-video/README.md`, and `../docs/live-video-streaming-demo.md`.
 
 ---
 
-These scripts prepare and verify the two-PlutoSky openwifi bench link.
+## Blocked / legacy compatibility symlinks
+
+`ap-setup.sh`, `sta-setup.sh`, and `bench-test.sh` are compatibility symlinks to
+[`../legacy/openwifi-bench/`](../legacy/openwifi-bench/). They prepare and verify the two-PlutoSky openwifi `sdr0` bench link (currently blocked on `clg400` hardware; see [`../legacy/README.md`](../legacy/README.md)).
 
 ## Topology
 

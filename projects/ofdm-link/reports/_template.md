@@ -1,6 +1,7 @@
 # M&lt;id&gt; — &lt;title&gt;
 
-**Date:** YYYY-MM-DD · **Status:** done / partial / blocked · **Workstream:** A/B/C/D
+**Date:** YYYY-MM-DD · **Status:** done / partial / blocked · **Workstream:** A/B/C/D  
+**Location:** `reports/{rf-demos,sim,hardware-openwifi}/<slug>.md`
 
 ## Goal
 

@@ -29,9 +29,9 @@ Transfer application data (files, images, live video) between two Zynq-7000 SDR 
 |---|---|
 | Hardware bring-up, factory backup | [V] done, both boards |
 | Vendor firmware v0.38 on both boards | [V] running, AD9361 probes, IIO reachable over Ethernet |
-| Real-time QPSK file transfer over RF | [V] byte-identical MP4 (`reports/M-D0-gnuradio-file-transfer.md`) |
-| Real-time QPSK live video over RF | [V] ~8 fps, ~161–165 ms median latency (`reports/M-D1-gnuradio-live-video.md`) |
-| Multi-waveform campaign (OOK, AM, NBFM, FSK, BPSK/QPSK/8PSK/16QAM, OFDM) | [V] done (`reports/waveform-lab-rf-demo-campaign.md`) |
+| Real-time QPSK file transfer over RF | [V] byte-identical MP4 (`reports/rf-demos/file-transfer-qpsk.md`) |
+| Real-time QPSK live video over RF | [V] ~8 fps, ~161–165 ms median latency (`reports/rf-demos/live-video-qpsk.md`) |
+| Multi-waveform campaign (OOK, AM, NBFM, FSK, BPSK/QPSK/8PSK/16QAM, OFDM) | [V] done (`reports/rf-demos/waveform-lab-campaign.md`) |
 | 802.11a/g OFDM reference PHY (Octave) | [D] validated against external golden captures; [V] one time-scaled over-the-air packet decoded |
 | openwifi hardware PHY (802.11 in FPGA) | **Blocked** — upstream bitstream targets the wrong FPGA package (section 4.3) |
 | Custom PL datapath, common SD image for PlutoSky + ZedBoard | [P] roadmap (section 13) |
@@ -166,7 +166,7 @@ Running software: Linux 5.15.0, firmware v0.38, buildroot-based ramdisk root fil
 
 1. The openwifi Buildroot image for target `plutosky_r2` boots Linux on these boards, but the AD9361 does not respond (`PRODUCT_ID 0xFF`) and any read of a PL register in the RF clock domain hangs the AXI bus (hard hang, power cycle required).
 2. Root cause: the `plutosky_r2` bitstream is built for `xc7z020clg484-2`. Its SPI pins (`V10/U12/U10/U9`) are different I/O sites — one of them a power ball — on the CLG400 board.
-3. Control experiment (`reports/M-OS2-hybrid-fit-clg400.md`): a FIT image combining the **openwifi kernel and userspace** with the **vendor CLG400 bitstream** boots and logs `ad9361_probe : AD936x Rev 0 successfully initialized`. This isolates the fault to the FPGA bitstream/pinout; kernel, device tree and userspace are fine.
+3. Control experiment (`reports/hardware-openwifi/hybrid-fit-control-experiment.md`): a FIT image combining the **openwifi kernel and userspace** with the **vendor CLG400 bitstream** boots and logs `ad9361_probe : AD936x Rev 0 successfully initialized`. This isolates the fault to the FPGA bitstream/pinout; kernel, device tree and userspace are fine.
 4. Consequence: openwifi on these boards needs a full `openwifi-hw` retarget to CLG400 (new constraints for every bank, timing closure). The correct pinout was extracted to `projects/ofdm-link/refs/plutosky-hw/plutosky-7020-clg400-pinout.xdc`.
 
 Also: the QSPI DFU path is impossible regardless — the openwifi FIT is 20.2 MiB and `mtd3` is 14 MiB.
@@ -175,7 +175,7 @@ Also: the QSPI DFU path is impossible regardless — the openwifi FIT is 20.2 Mi
 
 ## 5. Device tree specification
 
-The device tree is the contract between the hardware (PS configuration + PL address map) and the Linux drivers. Source of truth for this section: the factory DTB decompiled to `projects/ofdm-link/refdec/plutosky-factory-boot/plutosky-factory.dts` [V].
+The device tree is the contract between the hardware (PS configuration + PL address map) and the Linux drivers. Source of truth for this section: the factory DTB decompiled to `projects/ofdm-link/legacy/plutosky-factory-boot/plutosky-factory.dts` [V].
 
 ### 5.1 Structure
 
@@ -364,7 +364,7 @@ All transmissions were made in the 2.4 GHz ISM band at short range with on-board
 
 ### 8.1 Reference model
 
-`projects/ofdm-link/octave/` contains an IEEE 802.11a/g OFDM transmitter and receiver (Octave, MATLAB-compatible, no toolboxes). It is the specification-by-example for any future FPGA implementation.
+`projects/ofdm-link/sim/octave/` contains an IEEE 802.11a/g OFDM transmitter and receiver (Octave, MATLAB-compatible, no toolboxes). It is the specification-by-example for any future FPGA implementation.
 
 | Parameter | 802.11a/g native | Time-scaled bench waveform |
 |---|---|---|
@@ -449,9 +449,10 @@ Constellation normalisation: BPSK 1, QPSK 1/√2, 16-QAM 1/√10, 64-QAM 1/√42
 
 | Evidence | Result |
 |---|---|
-| `octave/test_regression.m` | 12/12 gates (must stay green when PHY code changes) |
-| openofdm golden captures (`refdec/validate_full.py`) | 7 captures: SERVICE, FCS and rate all correct [D] |
-| End-to-end image transfer simulation with CFO + multipath + AWGN | byte-identical [D] |
+| `sim/octave/test_loopback.m` | 12/12 gates (must stay green when PHY code changes) |
+| openofdm golden captures (`sim/refdec/validate_frames.py`) | 7 captures: SERVICE, FCS and rate all correct |
+| End-to-end image transfer simulation with CFO + multipath + AWGN | byte-identical |
+| Normative sim→FPGA→RF scorecard | `docs/ofdm-link/simulation-before-fpga-evaluation.md` |
 | Over-the-air, time-scaled, 6 Mbps mode, 94-byte PSDU | 94/94 bytes exact, SIGNAL parity OK, CFO −627.6 Hz [V] |
 
 **Not yet demonstrated over the air:** rates above 6 Mbps mode, payloads longer than one short packet, native 20 MSPS operation, packet error rate statistics. One decoded packet proves the chain is correct; it does not characterise reliability.
@@ -466,13 +467,13 @@ Octave ofdm_tx  -> normalise peak to 0.20 -> repeat 5× with 4 ms gaps -> .cf32
    -> Octave ofdm_rx_scaled(rx, 1.024e6) -> PSDU bytes
 ```
 
-Command: `python3 projects/ofdm-link/gnuradio/waveform-lab/run_ofdm_demo.py --sample-rate 1024000 --bandwidth 1100000 --rx-gain 15`
+Command: `python3 projects/ofdm-link/rf-demos/waveform-lab/demo_ofdm_rf.py --sample-rate 1024000 --bandwidth 1100000 --rx-gain 15`
 
 ---
 
 ## 9. Other waveforms
 
-All generated and decoded by `projects/ofdm-link/gnuradio/waveform-lab/` using the capture-and-decode mode. Common settings: 1.024 MSPS, 768 kHz analog bandwidth, +150 kHz baseband offset.
+All generated and decoded by `projects/ofdm-link/rf-demos/waveform-lab/` using the capture-and-decode mode. Common settings: 1.024 MSPS, 768 kHz analog bandwidth, +150 kHz baseband offset.
 
 | Waveform | Parameters | Receiver | Result [V] |
 |---|---|---|---|
@@ -503,8 +504,8 @@ Caveats: the bit-error counts come from one frame each, so they bound the error 
 |---|---|---|
 | File transfer | real-time QPSK link | [V] 78,056-byte MP4, SHA-256 identical |
 | Live video | real-time QPSK link | [V] moving test pattern; camera mode implemented but untested (host has no camera) |
-| `IMG1` image transfer (`app/imgtx`, `imgrx`; Python and C99) | TCP/IP | [D] host-verified incl. corruption and path-traversal tests; needs an IP link (openwifi) |
-| `VID1` video transport (`app/vidtx`, `vidrx`; C99) | UDP/IP | [D] host-verified; needs an IP link |
+| `IMG1` image transfer (`legacy/app/imgtx`, `imgrx`; Python and C99) | TCP/IP | [D] host-verified incl. corruption and path-traversal tests; needs an IP link (openwifi) |
+| `VID1` video transport (`legacy/app/vidtx`, `vidrx`; C99) | UDP/IP | [D] host-verified; needs an IP link |
 
 The `IMG1`/`VID1` programs assume a network interface. The deployed software-PHY link does not provide one, so they are parked until an IP-capable link exists.
 
@@ -523,20 +524,20 @@ The `IMG1`/`VID1` programs assume a network interface. The deployed software-PHY
 ### 11.2 Running the demonstrations
 
 ```bash
-cd projects/ofdm-link/gnuradio
+cd projects/ofdm-link/rf-demos
 
 # Real-time file transfer: start RX first, then TX
-python3 file-transfer/RX/r2_two_pc_rx_.py
-python3 file-transfer/TX/r2_two_pc_tx.py
+python3 file-transfer/RX/file_rx.py
+python3 file-transfer/TX/file_tx.py
 
 # Live video with metrics
-python3 live-video/run_video_experiment.py
+python3 live-video/benchmark_video.py
 
 # Waveform lab
-python3 waveform-lab/run_basic_waveform_demos.py      # OOK, AM, NBFM, FSK
-python3 waveform-lab/run_modulation_benchmark.py      # BPSK..16-QAM
-python3 waveform-lab/run_fsk_parameter_sweep.py
-python3 waveform-lab/run_ofdm_demo.py --sample-rate 1024000 --bandwidth 1100000 --rx-gain 15
+python3 waveform-lab/demo_analog_fsk.py               # OOK, AM, NBFM, FSK
+python3 waveform-lab/benchmark_psk_qam.py             # BPSK..16-QAM
+python3 waveform-lab/sweep_fsk.py
+python3 waveform-lab/demo_ofdm_rf.py --sample-rate 1024000 --bandwidth 1100000 --rx-gain 15
 ```
 
 Results are written under `projects/ofdm-link/results/`. IQ captures (`.cf32`, tens of MB each) are local evidence and must not be committed.
@@ -573,7 +574,7 @@ RX: AD9361 -> [FPGA] ofdm_rx (detect, CFO, channel est., FFT, equalise, Viterbi,
 - Two reliability layers stack: layer-2 retransmission (microseconds, invisible to Linux) and TCP retransmission (milliseconds).
 - A 1 MB file becomes about 720 TCP segments of ≤1460 bytes, each in its own Wi-Fi frame.
 
-Full walk-through: `projects/ofdm-link/reports/openwifi-datapath.md`.
+Full walk-through: `projects/ofdm-link/reports/hardware-openwifi/openwifi-datapath.md`.
 
 ---
 
@@ -643,8 +644,8 @@ Open points: the two boards boot from different media by default (PlutoSky: QSPI
 
 | Command | Expectation |
 |---|---|
-| `cd projects/ofdm-link/octave && flatpak run org.octave.Octave --no-gui --quiet test_regression.m` | `== 12/12 gates passed ==` |
-| `python3 projects/ofdm-link/refdec/validate_full.py` | all 7 golden captures: service, FCS, rate OK |
+| `./projects/ofdm-link/ofdm-link sim` (or `cd projects/ofdm-link/sim/octave && flatpak run org.octave.Octave --no-gui --quiet test_loopback.m`) | `== 12/12 gates passed ==` |
+| `./projects/ofdm-link/ofdm-link refdec` (`python3 projects/ofdm-link/sim/refdec/validate_frames.py`) | all 7 golden captures: service, FCS, rate OK |
 | `iio_attr -u ip:192.168.5.20x -C` | context with `fw_version: v0.38` |
 | waveform-lab runners (section 11.2) | summaries in `results/waveform-lab-2026-11-27/` |
 
@@ -652,13 +653,14 @@ Open points: the two boards boot from different media by default (PlutoSky: QSPI
 
 | Path | Content |
 |---|---|
+| `projects/ofdm-link/ofdm-link`, `Makefile` | unified CLI and `make` targets |
 | `projects/ofdm-link/milestones.md` | milestone tracker |
 | `projects/ofdm-link/reports/` | one evidence report per milestone |
-| `projects/ofdm-link/octave/` | 802.11a/g reference PHY + regression |
-| `projects/ofdm-link/refdec/` | independent Python validation chain; decompiled factory device tree |
-| `projects/ofdm-link/gnuradio/file-transfer`, `live-video` | real-time QPSK link |
-| `projects/ofdm-link/gnuradio/waveform-lab/` | IQ playback/capture, waveform generators and decoders |
-| `projects/ofdm-link/app/` | `IMG1` / `VID1` IP applications |
+| `projects/ofdm-link/sim/octave/` | 802.11a/g reference PHY + regression |
+| `projects/ofdm-link/sim/refdec/` | independent Python validation chain |
+| `projects/ofdm-link/rf-demos/file-transfer`, `live-video` | real-time QPSK link |
+| `projects/ofdm-link/rf-demos/waveform-lab/` | IQ playback/capture, waveform generators and decoders |
+| `projects/ofdm-link/legacy/` | `app/` (`IMG1`/`VID1`), `openwifi-bench/`, `plutosky-factory-boot/` |
 | `projects/ofdm-link/refs/plutosky-hw/` | schematics, CLG400 pinout, vendor firmware patch, vendor demos |
 | `projects/ofdm-link/results/` | measurement evidence, factory backup |
 | `scripts/`, `docker/petalinux/` | image build scripts and PetaLinux container |

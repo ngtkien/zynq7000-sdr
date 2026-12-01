@@ -4,10 +4,10 @@ How one frame goes from the TX host to the RX display.
 
 | | |
 |---|---|
-| Code | `gnuradio/live-video/` |
+| Code | `rf-demos/live-video/` |
 | Air format | Differential QPSK @ 2.45 GHz, **1.024 Mbit/s** (not Wi-Fi) |
 | DSP location | **Host PCs only** — board FPGA is AD9361 + DMA (vendor `v0.38`) |
-| Kit / flash | [`DEMO-KIT.md`](../gnuradio/live-video/DEMO-KIT.md) · [`live-video-streaming-demo.md`](live-video-streaming-demo.md) |
+| Kit / flash | [`DEMO-KIT.md`](../rf-demos/live-video/DEMO-KIT.md) · [`live-video-streaming-demo.md`](live-video-streaming-demo.md) |
 
 ---
 
@@ -58,7 +58,7 @@ fps × ceil((max_frame + 4) / 768) × 796 × 8  ≤  0.85 × bit_rate
 
 ## A — Capture
 
-`LiveQtBridge` in `TX/r2_camera_only_tx_epy_block_1.py`
+`LiveQtBridge` in `TX/video_source_block.py`
 
 | Mode | Input |
 |---|---|
@@ -122,7 +122,7 @@ Header packing: `struct.Struct('!BBHIIHH')` after SYNC.
 
 ## D — TX PHY
 
-`TX/r2_camera_only_tx.py`
+`TX/video_tx.py`
 
 ```text
 uint8 bytes
@@ -145,7 +145,7 @@ TX1 → 2.45 GHz → RX1. Hosts exchange only I/Q over Ethernet/libiio; video ne
 
 ## F — RX PHY
 
-`RX/r2_camera_only_rx.py` (monitor sinks omitted)
+`RX/video_rx.py` (monitor sinks omitted)
 
 | # | Block | Role |
 |---|---|---|
@@ -162,7 +162,7 @@ TX1 → 2.45 GHz → RX1. Hosts exchange only I/Q over Ethernet/libiio; video ne
 
 ## G — Deframe and display
 
-`RX/r2_camera_only_rx_epy_block_0.py`
+`RX/video_receiver_block.py`
 
 **BitDeframer** — search all 8 bit phases for SYNC → verify packet CRC → emit parts.  
 **UnitAssembler** — collect parts for one `sequence` → verify unit CRC → JPEG bytes.  
@@ -185,10 +185,10 @@ Measured encode→reassembly latency (M-D1-GR, same host): median **~161 ms**.
 
 | Stage | File | Symbols |
 |---|---|---|
-| A–C | `TX/r2_camera_only_tx_epy_block_1.py` | `LiveQtBridge`, `VideoSource`, `split_unit`, `packet` |
-| D | `TX/r2_camera_only_tx.py` | `LiveVideoTx` |
-| F | `RX/r2_camera_only_rx.py` | connect list |
-| G | `RX/r2_camera_only_rx_epy_block_0.py` | `VideoReceiver`, `BitDeframer`, `UnitAssembler` |
+| A–C | `TX/video_source_block.py` | `LiveQtBridge`, `VideoSource`, `split_unit`, `packet` |
+| D | `TX/video_tx.py` | `LiveVideoTx` |
+| F | `RX/video_rx.py` | connect list |
+| G | `RX/video_receiver_block.py` | `VideoReceiver`, `BitDeframer`, `UnitAssembler` |
 
 `SYNC` / `HEADER` / `PAYLOAD` / `WIRE_SIZE` must stay identical on TX and RX.
 
@@ -197,7 +197,7 @@ Measured encode→reassembly latency (M-D1-GR, same host): median **~161 ms**.
 ## Out of scope
 
 - openwifi / 802.11 OFDM (clg400 boards cannot use upstream `plutosky_r2`)
-- Octave / `refdec` Wi-Fi models
+- `sim/octave/` and `sim/refdec/` Wi-Fi models
 - File-transfer demo framing (related QPSK RF, different host protocol)
 
 ---
@@ -205,5 +205,5 @@ Measured encode→reassembly latency (M-D1-GR, same host): median **~161 ms**.
 ## Related
 
 - [`live-video-streaming-demo.md`](live-video-streaming-demo.md) — how to run  
-- [`../reports/M-D1-gnuradio-live-video.md`](../reports/M-D1-gnuradio-live-video.md) — metrics  
-- [`../reports/M-D1b-live-video-mp4-split-pc.md`](../reports/M-D1b-live-video-mp4-split-pc.md) — split-PC / MP4  
+- [`../reports/rf-demos/live-video-qpsk.md`](../reports/rf-demos/live-video-qpsk.md) — metrics  
+- [`../reports/rf-demos/live-video-mp4-split-pc.md`](../reports/rf-demos/live-video-mp4-split-pc.md) — split-PC / MP4  

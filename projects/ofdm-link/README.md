@@ -1,43 +1,73 @@
 # ofdm-link
 
-OFDM image/audio link between **ZedBoard + FMCOMMS2/3** (Board A) and
-**PlutoSky 7020** (Board B).
+Two-PlutoSky RF demos (QPSK file transfer, QPSK live JPEG video, multi-waveform lab) and host-side IEEE 802.11a/g OFDM reference PHY models.
 
-- **How to run all examples:** [`EXAMPLES.md`](EXAMPLES.md)
-- **Live video standalone kit (OS/FPGA/package):** [`gnuradio/live-video/DEMO-KIT.md`](gnuradio/live-video/DEMO-KIT.md)
-- **Full output (SD + BOOT/FPGA + kernel + docs + host):** `scripts/package-live-video-output.sh` → repo `output/plutosky-qpsk-live-video-demo-*` (gitignored)
-- **E2E technical report (VI):** [`reports/E2E-bao-cao-ky-thuat-live-video-qpsk-plutosky.md`](reports/E2E-bao-cao-ky-thuat-live-video-qpsk-plutosky.md)
-- **Live video demo (split PC / MP4):** [`docs/live-video-streaming-demo.md`](docs/live-video-streaming-demo.md)
-- **Live video datapath (TX→RX processing):** [`docs/live-video-datapath.md`](docs/live-video-datapath.md)
-- **Master plan:** [`../../docs/ofdm-link/masterplan.md`](../../docs/ofdm-link/masterplan.md)
-- **Milestone tracker:** [`milestones.md`](milestones.md)
+## Hardware truth & active architecture
 
-## Strategy recap (decisions 2026-11-27)
+| Layer | Active path | Notes |
+|---|---|---|
+| **Boards** | 2× **PlutoSky 7020** (`XC7Z020 clg400`) | Vendor firmware **`v0.38`** on SD; keep QSPI factory |
+| **RF defaults** | `2.45 GHz`, TX atten `10 dB`, RX gain `35 dB` | Bench IPs: TX `ip:192.168.5.201`, RX `ip:192.168.5.200` |
+| **Live RF DSP** | **Host PCs** (GNU Radio 3.10+ over Ethernet/libiio) | Boards act as AD9361 I/Q front-ends |
+| **802.11a/g PHY** | **Host simulation** (`sim/octave/` + `sim/refdec/`) | Reference specification for future PL work |
+| **openwifi path** | **Blocked** (`legacy/`) | Upstream `plutosky_r2` targets `clg484`, not `clg400` |
 
-- Radio link: **openwifi** (standard 802.11a/g OFDM) — AP on one board, client on the other
-- Demo distance: **20–30 m** first, engineered to grow toward 1 km+
-- OS: one **PetaLinux** rootfs for both boards (per-board boot artifacts only)
-- Simulation: **GNU Octave** `.m` models, validated against openofdm golden
-  captures and against real CSI/IQ captured from the live link
-- Bitstream: prebuilt XSA for both boards — no Vivado work required for the demo
+See [`../../docs/ofdm-link/system-specification.md`](../../docs/ofdm-link/system-specification.md) for the full specification and [`reports/hardware-openwifi/clg400-vs-clg484-rootcause.md`](reports/hardware-openwifi/clg400-vs-clg484-rootcause.md) for the hardware mismatch root cause.
 
-## Layout
+---
 
-| Dir / File | Content |
+## Quickstart
+
+```bash
+cd projects/ofdm-link
+
+# 1. Optional: customize board IPs or video defaults (gitignored)
+cp bench.env.example bench.env
+
+# 2. Check host tools, sample assets, and board reachability
+./ofdm-link doctor             # add --offline when boards are disconnected
+
+# 3. Run host OFDM regression (no hardware needed) or an RF demo
+./ofdm-link sim                # expect "== 12/12 gates passed =="
+./ofdm-link file-demo          # two-board QPSK file transfer on one PC
+```
+
+Every `./ofdm-link` command also has a `make` target (`make help`).
+
+---
+
+## Common commands
+
+| Task | `./ofdm-link` CLI | `make` target |
+|---|---|---|
+| Check deps & probe boards | `./ofdm-link doctor` | `make doctor` |
+| Check deps offline | `./ofdm-link doctor --offline` | `make doctor-offline` |
+| Show active `bench.env` config | `./ofdm-link config` | `make config` |
+| File transfer (one PC, 2 boards) | `./ofdm-link file-demo` | `make file-demo` |
+| File transfer (split PC: RX / TX) | `./ofdm-link file-rx` / `file-tx` | `make file-rx` / `file-tx` |
+| Live video (split PC: Mac RX first) | `./ofdm-link video-rx` / `video-tx` | `make video-rx` / `video-tx` |
+| Live video (one PC, 2 boards) | `./ofdm-link video-demo` | `make video-demo` |
+| Waveform-lab RF campaigns | `./ofdm-link waveform <basic\|mod-bench\|ofdm>` | `make waveform-basic` |
+| Octave 12/12 PHY loopback | `./ofdm-link sim` | `make sim` |
+| Octave full suite + plots | `./ofdm-link sim all` | `make sim-all` |
+| Python 7/7 golden decode | `./ofdm-link refdec` | `make refdec` |
+| Legacy C99 `IMG1`/`VID1` test | `./ofdm-link app test-img` | `make app-test` |
+| Build portable tarball | `./ofdm-link package <file\|video\|full>` | `make package-file` |
+
+Runbook with parameters and expected outputs: [`EXAMPLES.md`](EXAMPLES.md).
+
+---
+
+## Directory map
+
+| Path | Purpose |
 |---|---|
-| [`EXAMPLES.md`](EXAMPLES.md) | **step-by-step guide to run every example (RF, Octave, Python, C99)** |
-| [`docs/`](docs/) | operator guides (live-video streaming demo, …) |
-| `gnuradio/` | working GNU Radio two-board RF examples (file transfer, live video, waveform lab) |
-| `octave/` | OFDM TX/RX `.m` models (MATLAB-compatible) |
-| `refdec/` | independent Python 802.11a/g reference decoder for `openofdm` captures |
-| `app/` | standalone C99 + Python `IMG1`/`VID1` network transfer apps |
-| `scripts/` | bench/diagnostic helpers (host and board) |
-| `results/` | measured data — link tables, BER curves, CSI captures (gitignored bulk) |
-| `reports/` | **one report per milestone** — see `milestones.md` |
-
-## Milestone workflow
-
-Every milestone is small (half-day or less of focused work), has explicit
-acceptance gates, and closes with a report in `reports/M<id>-<slug>.md`
-using the template in `reports/_template.md`. Tracking table:
-[`milestones.md`](milestones.md).
+| [`ofdm-link`](ofdm-link), [`Makefile`](Makefile), [`bench.env.example`](bench.env.example) | Unified CLI, `make` wrapper, and local bench config template |
+| [`rf-demos/`](rf-demos/) | Active GNU Radio RF flows: `file-transfer/`, `live-video/`, `waveform-lab/` |
+| [`sim/`](sim/) | Host-only 802.11a/g PHY validation: [`sim/octave/`](sim/octave/README.md) and `sim/refdec/` |
+| [`docs/`](docs/README.md) | Operator guides and datapath notes for live video |
+| [`scripts/`](scripts/README.md) | Launchers, GUI/env helpers, and standalone tarball packagers |
+| [`legacy/`](legacy/README.md) | Blocked/reference items: `app/` (`IMG1`/`VID1`), `openwifi-bench/`, `plutosky-factory-boot/` |
+| [`refs/`](refs/) | PlutoSky 7020 schematics, CLG400 pinout XDC, vendor patches/demos |
+| [`reports/`](reports/README.md) | Milestone evidence reports ([`milestones.md`](milestones.md)) |
+| [`results/`](results/) | Captured RF evidence, plots, and factory board backups |

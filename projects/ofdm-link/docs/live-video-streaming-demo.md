@@ -6,10 +6,10 @@ Operator guide for streaming JPEG video over the vendor-firmware PlutoSky RF
 link. This is **not** 802.11/openwifi; it uses the same QPSK transport as the
 file-transfer demo.
 
-Companion code: [`../gnuradio/live-video/`](../gnuradio/live-video/)  
-**Standalone kit (OS / FPGA / package):** [`../gnuradio/live-video/DEMO-KIT.md`](../gnuradio/live-video/DEMO-KIT.md)  
+Companion code: [`../rf-demos/live-video/`](../rf-demos/live-video/)  
+**Standalone kit (OS / FPGA / package):** [`../rf-demos/live-video/DEMO-KIT.md`](../rf-demos/live-video/DEMO-KIT.md)  
 **Datapath (TX → RF → RX in detail):** [`live-video-datapath.md`](live-video-datapath.md)  
-Earlier acceptance evidence: [`../reports/M-D1-gnuradio-live-video.md`](../reports/M-D1-gnuradio-live-video.md)
+Earlier acceptance evidence: [`../reports/rf-demos/live-video-qpsk.md`](../reports/rf-demos/live-video-qpsk.md)
 
 ---
 
@@ -65,7 +65,7 @@ ip addr add 192.168.5.200/24 dev eth0    # RX board
 ### Shared media
 
 Default clip: [`../../samples/sample.mp4`](../../samples/sample.mp4)  
-Symlink for convenience: `gnuradio/live-video/TX/sample.mp4`
+Symlink for convenience: `rf-demos/live-video/TX/sample.mp4`
 
 ---
 
@@ -80,9 +80,9 @@ Mac RX window up  →  Linux TX streams ≥30 s  →  TX alert "send video done 
 ### Step 1 — Mac RX (screen)
 
 ```bash
-cd projects/ofdm-link/gnuradio/live-video/RX
+cd projects/ofdm-link/rf-demos/live-video/RX
 iio_info -u ip:192.168.5.200 | head
-python3 r2_camera_only_rx.py --rx-uri ip:192.168.5.200
+python3 video_rx.py --rx-uri ip:192.168.5.200
 ```
 
 Or:
@@ -122,8 +122,8 @@ projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 \
 Manual equivalent:
 
 ```bash
-cd projects/ofdm-link/gnuradio/live-video/TX
-python3 r2_camera_only_tx.py \
+cd projects/ofdm-link/rf-demos/live-video/TX
+python3 video_tx.py \
   --tx-uri ip:192.168.5.201 \
   --source-mode file \
   --video-file ../../../../samples/sample.mp4 \
@@ -228,7 +228,7 @@ Full stage-by-stage write-up: [`live-video-datapath.md`](live-video-datapath.md)
 ## 11. Related docs
 
 - **Datapath detail:** [`live-video-datapath.md`](live-video-datapath.md)
-- File-transfer demo (same RF link, different host framing): [`../gnuradio/file-transfer/README.md`](../gnuradio/file-transfer/README.md)
+- File-transfer demo (same RF link, different host framing): [`../rf-demos/file-transfer/README.md`](../rf-demos/file-transfer/README.md)
 - All examples index: [`../EXAMPLES.md`](../EXAMPLES.md)
-- Original M-D1-GR metrics report: [`../reports/M-D1-gnuradio-live-video.md`](../reports/M-D1-gnuradio-live-video.md)
-- Package portable file-transfer tarball: [`../scripts/package-file-transfer-demo.sh`](../scripts/package-file-transfer-demo.sh)
+- Original M-D1-GR metrics report: [`../reports/rf-demos/live-video-qpsk.md`](../reports/rf-demos/live-video-qpsk.md)
+- Package portable file-transfer tarball: [`../scripts/package-file-transfer.sh`](../scripts/package-file-transfer.sh)

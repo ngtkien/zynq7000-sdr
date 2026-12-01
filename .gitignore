@@ -62,7 +62,9 @@ __pycache__/
 projects/*/refs/**/*.pdf
 
 # ofdm-link local/runtime artifacts (regenerate with package-*.sh / RF demo)
+/projects/ofdm-link/bench.env
 /projects/ofdm-link/dist/
-/projects/ofdm-link/gnuradio/file-transfer/RX/received.*
-/projects/ofdm-link/gnuradio/file-transfer/RX/*.status.jsonl
+/projects/ofdm-link/rf-demos/file-transfer/RX/received.*
+/projects/ofdm-link/rf-demos/file-transfer/RX/*.status.jsonl
 
+projects/ofdm-link/results/*

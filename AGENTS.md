@@ -15,10 +15,10 @@
   known to be original PlutoSky 7020/clg400 hardware, not PlutoSky R2/clg484.
   Milestone tracker in `milestones.md`, per-milestone reports in `reports/`
   (use `_template.md`).
-- `projects/ofdm-link/octave/` — validated 802.11a/g TX/RX reference models
-  (Octave, MATLAB-compatible). Regression: `test_regression.m` — must stay
-  12/12 PASS when editing PHY code.
-- `projects/ofdm-link/refdec/` — independent Python validation chain used for
+- `projects/ofdm-link/sim/octave/` — validated 802.11a/g TX/RX reference models
+  (Octave, MATLAB-compatible). How-to: `sim/octave/README.md`. Regression:
+  `test_loopback.m` — must stay `== 12/12 gates passed ==` when editing PHY.
+- `projects/ofdm-link/sim/refdec/` — independent Python validation chain used for
   brute-force cross-checks against openofdm golden captures.
 
 ## Hard-won lessons (read before touching DSP code)
@@ -35,7 +35,7 @@
 
 ## Verification commands
 
-- Octave regression: `cd projects/ofdm-link/octave && flatpak run org.octave.Octave --no-gui --quiet test_regression.m` — expect `== 12/12 gates passed ==`
+- Octave regression: `./projects/ofdm-link/ofdm-link sim` (or `cd projects/ofdm-link/sim/octave && flatpak run org.octave.Octave --no-gui --quiet test_loopback.m`) — expect `== 12/12 gates passed ==`
 - Octave runs via flatpak (user scope): `flatpak run org.octave.Octave`
 
 ## Hardware access
@@ -45,25 +45,29 @@
 - Factory backup of PlutoSky SD + QSPI: `projects/ofdm-link/results/plutosky-factory-backup/` — restore before any firmware experiment goes wrong.
 - Build machine: docker container `zed-petalinux` (ssh alias `petalinux-docker`), PetaLinux 2022.2. Setup script: `docker/petalinux/setup.sh`.
 
-## Live state (2026-11-27)
+## Live state (2026-12-01)
 
-- Both PlutoSky boards currently run vendor firmware `v0.38`; runtime bench
-  addresses are board 1/TX `192.168.5.200` and board 2/RX `192.168.5.201`.
-  These addresses are not persistent across power-cycles; configure them with
-  busybox `ip addr add ... dev eth0` over serial if needed.
+- Both PlutoSky boards run vendor Linux `v0.38` (R1/clg400). Bench IPs:
+  `.200` and `.201` (not persistent across power-cycles — restore with
+  `ip addr add …/24 dev eth0` over Digilent UART `:1.1` by-path).
+- **PL:** both boards can run the fpga-platform **bypass** bitstream via
+  FPGA manager (`projects/fpga-platform/scripts/load-bypass-fpga.sh`).
+  Fingerprint: DDS core `9.01.b` (vendor) → `9.02.b` (bypass). Reboot
+  restores vendor PL; `/lib/firmware` is RAM — recopy `bit.bin` after reboot.
+  Docs: `projects/fpga-platform/docs/{runtime-load,block-design,test-plan}.md`.
 - Both boards expose the same Digilent USB serial string. Never rely on ttyUSB
   numbers or by-id; use `/dev/serial/by-path/` and do not run two readers on
   the same tty.
 - openwifi upstream is blocked on these boards because they are clg400 while
   the openwifi plutosky_r2 bitstream targets clg484. Read
-  `projects/ofdm-link/reports/M-OS2-rootcause-clg400-vs-clg484.md` before any
+  `projects/ofdm-link/reports/hardware-openwifi/clg400-vs-clg484-rootcause.md` before any
   openwifi work. The hybrid FIT control experiment is complete and positive.
 - Current application path is the vendor-firmware GNU Radio QPSK link.
   GNU Radio equivalents of M-D0 file transfer and M-D1 live video are complete;
-  see `projects/ofdm-link/reports/M-D0-gnuradio-file-transfer.md` and
-  `projects/ofdm-link/reports/M-D1-gnuradio-live-video.md`.
+  see `projects/ofdm-link/reports/rf-demos/file-transfer-qpsk.md` and
+  `projects/ofdm-link/reports/rf-demos/live-video-qpsk.md`.
 - Live-video working copies and the experiment harness are in
-  `projects/ofdm-link/gnuradio/live-video/`. Accepted bench defaults:
+  `projects/ofdm-link/rf-demos/live-video/`. Accepted bench defaults:
   2.45 GHz, 1.024 Mbps QPSK, 640x360 at 8 fps, JPEG max 10 kB,
   TX attenuation 10 dB, RX gain 35 dB, IIO buffer 32768 samples,
   video credit 4096 bytes.
@@ -91,13 +95,13 @@
   and seeded into dl/zlib/. If other tarballs 404, try archive.org `id_` raw
   download first, then verify against the package .hash file.
 - rootfs has NO python. IMG1 image transfer implemented twice: python reference
-  + zero-dep C99 (imgtx.c/imgrx.c, shared sha256.c) in projects/ofdm-link/app/,
+  + zero-dep C99 (imgtx.c/imgrx.c, shared sha256.c) in projects/ofdm-link/legacy/app/,
   both host-verified incl. corruption/path-traversal. VID1 UDP video transport
   (vidtx/vidrx) in progress. Cross-compile: arm-buildroot-linux-musleabihf-gcc
   in container output/common/host/bin once toolchain is built.
 - refdec validation chain hardened 2026-06-10: no more exec-imports, argparse
   paths, Viterbi terminated/argmin modes, depuncture length checks, true 127-entry
-  POLARITY. validate_full.py: all 7 golden captures service_ok+fcs_ok+rate_match.
+  POLARITY. validate_frames.py: all 7 golden captures service_ok+fcs_ok+rate_match.
 
 ## Safety
 
