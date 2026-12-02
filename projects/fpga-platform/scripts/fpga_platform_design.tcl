@@ -35,6 +35,11 @@ proc fpga_platform_signoff_reports {} {
   } else {
     puts "INFO: wrote ${outdir}/fpga_platform_bus_skew.rpt"
   }
+  if {[catch {report_cdc -file ${outdir}/fpga_platform_cdc.rpt}]} {
+    puts "WARNING: report_cdc failed (see Vivado log)"
+  } else {
+    puts "INFO: wrote ${outdir}/fpga_platform_cdc.rpt"
+  }
 }
 
 proc fpga_platform_source_tooling {} {

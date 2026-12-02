@@ -288,14 +288,45 @@ ad_connect  axi_ad9361/tdd_sync GND
 ad_connect  sys_200m_clk axi_ad9361/delay_clk
 ad_connect  axi_ad9361/l_clk axi_ad9361/clk
 
+set fpga_profile [expr {[info exists ::env(FPGA_PLATFORM_PROFILE)] ? $::env(FPGA_PLATFORM_PROFILE) : "bypass"}]
+puts "INFO: fpga-platform profile = $fpga_profile"
+
 ad_connect axi_ad9361/l_clk rx_fir_decimator/aclk
 
-ad_connect axi_ad9361/adc_valid_i0 rx_fir_decimator/valid_in_0
-ad_connect axi_ad9361/adc_enable_i0 rx_fir_decimator/enable_in_0
-ad_connect axi_ad9361/adc_data_i0 rx_fir_decimator/data_in_0
-ad_connect axi_ad9361/adc_valid_q0 rx_fir_decimator/valid_in_1
-ad_connect axi_ad9361/adc_enable_q0 rx_fir_decimator/enable_in_1
-ad_connect axi_ad9361/adc_data_q0 rx_fir_decimator/data_in_1
+if {$fpga_profile eq "dfe_rf"} {
+  set _slot_dir [file normalize [file join $::env(FPGA_PLATFORM_DIR) rtl user_slot]]
+  add_files -norecurse [list \
+    [file join $_slot_dir dfe_dc_blocker.v] \
+    [file join $_slot_dir user_slot_axi_csr.v] \
+    [file join $_slot_dir user_slot_dfe_rf.v]]
+  update_compile_order -fileset sources_1
+
+  create_bd_cell -type module -reference user_slot_dfe_rf user_slot_0
+  ad_connect axi_ad9361/l_clk user_slot_0/l_clk
+  ad_connect axi_ad9361/rst   user_slot_0/l_rst
+
+  # RX ch0 splice: axi_ad9361 -> user_slot_0 -> rx_fir_decimator
+  ad_connect axi_ad9361/adc_valid_i0  user_slot_0/rx_in_valid_i0
+  ad_connect axi_ad9361/adc_enable_i0 user_slot_0/rx_in_enable_i0
+  ad_connect axi_ad9361/adc_data_i0   user_slot_0/rx_in_data_i0
+  ad_connect axi_ad9361/adc_valid_q0  user_slot_0/rx_in_valid_q0
+  ad_connect axi_ad9361/adc_enable_q0 user_slot_0/rx_in_enable_q0
+  ad_connect axi_ad9361/adc_data_q0   user_slot_0/rx_in_data_q0
+
+  ad_connect user_slot_0/rx_out_valid_i0  rx_fir_decimator/valid_in_0
+  ad_connect user_slot_0/rx_out_enable_i0 rx_fir_decimator/enable_in_0
+  ad_connect user_slot_0/rx_out_data_i0   rx_fir_decimator/data_in_0
+  ad_connect user_slot_0/rx_out_valid_q0  rx_fir_decimator/valid_in_1
+  ad_connect user_slot_0/rx_out_enable_q0 rx_fir_decimator/enable_in_1
+  ad_connect user_slot_0/rx_out_data_q0   rx_fir_decimator/data_in_1
+} else {
+  ad_connect axi_ad9361/adc_valid_i0 rx_fir_decimator/valid_in_0
+  ad_connect axi_ad9361/adc_enable_i0 rx_fir_decimator/enable_in_0
+  ad_connect axi_ad9361/adc_data_i0 rx_fir_decimator/data_in_0
+  ad_connect axi_ad9361/adc_valid_q0 rx_fir_decimator/valid_in_1
+  ad_connect axi_ad9361/adc_enable_q0 rx_fir_decimator/enable_in_1
+  ad_connect axi_ad9361/adc_data_q0 rx_fir_decimator/data_in_1
+}
 
 ad_connect axi_ad9361/l_clk cpack/clk
 ad_connect axi_ad9361/rst cpack/reset
@@ -317,12 +348,29 @@ ad_connect rx_fir_decimator/active decim_slice/Dout
 
 ad_connect  axi_ad9361/l_clk tx_fir_interpolator/aclk
 
-ad_connect axi_ad9361/dac_enable_i0 tx_fir_interpolator/dac_enable_0
-ad_connect axi_ad9361/dac_valid_i0 tx_fir_interpolator/dac_valid_0
-ad_connect axi_ad9361/dac_data_i0 tx_fir_interpolator/data_out_0
-ad_connect axi_ad9361/dac_enable_q0 tx_fir_interpolator/dac_enable_1
-ad_connect axi_ad9361/dac_valid_q0 tx_fir_interpolator/dac_valid_1
-ad_connect axi_ad9361/dac_data_q0 tx_fir_interpolator/data_out_1
+if {$fpga_profile eq "dfe_rf"} {
+  # TX ch0 splice: tx_fir_interpolator -> user_slot_0 -> axi_ad9361
+  ad_connect axi_ad9361/dac_enable_i0 tx_fir_interpolator/dac_enable_0
+  ad_connect axi_ad9361/dac_valid_i0  tx_fir_interpolator/dac_valid_0
+  ad_connect axi_ad9361/dac_enable_i0 user_slot_0/tx_enable_i0
+  ad_connect axi_ad9361/dac_valid_i0  user_slot_0/tx_valid_i0
+  ad_connect tx_fir_interpolator/data_out_0 user_slot_0/tx_in_data_i0
+  ad_connect user_slot_0/tx_out_data_i0 axi_ad9361/dac_data_i0
+
+  ad_connect axi_ad9361/dac_enable_q0 tx_fir_interpolator/dac_enable_1
+  ad_connect axi_ad9361/dac_valid_q0  tx_fir_interpolator/dac_valid_1
+  ad_connect axi_ad9361/dac_enable_q0 user_slot_0/tx_enable_q0
+  ad_connect axi_ad9361/dac_valid_q0  user_slot_0/tx_valid_q0
+  ad_connect tx_fir_interpolator/data_out_1 user_slot_0/tx_in_data_q0
+  ad_connect user_slot_0/tx_out_data_q0 axi_ad9361/dac_data_q0
+} else {
+  ad_connect axi_ad9361/dac_enable_i0 tx_fir_interpolator/dac_enable_0
+  ad_connect axi_ad9361/dac_valid_i0 tx_fir_interpolator/dac_valid_0
+  ad_connect axi_ad9361/dac_data_i0 tx_fir_interpolator/data_out_0
+  ad_connect axi_ad9361/dac_enable_q0 tx_fir_interpolator/dac_enable_1
+  ad_connect axi_ad9361/dac_valid_q0 tx_fir_interpolator/dac_valid_1
+  ad_connect axi_ad9361/dac_data_q0 tx_fir_interpolator/data_out_1
+}
 
 ad_connect  axi_ad9361/l_clk tx_upack/clk
 ad_connect  axi_ad9361/rst tx_upack/reset
@@ -395,6 +443,9 @@ ad_cpu_interconnect 0x7C400000 axi_ad9361_adc_dma
 ad_cpu_interconnect 0x7C420000 axi_ad9361_dac_dma
 ad_cpu_interconnect 0x7C430000 axi_spi
 ad_cpu_interconnect 0x7C440000 axi_tdd_0
+if {$fpga_profile eq "dfe_rf"} {
+  ad_cpu_interconnect 0x43C00000 user_slot_0 s_axi
+}
 
 ad_ip_parameter sys_ps7 CONFIG.PCW_USE_S_AXI_HP1 {1}
 ad_connect sys_cpu_clk sys_ps7/S_AXI_HP1_ACLK

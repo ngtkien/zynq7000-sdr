@@ -46,6 +46,7 @@ BUILD=$ROOT/output/fpga-platform/${BOARD}-${PROFILE}
 
 export ADI_HDL_DIR=$ROOT/thirdparty/analogdevicesinc/hdl
 export FPGA_PLATFORM_DIR=$ROOT/projects/fpga-platform
+export FPGA_PLATFORM_PROFILE=$PROFILE
 export ADI_IGNORE_VERSION_CHECK=1
 export REQUIRED_VIVADO_VERSION=2026.1
 # shellcheck source=projects/fpga-platform/scripts/adi-libs.sh

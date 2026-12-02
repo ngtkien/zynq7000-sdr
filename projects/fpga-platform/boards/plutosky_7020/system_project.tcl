@@ -16,10 +16,16 @@ if {[info exists ::env(FPGA_PLATFORM_DIR)]} {
 adi_project_create plutosky_7020 0 {} "xc7z020clg400-2"
 fpga_platform_clear_board_part
 
-adi_project_files plutosky_7020 [list \
+set _fpga_proj_files [list \
   "system_top.v" \
   "system_constr.xdc" \
   "$ad_hdl_dir/library/common/ad_iobuf.v"]
+
+if {[info exists ::env(FPGA_PLATFORM_PROFILE)] && $::env(FPGA_PLATFORM_PROFILE) eq "dfe_rf"} {
+  lappend _fpga_proj_files "$::env(FPGA_PLATFORM_DIR)/rtl/user_slot/user_slot_cdc.xdc"
+}
+
+adi_project_files plutosky_7020 $_fpga_proj_files
 
 set_property is_enabled false [get_files  *system_sys_ps7_0.xdc]
 fpga_platform_impl_tune

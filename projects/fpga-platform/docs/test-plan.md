@@ -4,6 +4,10 @@ Status: living document. Every test has an ID, exact procedure, pass criterion,
 and an implementing script where automation is possible. Nothing is "done"
 until its row exists in the execution log (section 9).
 
+Cross-project PASS thresholds and the sim→FPGA→RF promotion rules live in
+[`docs/ofdm-link/simulation-before-fpga-evaluation.md`](../../../docs/ofdm-link/simulation-before-fpga-evaluation.md)
+(stages S3–S5 map onto the tiers below).
+
 Claim tags: `[P]` planned, `[D]` designed not yet run, `[V]` verified.
 
 ## 0. How to use this plan
@@ -150,7 +154,7 @@ vendor re-measurement needed except as a sanity anchor.
 ### Tier 5 — end-to-end (LINK)
 
 Frozen vendor baseline (waveform campaign, see
-`projects/ofdm-link/reports/waveform-lab-rf-demo-campaign.md`):
+`projects/ofdm-link/reports/rf-demos/waveform-lab-campaign.md`):
 OOK PASS · AM PARTIAL (~0.398 corr, unexplained) · NBFM PASS (~0.9989) ·
 2-FSK PASS (31/31 CRC) · PSK/QAM PASS small-count · OFDM PASS (1 packet,
 94/94 bytes exact, 6 Mbps time-scaled, CFO −627.6 Hz) · GNU Radio QPSK
@@ -186,17 +190,32 @@ Ordered by value:
 
 1. `[done 2026-11-29]` P1 implementation signoff — timing/utilization/DRC
    triage complete.
-2. `tests/hw/` push-button scripts for tier 3 (written, dry-run validated).
-3. BOOT.BIN/`bit.bin` packaging script from the existing XSA+bitstream.
-4. ZedBoard board package (`boards/zedboard_fmcomms2/`) — pure TCL/XDC work,
-   validates the multi-board structure before hardware exists.
-5. dfe_rf slot RTL skeleton + CDC-safe CSR block → activates tier 1.
-6. linux-bsp skeleton once bitstream artifacts stabilize.
+2. `[done 2026-12-01]` Runtime FPGA-manager load on vendor rootfs + TC-HW-01/02/04
+   on board `.200` — see `docs/runtime-load.md`, `scripts/load-bypass-fpga.sh`.
+3. `[done]` `bit.bin` packaging (`package-boot.sh`) + block-design doc
+   (`docs/block-design.md`, Fishball-aligned traps).
+4. Load bypass on second board (`.201`) and run interleaved vendor↔candidate
+   RF session A (TC-RF-01..03).
+5. ZedBoard board package (`boards/zedboard_fmcomms2/`) — pure TCL/XDC work.
+6. dfe_rf slot RTL skeleton + CDC-safe CSR block → activates tier 1.
+7. linux-bsp / persistent BOOT.BIN once runtime path is boring.
 
 ## 3. Execution log
 
 | Date | TC ID | Bitstream/profile | Board | Result | Evidence |
 |------|-------|-------------------|-------|--------|----------|
+| 2026-12-02 | Persistent `dfe_rf` SD `BOOT.bin` cold-boot (`TC-HW-01/02/04/07` + A/B DSP + `TC-E2E-03`) | `dfe_rf` PL via repacked SD `BOOT.bin` (`1ad71ccf...`, TX `.201`) + `bypass` SD `BOOT.bin` (RX `.200`) | .201 (`dfe_rf`) / .200 (`bypass`) | PASS | `.201` cold-booted straight to `9.02.b` (`BOOT_MODE=0x5`, `MAGIC_ID=0x44464531`, `CTRL=0x00000083`, zero runtime reload): `TC-HW-01` 5/5, `TC-HW-02` 4/4, `TC-HW-07` 7/7, `TC-HW-04` `101,606,784` bits 0 errors, `tc-hw-dfe-dsp.py` PASS (DC blocker `mean=(0.0, 0.0)`, `RX_DC_EST=(+609, -454)`; TX clipper `rx_max_abs=512`, `1,130,486` clips). 30 s RF `sample.mp4` video `.201`→`.200` (`tx_attenuation=20 dB`): TX 239 frames, RX 204 complete (`Bad CRC=59`, `Lost=31`), tail-cutoff delivery **85.53%** (`201/235`), `6.93 fps`, mono latency mean `167.66 ms` / median `168.56 ms` / p95 `177.21 ms` (min `150.10 ms`, max `180.19 ms`), `.201` `TX_CLIP_CNT=0x00000000`, `TX_SAMPLE_CNT=0x052C307B`. Logs under `output/fpga-platform/plutosky_7020-dfe_rf/release/video-e2e-sdboot201-2026-12-02/` |
+| 2026-12-02 | `TC-E2E-03` (30s live MP4 video over RF) | `bypass` `9.02.b` (TX `.201`) → `dfe_rf` `CTRL=0x00000083` bypass (RX `.200`) | .201 TX / .200 RX | PASS | `sample.mp4` (`640x360`, 30 s, 2.45 GHz, 1.024 Mbps QPSK, 8 fps target, `tx_attenuation=20 dB`, `rx_gain=35 dB`): TX 235 frames (`Dropped=0`), RX 225 complete/displayed (`Bad CRC=18`, `Lost=9`), tail-cutoff delivery **96.52%** (`222/230`), `rx_measured_fps=7.71 fps`, mono latency mean `167.23 ms` / median `168.82 ms` / p95 `177.54 ms` (min `149.64 ms`, max `181.86 ms`). `dfe_rf` telemetry: `RX_CLIP_CNT=0x0002ED5D` (`191,837`), `RX_SAMPLE_CNT=0x05C02E2D` (pre `0x04640BDF`).Note: baseline `tx_attenuation=10 dB` clipped `.200` ADC (`25,020,344` clips, 0 frames). Artifacts under `output/fpga-platform/plutosky_7020-dfe_rf/release/video-e2e-2026-12-02/` |
+| 2026-12-02 | `dfe_rf` live HW (`TC-HW-01/02/04/07` + A/B DSP) | `dfe_rf` PL (`user_slot_0 @0x43C00000`, runtime via `fpga_manager`; `cf_axi_adc` bound after `dma`) | plutosky_7020 @192.168.5.200 | PASS | `TC-HW-01` 5/5, `TC-HW-02` 4/4 (`9.02.b`), `TC-HW-07` CSR selftest 7/7 (`MAGIC_ID=0x44464531`, `l_clk_alive=1`, RX/TX counters advancing); `TC-HW-04` bypass bit-exact `101,606,784` bits 0 errors; `tc-hw-dfe-dsp.py` A/B loopback: bypass mean `(+600.0, -450.0)` → RX DC blocker (`CTRL=0x86`) mean `(0.0, 0.0)` with `RX_DC_EST=(+610, -451)` → TX clipper (`0x2000`) clamps RX max abs at `512` (`1,128,153` clips). Evidence under `output/fpga-platform/plutosky_7020-dfe_rf/release/` |
+| 2026-12-02 | `dfe_rf` Tier-1 sim + Tier-2 impl (`TC-SIM-01..05`, `TC-IMP-01/02/03`) | `plutosky_7020 / dfe_rf` | host `xsim` + Vivado 2026.1 | PASS | `tests/sim/run-sim.sh` 5/5 gates (`TC-SIM-01..05`, 0 errors); Vivado `impl_1` `WNS=+0.025 ns`, `TNS=0.000`, `WHS=+0.037 ns` @ 250 MHz `rx_clk`, LUT `13276/53200` (`24.95%`), FF `23285/106400` (`21.88%`), `fpga_platform_cdc.rpt` clean |
+| 2026-12-02 | Persistent SD `BOOT.bin` cold-boot (`TC-HW-01/02/04`) | bypass PL `9.02.b` via repacked SD `BOOT.bin` | plutosky_7020 @192.168.5.200 (`.201` kept vendor SD for reference) | PASS | Cold-booted directly into `cf_axi_dds ... (9.02.b)` (`BOOT_MODE=0x5`, no `9.01.b` or runtime reload); `TC-HW-01` 5/5, `TC-HW-02` 4/4, `TC-HW-04` `101,606,784` bits 0 errors (`sd-bootbin-coldboot-200.log`, `tc-hw-01-sdboot-200.log`, `tc-hw-02-sdboot-200.log`, `tc-hw-04-sdboot-200.json`) |
+| 2026-12-02 | TC-RF-01/02 (OTA preliminary) | bypass PL `9.02.b` both boards | .201 TX / .200 RX | PASS | `tests/rf/tc-rf-cw-linearity.py --mode ota` @ 2.45 GHz, +200 kHz tone, TX atten 30→10 dB (`-40.38` to `-19.88` dBFS): monotonic, max step error `0.486` dB, mean SFDR `33.47` dB, CFO `+422..+438` Hz. Log: `output/fpga-platform/plutosky_7020-bypass/release/tc-rf-cw-ota-bypass.json` (coax+50 dB run pending SMA kit) |
+| 2026-12-02 | TC-HW-05a (2-min DMA smoke) | bypass PL `9.02.b` | .200 and .201 | PASS (overflow=0) | `SOAK_MINUTES=2 tests/hw/tc-hw-05-dma-soak.sh`: 0 overflow/underrun on both boards (`tc-hw-05a-{200,201}.log`); script check 3 matched pre-existing early-boot `random: 1 urandom warning(s) missed due to ratelimiting` only (0 kernel warnings/oopses) |
+| 2026-12-02 | TC-HW-04 (bit-exact loopback) | bypass PL `9.02.b` | .200 and .201 | PASS | `tests/hw/tc-hw-04-bitexact.py` @ 4 MSPS: `4,233,616` complex samples (`101,606,784` bits > 10⁸) checked per board; **0 sample / 0 word / 0 bit errors** on both `.200` and `.201` (`tc-hw-04-bitexact-{200,201}.json`) |
+| 2026-12-02 | TC-HW-03 (PRBS & eye scan) | bypass PL `9.02.b` | .200 and .201 | PASS | `tests/hw/tc-hw-03-prbs-eye.sh`: 30.72 MSPS eye `154/256` (max run `12/16`) on `.200`, `159/256` (max `13/16`) on `.201`; 61.44 MSPS eye `73/256` (max `5/16`) on `.200`, `56/256` (max `4/16`) on `.201`; `bist_prbs=2` PN9 `CH0..CH3 In Sync : OK` at both rates (`tc-hw-03-{200,201}.log`) |
+| 2026-12-01 | TC-E2E-03 + DMA smoke | bypass PL both boards | .201 TX / .200 RX | PASS | DMA 256KiB/board non-zero; live-video 40s @1.024Mbps/8fps: ~7.2 fps display, delivery metrics in output/fpga-platform/plutosky_7020-bypass/release/e2e-bypass-metrics.json; DDS 9.02.b both |
+| 2026-12-01 | TC-HW-01/02 (+ADC rebind) | bypass via fpga_manager | plutosky_7020 @192.168.5.201 | PASS | Same load path; DDS 9.02.b; ADC needed extra bind after EAGAIN (script now retries 6× and asserts `cf-ad9361-lpc`) |
+| 2026-12-01 | TC-HW-01/02/04 + DMA RX smoke | bypass via fpga_manager on vendor v0.38 | plutosky_7020 @192.168.5.200 | PASS | Loaded `fpga_platform_bypass.bit.bin`; dmesg shows DDS 9.01.b→9.02.b; AD9361 re-probe OK; HW-01 5/5, HW-02 3/3, HW-04 loopback attr OK; iio_readdev capture evidence in output/fpga-platform/plutosky_7020-bypass/release/ |
 | 2026-11-29 | TC-IMP-01/03/05 | bypass, first build | plutosky_7020 | PASS | WNS +0.043 ns / TNS 0 / WHS +0.044 @ 250 MHz rx_clk; LUT 12633/53200 (23.75%), FF 22052/106400 (20.7%); bit+XSA from clean TCL build, 0 errors. CW triage: 28x Timing 38-472 (expected — runtime IDELAY eye scan covers interface), 17x Common 17-55 (cosmetic ADI TCL), 10x DRC IOSTDTYPE-1 confirmed benign (PS7 DDR hard-SIO modeling artifact). rx_clk_in_p verified bank34/LVDS_25/100Ω DIFF_TERM. Artifacts: output/fpga-platform/plutosky_7020-bypass/ |
 
 ## 4. Equipment checklist

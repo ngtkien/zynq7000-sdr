@@ -4,6 +4,13 @@ Reusable FPGA platform: one base shell per board, a standardized user DSP
 slot, built purely from TCL/RTL sources in this repository. See
 `docs/ofdm-link/fpga-platform-plan.md` for the full plan and phase gates.
 
+| Doc | Contents |
+|---|---|
+| [`docs/block-design.md`](docs/block-design.md) | Datapath, clocks, addresses, Fishball-aligned traps |
+| [`docs/runtime-load.md`](docs/runtime-load.md) | Load bypass onto vendor `v0.38` via FPGA manager |
+| [`docs/test-plan.md`](docs/test-plan.md) | Tiered tests + execution log |
+| [`../../docs/ofdm-link/simulation-before-fpga-evaluation.md`](../../docs/ofdm-link/simulation-before-fpga-evaluation.md) | Normative S0–S6 metrics before FPGA/RF claims |
+
 ## Hardware truth table (PlutoSky 7020 — verified, do not guess)
 
 | Item | Value | Source |
@@ -61,6 +68,10 @@ projects/fpga-platform/scripts/vitis-gui.sh \
 projects/fpga-platform/scripts/package-boot.sh \
     output/fpga-platform/plutosky_7020-bypass \
     output/fpga-platform/plutosky_7020-bypass/release
+
+# 7. load onto a live vendor board (replaces PL only; reboot restores vendor PL):
+BOARD_IP=192.168.5.200 projects/fpga-platform/scripts/load-bypass-fpga.sh
+BOARD_IP=192.168.5.200 projects/fpga-platform/tests/hw/tc-hw-01-boot.sh
 ```
 
 No other state is needed: no Vivado project files, no copies of the ADI tree
@@ -75,6 +86,9 @@ boards/plutosky_7020/     CLG400 board target (primary)
 boards/zedboard_fmcomms2/ CLG484 ZedBoard target (phase P4)
 rtl/user_slot/            user DSP slot profiles (bypass first)
 scripts/build.sh          batch build runner (Vivado 2026.1)
+scripts/load-bypass-fpga.sh  runtime PL reload on vendor rootfs
+scripts/package-boot.sh   .bit → .bit.bin (+ optional BOOT.BIN)
+docs/                     block-design, runtime-load, test-plan
 patches/                  small patches applied to thirdparty trees at build time
 ```
 
@@ -98,6 +112,13 @@ build manifest recording the exact source commits and tool versions.
 3. Never commit `*.xpr`, `*.bit`, `*.xsa`, or anything under a Vivado
    generated directory — regenerate with `scripts/build.sh`.
 
-## Status (2026-11-29)
+## Status (2026-12-01)
 
-First `plutosky_7020` bypass-profile build PASSED implementation on Vivado 2026.1: timing closed (WNS +0.043 ns), utilization 23.75% LUT / 20.7% FF, zero errors, system_top.bit + system_top.xsa generated. Hardware validation (tier 3) not started yet — everything so far is implementation-only. See docs/test-plan.md section 8.
+| Gate | Result |
+|---|---|
+| P1 impl (2026-11-29) | PASS — WNS +0.043 ns, 23.75% LUT, `system_top.bit` + `.xsa` |
+| Runtime load `.200` / `.201` | PASS — FPGA manager + vendor `v0.38`; DDS 9.01.b→**9.02.b** on both |
+| TC-HW-01 / 02 / 04 | PASS on `.200`; HW-01/02 on `.201` after ADC rebind; RX DMA smoke 128 KiB |
+
+Next: tier-4 RF parity (vendor↔bypass interleaved), then `dfe_rf` slot. See
+`docs/test-plan.md`, `docs/block-design.md`, `docs/runtime-load.md`.
