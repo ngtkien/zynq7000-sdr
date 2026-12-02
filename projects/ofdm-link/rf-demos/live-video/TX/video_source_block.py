@@ -525,6 +525,10 @@ class VideoSource(gr.sync_block):
         else:
             self._camera_label='Software test pattern (not the camera)'
         self.encoded_frames=0;self.dropped_frames=0;self.sent_packets=0;self.encoded_bytes=0
+        self.video_packets_sent=0;self.idle_packets_sent=0
+        self.last_parts_count=0;self.last_sequence=-1;self.last_encode_ms=0.0
+        self.last_credit_avail=self._credit_bytes;self.last_packet_crc=0
+        self._encode_times=collections.deque(maxlen=64)
         self._bridge=LiveQtBridge(self,'tx')
 
     def start(self):
@@ -533,6 +537,10 @@ class VideoSource(gr.sync_block):
         self._queue.clear();self._pending=b'';self._position=0
         self._error=''
         self._next_encode=0.0
+        self.video_packets_sent=0;self.idle_packets_sent=0
+        self.last_parts_count=0;self.last_sequence=-1;self.last_encode_ms=0.0
+        self.last_credit_avail=self._credit_bytes;self.last_packet_crc=0
+        self._encode_times.clear()
         self._encoder_stop.clear();self._raw_pending=None
         self._encoder_thread=threading.Thread(target=self._encode_loop,name='live-jpeg-encoder',daemon=True)
         self._encoder_thread.start()
@@ -570,6 +578,7 @@ class VideoSource(gr.sync_block):
             if now+0.002<self._next_encode:return
             if not self._next_encode or now-self._next_encode>1.0/self._fps:self._next_encode=now
             self._next_encode+=1.0/self._fps
+            t_enc0=time.monotonic()
             image=image.scaled(self._width,self._height,QtCore.Qt.KeepAspectRatio,QtCore.Qt.SmoothTransformation)
             quality=self._last_quality or self._quality
             if self._last_size<self._max_bytes*.75:quality=min(self._quality,quality+5)
@@ -586,18 +595,27 @@ class VideoSource(gr.sync_block):
                         self.oversize_frames+=1
                         return
                     image=image.scaled(round(image.width()*.85),round(image.height()*.85),QtCore.Qt.KeepAspectRatio,QtCore.Qt.SmoothTransformation)
+            encode_ms=(time.monotonic()-t_enc0)*1000.0
             sequence=self.encoded_frames & 0xffffffff
-            wire=b''.join(split_unit(jpeg,self._session,sequence))
+            pkts=split_unit(jpeg,self._session,sequence)
+            wire=b''.join(pkts)
+            last_crc=int.from_bytes(pkts[-1][-4:],'big') if pkts else 0
             with self._lock:
                 if len(self._queue)>=1:self._queue.popleft();self.dropped_frames+=1
                 self._queue.append(wire)
                 self.encoded_frames+=1;self.encoded_bytes+=len(jpeg)
                 self._latest=(self.encoded_frames,jpeg)
                 self._last_quality=quality;self._last_size=len(jpeg);self._tx_size=(image.width(),image.height())
-                self._last_frame=time.monotonic()
+                self.last_parts_count=len(pkts);self.last_sequence=sequence
+                self.last_encode_ms=encode_ms;self.last_packet_crc=last_crc
+                done_t=time.monotonic()
+                self._last_frame=done_t
+                self._encode_times.append(done_t)
             if self._metrics_log:
+                now_mono=time.monotonic()
+                now_wall=time.time()
                 with open(self._metrics_log,'a') as fh:
-                    fh.write(json.dumps({'event':'tx_encode','session':self._session,'sequence':sequence,'mono':time.monotonic(),'bytes':len(jpeg),'width':image.width(),'height':image.height()})+'\n')
+                    fh.write(json.dumps({'event':'tx_encode','session':self._session,'sequence':sequence,'mono':now_mono,'wall':now_wall,'bytes':len(jpeg),'width':image.width(),'height':image.height()})+'\n')
             if self._frame_dump_dir and sequence % 50 == 0:
                 image.save(str(self._frame_dump_dir)+'/tx-frame-%04d.jpg' % sequence,'JPEG',85)
         except Exception as exc:
@@ -608,6 +626,44 @@ class VideoSource(gr.sync_block):
 
     def get_original_frame(self):
         with self._lock:return self._original
+
+    def get_stage_stats(self):
+        now=time.monotonic()
+        with self._lock:
+            recent=[t for t in self._encode_times if now-t<=2.0]
+            enc_fps=(len(recent)-1)/(recent[-1]-recent[0]) if len(recent)>=2 and recent[-1]>recent[0] else (float(len(recent))/2.0 if recent else 0.0)
+            total_pkts=self.video_packets_sent+self.idle_packets_sent
+            video_duty=100.0*self.video_packets_sent/max(1,total_pkts)
+            avg_bytes=self.encoded_bytes/max(1,self.encoded_frames)
+            return {
+                'mode':self._mode,
+                'source_label':self._camera_label,
+                'capture_size':self._capture_size,
+                'tx_size':self._tx_size,
+                'target_fps':self._fps,
+                'encode_fps':enc_fps,
+                'encoded_frames':self.encoded_frames,
+                'dropped_frames':self.dropped_frames,
+                'oversize_frames':self.oversize_frames,
+                'last_quality':self._last_quality,
+                'target_quality':self._quality,
+                'last_bytes':self._last_size,
+                'avg_bytes':avg_bytes,
+                'max_bytes':self._max_bytes,
+                'last_encode_ms':self.last_encode_ms,
+                'session':self._session,
+                'last_sequence':self.last_sequence,
+                'last_parts':self.last_parts_count,
+                'last_crc_hex':f'0x{self.last_packet_crc:08x}',
+                'queue_depth':len(self._queue),
+                'credit_bytes':self._credit_bytes,
+                'last_credit_avail':self.last_credit_avail,
+                'sent_packets':self.sent_packets,
+                'video_packets':self.video_packets_sent,
+                'idle_packets':self.idle_packets_sent,
+                'video_duty_pct':video_duty,
+                'error':self._error,
+            }
 
     def get_status(self):
         if self._error:return self._error
@@ -627,14 +683,23 @@ class VideoSource(gr.sync_block):
             while credit<=0 and time.monotonic()<wait_until:
                 time.sleep(0.001)
                 credit=self._credit_bytes+int(self._consumed_bytes())-int(self.nitems_written(0))
+            self.last_credit_avail=max(0,credit)
             if credit<=0:
                 return 0
             out=out[:min(len(out),4096,credit)]
         written=0
         while written<len(out):
             if self._position==len(self._pending):
-                with self._lock:self._pending=self._queue.popleft() if self._queue else self._idle
-                self._position=0;self.sent_packets+=len(self._pending)//WIRE_SIZE
+                with self._lock:
+                    if self._queue:
+                        self._pending=self._queue.popleft()
+                        n_pkts=len(self._pending)//WIRE_SIZE
+                        self.video_packets_sent+=n_pkts
+                    else:
+                        self._pending=self._idle
+                        n_pkts=len(self._pending)//WIRE_SIZE
+                        self.idle_packets_sent+=n_pkts
+                self._position=0;self.sent_packets+=n_pkts
             count=min(len(out)-written,len(self._pending)-self._position)
             out[written:written+count]=np.frombuffer(self._pending,dtype=np.uint8,count=count,offset=self._position)
             written+=count;self._position+=count

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# This Linux PC = live-video TX (board ip:192.168.5.201).
-# Start Mac RX first, then run this for >=30s of stream.
+# Live-video TX launcher (Linux or macOS). Start RX first, then run TX.
+# Default board: ip:192.168.5.201
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -11,6 +11,7 @@ PROJECTS="$(cd "$ROOT/.." && pwd)"
 source "$ROOT/scripts/lib/linux-gui-env.sh"
 ofdm_detect_linux_gui
 
+PYTHON="${PYTHON:-python3}"
 TX_DIR="$ROOT/rf-demos/live-video/TX"
 TX_URI="${TX_URI:-ip:192.168.5.201}"
 DURATION="${VIDEO_TX_DURATION:-30}"
@@ -21,20 +22,30 @@ else
   SOURCE_MODE="$VIDEO_SOURCE_MODE"
 fi
 VIDEO_FILE="${VIDEO_FILE:-$DEFAULT_MP4}"
+METRICS_LOG="${VIDEO_TX_METRICS_LOG:-}"
+TX_ATTEN="${VIDEO_TX_ATTENUATION:-20}"
+NO_FPGA_TELEMETRY="${VIDEO_NO_FPGA_TELEMETRY:-0}"
+AUTO_EXIT="${VIDEO_TX_AUTO_EXIT:-0}"
+NO_AUTOSTART="${VIDEO_TX_NO_AUTOSTART:-0}"
 WS="${OFDM_DEMO_WS:-}"
+
+resolve_abs_path() {
+  "$PYTHON" -c 'import os, sys; print(os.path.abspath(os.path.expanduser(sys.argv[1])))' "$1"
+}
 
 resolve_video_path() {
   local f="$1"
-  if [[ -f "$f" ]]; then realpath "$f"; return; fi
-  if [[ -f "$PWD/$f" ]]; then realpath "$PWD/$f"; return; fi
-  if [[ -f "$PROJECTS/samples/$(basename "$f")" ]]; then
-    realpath "$PROJECTS/samples/$(basename "$f")"; return
+  local base
+  base="$(basename "$f")"
+  if [[ -f "$f" ]]; then resolve_abs_path "$f"; return; fi
+  if [[ -f "$PWD/$f" ]]; then resolve_abs_path "$PWD/$f"; return; fi
+  if [[ -f "$PROJECTS/samples/$base" ]]; then
+    resolve_abs_path "$PROJECTS/samples/$base"; return
   fi
-  if [[ -f "$PROJECTS/$(basename "$f")" ]]; then
-    realpath "$PROJECTS/$(basename "$f")"; return
+  if [[ -f "$PROJECTS/$base" ]]; then
+    resolve_abs_path "$PROJECTS/$base"; return
   fi
-  # Fall back to absolute from CWD so Python gets a clear missing path.
-  realpath -m "$PWD/$f"
+  resolve_abs_path "$f"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -43,9 +54,14 @@ while [[ $# -gt 0 ]]; do
     --duration) DURATION="$2"; shift 2 ;;
     --source-mode) SOURCE_MODE="$2"; shift 2 ;;
     --video-file) VIDEO_FILE="$2"; SOURCE_MODE=file; shift 2 ;;
+    --metrics-log) METRICS_LOG="$2"; shift 2 ;;
+    --tx-attenuation) TX_ATTEN="$2"; shift 2 ;;
+    --no-fpga-telemetry) NO_FPGA_TELEMETRY=1; shift ;;
+    --auto-exit) AUTO_EXIT=1; shift ;;
+    --no-autostart) NO_AUTOSTART=1; shift ;;
     --workspace) WS="$2"; shift 2 ;;
     -h|--help)
-      echo "Usage: $0 [--tx-uri ip:...] [--duration SEC] [--source-mode test|camera|file] [--video-file PATH]"
+      echo "Usage: $0 [--tx-uri ip:...] [--duration SEC] [--source-mode test|camera|file] [--video-file PATH] [--tx-attenuation DB] [--auto-exit] [--no-autostart] [--no-fpga-telemetry] [--metrics-log PATH] [--workspace WS]"
       exit 0 ;;
     *) echo "Unknown: $1" >&2; exit 1 ;;
   esac
@@ -62,13 +78,19 @@ if [[ "$SOURCE_MODE" == file ]]; then
   fi
 fi
 
-echo "[ofdm-link] live-video TX $TX_URI duration=${DURATION}s mode=$SOURCE_MODE"
+if [[ -n "$METRICS_LOG" ]]; then
+  METRICS_LOG="$(resolve_abs_path "$METRICS_LOG")"
+fi
+
+echo "[ofdm-link] live-video TX $TX_URI duration=${DURATION}s atten=${TX_ATTEN}dB mode=$SOURCE_MODE"
 [[ "$SOURCE_MODE" == file ]] && echo "[ofdm-link] video-file=$VIDEO_FILE"
-echo "[ofdm-link] Ensure Mac RX is already showing the video window on ip:192.168.5.200"
+[[ -n "$METRICS_LOG" ]] && echo "[ofdm-link] metrics-log=$METRICS_LOG"
+echo "[ofdm-link] Ensure RX is already running on the RX host"
 
 cd "$TX_DIR"
 args=(
   --tx-uri "$TX_URI"
+  --tx-attenuation "$TX_ATTEN"
   --source-mode "$SOURCE_MODE"
   --duration "$DURATION"
   --bit-rate 1024000
@@ -77,7 +99,19 @@ args=(
   --iio-buffer-size 32768
   --credit-bytes 4096
 )
+if [[ "$NO_FPGA_TELEMETRY" == "1" ]]; then
+  args+=(--no-fpga-telemetry)
+fi
+if [[ "$AUTO_EXIT" == "1" ]]; then
+  args+=(--auto-exit)
+fi
+if [[ "$NO_AUTOSTART" == "1" ]]; then
+  args+=(--no-autostart)
+fi
 if [[ "$SOURCE_MODE" == file ]]; then
   args+=(--video-file "$VIDEO_FILE")
 fi
-exec python3 video_tx.py "${args[@]}"
+if [[ -n "$METRICS_LOG" ]]; then
+  args+=(--metrics-log "$METRICS_LOG")
+fi
+exec "$PYTHON" video_tx.py "${args[@]}"

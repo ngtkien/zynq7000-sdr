@@ -45,6 +45,10 @@ class BitDeframer:
         self.bits = np.empty(0, dtype=np.uint8)
         self.bad_crc = 0
         self.valid_packets = 0
+        self.video_packets = 0
+        self.idle_packets = 0
+        self.last_bit_phase = None
+        self.last_header = None
 
     def feed(self, bits):
         self.bits = np.concatenate((self.bits, np.asarray(bits, dtype=np.uint8) & 1))
@@ -68,7 +72,8 @@ class BitDeframer:
                 break
             raw = np.packbits(self.bits[start:start+WIRE_SIZE*8]).tobytes()
             body = raw[8:-4]
-            if zlib.crc32(body) & 0xffffffff != int.from_bytes(raw[-4:], 'big'):
+            crc_val = int.from_bytes(raw[-4:], 'big')
+            if zlib.crc32(body) & 0xffffffff != crc_val:
                 self.bad_crc += 1
                 offset = start + 1
                 continue
@@ -78,8 +83,22 @@ class BitDeframer:
                     or (kind == 1 and (size == 0 or (index < count-1 and size != PAYLOAD)))):
                 offset = start + 1
                 continue
+            self.last_bit_phase = int(start % 8)
+            self.last_header = {
+                'kind': int(kind),
+                'size': int(size),
+                'session': int(session),
+                'sequence': int(sequence),
+                'index': int(index),
+                'count': int(count),
+                'crc_hex': f'0x{crc_val:08x}',
+            }
             records.append((kind, session, sequence, index, count, body[HEADER.size:HEADER.size+size]))
             self.valid_packets += 1
+            if kind == 0:
+                self.idle_packets += 1
+            else:
+                self.video_packets += 1
             offset = start + WIRE_SIZE * 8
         if offset:
             self.bits = self.bits[offset:].copy()
@@ -100,6 +119,9 @@ class UnitAssembler:
         self.bad_units = 0
         self.idle_packets = 0
         self.units = 0
+        self.last_unit_bytes = 0
+        self.last_complete_seq = None
+        self.last_complete_parts = 0
 
     def feed(self, record, now=None):
         now = time.monotonic() if now is None else now
@@ -137,6 +159,7 @@ class UnitAssembler:
         if len(self.parts) != self.count:
             return None
         raw = b''.join(self.parts[i] for i in range(self.count))
+        done_parts = self.count
         self.parts.clear()
         self.complete = True
         if len(raw) < 5 or len(raw)-4 > MAX_UNIT or zlib.crc32(raw[4:]) & 0xffffffff != int.from_bytes(raw[:4], 'big'):
@@ -144,8 +167,12 @@ class UnitAssembler:
             self.lost_units += 1
             return None
         self.units += 1
+        self.last_unit_bytes = len(raw) - 4
+        self.last_complete_seq = sequence
+        self.last_complete_parts = done_parts
         return session, sequence, raw[4:]
 
+import collections
 import threading
 from PyQt5 import QtCore, QtGui, QtWidgets, QtMultimedia
 
@@ -444,6 +471,9 @@ class VideoReceiver(gr.sync_block):
         self._bridge=LiveQtBridge(self,'rx')
         self._metrics_log=None
         self._frame_dump_dir=None
+        self._pkt_times=collections.deque(maxlen=256)
+        self._frame_times=collections.deque(maxlen=64)
+        self._recent_frames=collections.deque(maxlen=15)
 
     def start(self):
         self._bridge.start_requested.emit()
@@ -456,16 +486,25 @@ class VideoReceiver(gr.sync_block):
     def work(self,input_items,output_items):
         incoming=input_items[0]
         for record in self.deframer.feed(incoming):
-            self._last_wire=time.monotonic()
-            unit=self.assembler.feed(record)
+            now_mono=time.monotonic()
+            self._last_wire=now_mono
+            with self._lock:
+                self._pkt_times.append(now_mono)
+            unit=self.assembler.feed(record,now=now_mono)
             if unit is not None:
                 with self._lock:
+                    prev_t=self._last_video
+                    dt_ms=(now_mono-prev_t)*1000.0 if prev_t else 0.0
                     self.received_frames+=1
                     self._latest=(self.received_frames,unit[2])
-                    self._last_video=time.monotonic()
+                    self._last_video=now_mono
+                    self._frame_times.append(now_mono)
+                    wall_hms=time.strftime('%H:%M:%S',time.localtime())
+                    self._recent_frames.appendleft((unit[1],self.assembler.last_complete_parts,len(unit[2]),dt_ms,wall_hms))
                 if self._metrics_log:
+                    now_wall=time.time()
                     with open(self._metrics_log,'a') as fh:
-                        fh.write(json.dumps({'event':'rx_complete','session':unit[0],'sequence':unit[1],'mono':time.monotonic(),'bytes':len(unit[2]),'received_frames':self.received_frames})+'\n')
+                        fh.write(json.dumps({'event':'rx_complete','session':unit[0],'sequence':unit[1],'mono':now_mono,'wall':now_wall,'bytes':len(unit[2]),'received_frames':self.received_frames})+'\n')
                 if self._frame_dump_dir and unit[1] % 50 == 0:
                     with open(str(self._frame_dump_dir)+'/rx-frame-%04d.jpg' % unit[1],'wb') as fh:
                         fh.write(unit[2])
@@ -473,6 +512,54 @@ class VideoReceiver(gr.sync_block):
 
     def get_latest_frame(self):
         with self._lock:return self._latest
+
+    def get_stage_stats(self):
+        now=time.monotonic()
+        with self._lock:
+            valid_pkts=self.deframer.valid_packets
+            bad_crc=self.deframer.bad_crc
+            crc_total=valid_pkts+bad_crc
+            crc_ok_pct=100.0*valid_pkts/max(1,crc_total)
+            pkt_recent=[t for t in self._pkt_times if now-t<=2.0]
+            pkt_rate=(len(pkt_recent)-1)/(pkt_recent[-1]-pkt_recent[0]) if len(pkt_recent)>=2 and pkt_recent[-1]>pkt_recent[0] else (float(len(pkt_recent))/2.0 if pkt_recent else 0.0)
+            frm_recent=[t for t in self._frame_times if now-t<=2.0]
+            rx_fps=(len(frm_recent)-1)/(frm_recent[-1]-frm_recent[0]) if len(frm_recent)>=2 and frm_recent[-1]>frm_recent[0] else (float(len(frm_recent))/2.0 if frm_recent else 0.0)
+            total_frames=self.received_frames+self.assembler.lost_units
+            delivery_pct=100.0*self.received_frames/max(1,total_frames)
+            wire_age=now-self._last_wire if self._last_wire else None
+            video_age=now-self._last_video if self._last_video else None
+            if self._last_video and video_age<1.5:state='Playing live video'
+            elif self._last_wire and wire_age>2.0:state='Video signal lost'
+            elif self.assembler.idle_packets:state='Idle packets OK'
+            else:state='Waiting for RF signal'
+            return {
+                'state':state,
+                'sync_locked':bool(wire_age is not None and wire_age<2.0),
+                'bit_phase':self.deframer.last_bit_phase,
+                'last_header':dict(self.deframer.last_header) if self.deframer.last_header else None,
+                'valid_packets':valid_pkts,
+                'video_packets':self.deframer.video_packets,
+                'idle_packets':self.deframer.idle_packets,
+                'bad_crc':bad_crc,
+                'crc_ok_pct':crc_ok_pct,
+                'pkt_rate':pkt_rate,
+                'active_seq':self.assembler.sequence,
+                'active_count':self.assembler.count,
+                'active_parts':sorted(self.assembler.parts.keys()),
+                'active_complete':self.assembler.complete,
+                'received_frames':self.received_frames,
+                'displayed_frames':self.displayed_frames,
+                'lost_frames':self.assembler.lost_units,
+                'bad_units':self.assembler.bad_units,
+                'duplicates':self.assembler.duplicates,
+                'delivery_pct':delivery_pct,
+                'rx_fps':rx_fps,
+                'last_unit_bytes':self.assembler.last_unit_bytes,
+                'last_complete_seq':self.assembler.last_complete_seq,
+                'last_complete_parts':self.assembler.last_complete_parts,
+                'recent_frames':list(self._recent_frames),
+                'error':self._error,
+            }
 
     def get_status(self):
         if self._error:return self._error

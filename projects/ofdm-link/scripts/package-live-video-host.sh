@@ -12,6 +12,7 @@ STAGE="$DIST/$NAME"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/TX" "$STAGE/RX" "$STAGE/scripts/lib" "$STAGE/samples"
 
+cp -a "$ROOT/rf-demos/live-video/stage_monitor.py" "$STAGE/"
 cp -a "$ROOT/rf-demos/live-video/TX/video_tx.py" "$STAGE/TX/"
 cp -a "$ROOT/rf-demos/live-video/TX/video_source_block.py" "$STAGE/TX/"
 cp -a "$ROOT/rf-demos/live-video/RX/video_rx.py" "$STAGE/RX/"

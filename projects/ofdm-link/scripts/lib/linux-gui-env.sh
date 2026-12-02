@@ -20,12 +20,25 @@ ofdm_detect_linux_gui() {
 
   # Hyprland (Wayland compositor)
   if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] || [[ -d /run/user/"$(id -u)"/hypr ]]; then
-    if [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
+    if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null 2>&1; then
+      if ! hyprctl version >/dev/null 2>&1; then
+        unset HYPRLAND_INSTANCE_SIGNATURE
+      fi
+    fi
+    if [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && [[ -d /run/user/"$(id -u)"/hypr ]]; then
       while IFS= read -r d; do
         [[ -d "$d" ]] || continue
-        export HYPRLAND_INSTANCE_SIGNATURE="$(basename "$d")"
-        break
-      done < <(find /run/user/"$(id -u)"/hypr -mindepth 1 -maxdepth 1 -type d 2>/dev/null)
+        cand="$(basename "$d")"
+        if command -v hyprctl >/dev/null 2>&1; then
+          if HYPRLAND_INSTANCE_SIGNATURE="$cand" hyprctl version >/dev/null 2>&1; then
+            export HYPRLAND_INSTANCE_SIGNATURE="$cand"
+            break
+          fi
+        else
+          export HYPRLAND_INSTANCE_SIGNATURE="$cand"
+          break
+        fi
+      done < <(find /run/user/"$(id -u)"/hypr -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' 2>/dev/null | sort -rn | awk '{print $2}')
     fi
     if command -v hyprctl >/dev/null 2>&1 && [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
       DEMO_SESSION=hyprland
@@ -95,7 +108,15 @@ ofdm_hypr_pin_titles() {
 import json, os, subprocess, sys
 ws = os.environ["DEMO_WS"]
 titles = [t for t in os.environ.get("DEMO_TITLES", "").splitlines() if t]
-clients = json.load(sys.stdin)
+raw = sys.stdin.read().strip()
+if not raw:
+    sys.exit(0)
+try:
+    clients = json.loads(raw)
+except ValueError:
+    sys.exit(0)
+if not isinstance(clients, list):
+    sys.exit(0)
 for c in clients:
     title = c.get("title") or ""
     if not any(title.startswith(t) for t in titles):

@@ -13,8 +13,17 @@ ofdm_hypr_goto_workspace "$OFDM_DEMO_WS"
 
 RX_DIR="$ROOT/rf-demos/live-video/RX"
 TX_DIR="$ROOT/rf-demos/live-video/TX"
+PROJECTS="$(cd "$ROOT/.." && pwd)"
 RX_URI="${RX_URI:-ip:192.168.5.200}"
 TX_URI="${TX_URI:-ip:192.168.5.201}"
+TX_ATTEN="${VIDEO_TX_ATTENUATION:-20}"
+RX_GAIN="${VIDEO_RX_GAIN:-35}"
+DEFAULT_MP4="$PROJECTS/samples/sample.mp4"
+if [[ -z "${VIDEO_SOURCE_MODE:-}" ]]; then
+  if [[ -f "$DEFAULT_MP4" ]]; then SOURCE_MODE=file; else SOURCE_MODE=test; fi
+else
+  SOURCE_MODE="$VIDEO_SOURCE_MODE"
+fi
 
 pkill -f "$RX_DIR/video_rx.py" 2>/dev/null || true
 pkill -f "$TX_DIR/video_tx.py" 2>/dev/null || true
@@ -22,18 +31,28 @@ sleep 0.4
 
 (
   cd "$RX_DIR"
-  exec python3 video_rx.py --rx-uri "$RX_URI"
+  exec python3 video_rx.py --rx-uri "$RX_URI" --rx-gain "$RX_GAIN"
 ) &
 RX_PID=$!
 sleep 4
 (
   cd "$TX_DIR"
-  exec python3 video_tx.py --tx-uri "$TX_URI" --source-mode test \
-    --duration "$VIDEO_TX_DURATION" --bit-rate 1024000 --video-fps 8 \
-    --max-frame-bytes 10000 --iio-buffer-size 32768 --credit-bytes 4096
+  tx_args=(
+    --tx-uri "$TX_URI"
+    --tx-attenuation "$TX_ATTEN"
+    --source-mode "$SOURCE_MODE"
+    --duration "$VIDEO_TX_DURATION"
+    --bit-rate 1024000
+    --video-fps 8
+    --max-frame-bytes 10000
+    --iio-buffer-size 32768
+    --credit-bytes 4096
+  )
+  [[ "$SOURCE_MODE" == file ]] && tx_args+=(--video-file "$DEFAULT_MP4")
+  exec python3 video_tx.py "${tx_args[@]}"
 ) &
 TX_PID=$!
-ofdm_hypr_pin_titles "$OFDM_DEMO_WS" "Live Video Receiver B" "Live video player" "PlutoSky live video" &
+ofdm_hypr_pin_titles "$OFDM_DEMO_WS" "Live Video Transmitter A" "Live Video Receiver B" "Live video player" "PlutoSky live video" &
 echo "[ofdm-link] live-video ws$OFDM_DEMO_WS rx=$RX_PID tx=$TX_PID duration=${VIDEO_TX_DURATION}s"
 wait "$TX_PID" || true
 echo "[ofdm-link] TX finished; RX still running (Ctrl-C this script or close RX window)"

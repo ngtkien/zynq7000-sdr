@@ -10,49 +10,48 @@ JPEG video over the vendor-firmware QPSK link (same RF path as file-transfer).
 
 ## Bench split
 
+Both `run-live-video-rx.sh` and `run-live-video-tx.sh` are cross-platform (Linux + macOS) and can run on two separate PCs in either role.
+
 | Host | Role | Board URI |
 |---|---|---|
-| This Linux PC | **TX** | `ip:192.168.5.201` |
-| Mac | **RX** | `ip:192.168.5.200` |
+| PC A (Linux or macOS) | **TX** | `ip:192.168.5.201` |
+| PC B (macOS or Linux) | **RX** | `ip:192.168.5.200` |
 
 Accepted RF defaults: 2.45 GHz, 1.024 Mbps QPSK, 640×360 @ 8 fps, JPEG ≤10 kB,
-TX atten 10 dB, RX gain 35 dB, IIO buffer 32768, credit 4096.
+TX atten 20 dB (slider adjustable), RX gain 35 dB, IIO buffer 32768, credit 4096.
 
-## Run order
+## Run order (two PCs: Linux + macOS)
 
-### 1. Mac — start RX first (screen / video window)
+### 1. RX host (macOS or Linux) — start RX first
 
 ```bash
-cd projects/ofdm-link/rf-demos/live-video/RX
-# leave QT_QPA_PLATFORM unset on macOS
-iio_info -u ip:192.168.5.200 | head
-python3 video_rx.py --rx-uri ip:192.168.5.200
+# Optional on macOS radioconda/conda if python3 is not the GNU Radio Python:
+# export PYTHON=/opt/homebrew/Caskroom/miniforge/base/envs/gnuradio/bin/python
+./projects/ofdm-link/scripts/run-live-video-rx.sh --rx-uri ip:192.168.5.200 --rx-gain 35
 ```
 
-Wait until the RX GUI is up (“Live video” tab / player).
+Wait until the **Live Video Receiver B** window opens. On macOS, `run-live-video-rx.sh` automatically leaves `QT_QPA_PLATFORM` unset (Cocoa).
 
-### 2. Linux PC — TX stream ≥30 s
+### 2. TX host (Linux or macOS) — stream video
 
-Default source is the shared MP4 `projects/samples/sample.mp4` (looped via
-ffmpeg → JPEG). No camera required.
+Default source is `projects/samples/sample.mp4` (looped via `ffmpeg` → JPEG). No camera required.
 
 ```bash
-# from repo root, with desktop display env if needed
-projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30
+# from repo root
+./projects/ofdm-link/scripts/run-live-video-tx.sh --tx-uri ip:192.168.5.201 --duration 30
 
 # explicit MP4:
-projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 \
+./projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 \
   --video-file projects/samples/sample.mp4
 
 # software test pattern instead:
-projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 --source-mode test
+./projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 --source-mode test
 
-# camera (if /dev/video* exists):
-projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 --source-mode camera
+# camera (if /dev/video* / built-in camera exists):
+./projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 --source-mode camera
 ```
 
-TX shows **send video done done** after `--duration` seconds and stops.
-RX stays open so you can watch the stream; stop it with Ctrl-C when finished.
+When `--duration` finishes, TX stops RF transmission and **keeps the GUI window open** so you can inspect every stage or click **Start TX** again. Use `--auto-exit` if a script needs TX to quit when the timer ends. Both TX and RX stay open until stopped cleanly or closed.
 
 Requires host `ffmpeg` for `--source-mode file`.
 
@@ -63,3 +62,49 @@ projects/ofdm-link/scripts/run-live-video-ws9.sh
 ```
 
 That starts RX then TX on workspace 9 (both boards on one Linux PC).
+
+## Per-frame latency measurement
+
+Both `video_tx.py` and `video_rx.py` accept `--metrics-log` (and record both `mono` and UTC `wall` timestamps per frame without modifying the RF packet format):
+
+```bash
+# On RX host (start first)
+projects/ofdm-link/scripts/run-live-video-rx.sh --metrics-log /tmp/rx-metrics.jsonl
+
+# On TX host
+projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 --metrics-log /tmp/tx-metrics.jsonl
+```
+
+Copy the RX log to the analysis host (if TX and RX ran on two separate PCs) and analyze:
+
+```bash
+# Single PC (shared monotonic clock)
+python3 projects/ofdm-link/rf-demos/live-video/analyze_benchmark.py \
+  --tx-log /tmp/tx-metrics.jsonl --rx-log /tmp/rx-metrics.jsonl \
+  --clock mono --per-frame-csv /tmp/per-frame-latency.csv
+
+# Two separate distant PCs (ensure both hosts are NTP/Chrony-synced; optionally pass --clock-offset-ms)
+python3 projects/ofdm-link/rf-demos/live-video/analyze_benchmark.py \
+  --tx-log /tmp/tx-metrics.jsonl --rx-log /tmp/rx-metrics.jsonl \
+  --clock wall --per-frame-csv /tmp/per-frame-latency.csv
+```
+
+## Multi-stage GUI inspector
+
+Both `Live Video Transmitter A` (`TX/video_tx.py`) and `Live Video Receiver B` (`RX/video_rx.py`) include interactive **Start / Stop** buttons, a clickable top pipeline ribbon, and stage-by-stage detail tabs (using `stage_monitor.py`):
+
+- **Interactive Start/Stop & post-run inspection:**
+  - When TX finishes its `--duration` countdown, it prints `[VIDEO TX] stream duration reached`, stops RF transmission, freezes the final preview, plots, and stage metrics, and **keeps the GUI window open** so you can inspect every tab or click **Start TX** again (adjusting **Duration (s)** between `0` continuous and timed runs). Pass `--auto-exit` if you want TX to close automatically for scripted runs.
+  - RX likewise provides **Start RX** / **Stop RX** controls, recreating a clean `gr-iio` flowgraph on every restart while keeping all plots and stage metrics visible when stopped. Both support `--no-autostart` to launch idle.
+
+- **TX (`Live Video Transmitter A`) tabs:**
+  - `Live source & overview`: video source/JPEG preview + live summary cards for Stages A–E and a live `TX Attenuation (dB)` slider.
+  - `Stage B & C: JPEG & 796B framing`: JPEG compression budget, 796-byte wire packet anatomy (`SYNC 8B | HDR 16B | PAYLOAD 768B | CRC32 4B`), queue/credit headroom, and video vs. idle packet duty cycle.
+  - `Stage D: TX QPSK + RRC baseband`: live baseband spectrum, time-domain I/Q envelope, RRC constellation, and RMS/peak/PAPR metrics.
+  - `Stage E: PlutoSky FPGA & AD9361 TX`: live AD9361 sysfs + `dfe_rf` `@0x43C00000` CSR telemetry and control buttons (disable via `--no-fpga-telemetry`).
+- **RX (`Live Video Receiver B`) tabs:**
+  - `Live video & overview`: live decoded JPEG display + health summary cards for Stage E/F1 (ADC peak/clip), F4 (EVM/SNR), G1 (deframer SYNC/CRC), and G2/G3 (delivery %/FPS).
+  - `Stage F1-F4: RX PHY constellations`: 4 constellation sinks (`F1: Raw AD9361 I/Q`, `F2: PFB Clock Sync`, `F3: CMA Linear Equalizer`, `F4: Costas Loop`) plus live EVM %, estimated SNR, and RMS phase error.
+  - `Stage F1: RF spectrum & time domain`: I/Q time/frequency sinks plus 12-bit ADC headroom/clipping bar.
+  - `Stage F5-G2: Symbols, deframer & reassembler`: QPSK symbol distribution (`00/01/10/11`), `WirePacketAnatomyWidget`, `BitDeframer` bit phase/CRC counters, active frame fragment tile grid (`FramePartsGrid`), and recent 15-frame log table.
+  - `Stage E: PlutoSky FPGA & AD9361 RX`: live AD9361 sysfs + optional `dfe_rf` CSR telemetry (disable via `--no-fpga-telemetry`, set initial gain via `--rx-gain`).

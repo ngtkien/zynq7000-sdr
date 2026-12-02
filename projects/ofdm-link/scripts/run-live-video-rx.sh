@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Live-video RX launcher (Mac or Linux). Start this BEFORE TX.
+# Live-video RX launcher (Linux or macOS). Start this BEFORE TX.
 # Default board: ip:192.168.5.200
 set -euo pipefail
 
@@ -10,19 +10,47 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/lib/linux-gui-env.sh"
 ofdm_detect_linux_gui
 
+PYTHON="${PYTHON:-python3}"
 RX_DIR="$ROOT/rf-demos/live-video/RX"
 RX_URI="${RX_URI:-ip:192.168.5.200}"
+RX_GAIN="${VIDEO_RX_GAIN:-35}"
+NO_FPGA_TELEMETRY="${VIDEO_NO_FPGA_TELEMETRY:-0}"
+NO_AUTOSTART="${VIDEO_RX_NO_AUTOSTART:-0}"
+METRICS_LOG="${VIDEO_RX_METRICS_LOG:-}"
+WS="${OFDM_DEMO_WS:-}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --rx-uri) RX_URI="$2"; shift 2 ;;
+    --rx-gain) RX_GAIN="$2"; shift 2 ;;
+    --no-fpga-telemetry) NO_FPGA_TELEMETRY=1; shift ;;
+    --no-autostart) NO_AUTOSTART=1; shift ;;
+    --metrics-log) METRICS_LOG="$2"; shift 2 ;;
+    --workspace) WS="$2"; shift 2 ;;
     -h|--help)
-      echo "Usage: $0 [--rx-uri ip:...]"
+      echo "Usage: $0 [--rx-uri ip:...] [--rx-gain DB] [--no-autostart] [--no-fpga-telemetry] [--metrics-log PATH] [--workspace WS]"
       exit 0 ;;
     *) echo "Unknown: $1" >&2; exit 1 ;;
   esac
 done
 
-echo "[ofdm-link] live-video RX $RX_URI (wait for video window, then start TX on the other PC)"
+[[ -n "$WS" ]] && ofdm_hypr_goto_workspace "$WS"
+
+if [[ -n "$METRICS_LOG" ]]; then
+  METRICS_LOG="$("$PYTHON" -c 'import os,sys; print(os.path.abspath(os.path.expanduser(sys.argv[1])))' "$METRICS_LOG")"
+  echo "[ofdm-link] metrics-log=$METRICS_LOG"
+fi
+
+echo "[ofdm-link] live-video RX $RX_URI gain=${RX_GAIN}dB"
 cd "$RX_DIR"
-exec python3 video_rx.py --rx-uri "$RX_URI"
+args=(--rx-uri "$RX_URI" --rx-gain "$RX_GAIN")
+if [[ "$NO_FPGA_TELEMETRY" == "1" ]]; then
+  args+=(--no-fpga-telemetry)
+fi
+if [[ "$NO_AUTOSTART" == "1" ]]; then
+  args+=(--no-autostart)
+fi
+if [[ -n "$METRICS_LOG" ]]; then
+  args+=(--metrics-log "$METRICS_LOG")
+fi
+exec "$PYTHON" video_rx.py "${args[@]}"
