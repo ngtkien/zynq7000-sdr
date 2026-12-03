@@ -77,7 +77,8 @@ def _make_const_sink(title):
 class RxFlowgraph(gr.top_block):
     """Recreatable GNU Radio RX flowgraph (ensures clean IIO buffer teardown/reopen)."""
 
-    def __init__(self, rx_uri, bit_rate, uhd_gain, metrics_log=None, frame_dump_dir=None):
+    def __init__(self, rx_uri, bit_rate, uhd_gain, metrics_log=None, frame_dump_dir=None,
+                 iq_nsamps=256, iq_auto_trigger=True, iq_autoscale=True):
         gr.top_block.__init__(self, 'Live Video Receiver B Flowgraph', catch_exceptions=True)
         self.bit_rate = int(bit_rate)
         self.symbol_rate = self.bit_rate / 2.0
@@ -114,22 +115,30 @@ class RxFlowgraph(gr.top_block):
         self.r2_source.set_filter_params('Auto', '', 0, 0)
 
         self.rx_iq_time = qtgui.time_sink_c(
-            2048, self.samp_rate_after_constellation, 'Received I/Q time domain', 1, None
+            int(iq_nsamps), self.samp_rate_after_constellation,
+            'Stage F1: Received Baseband I/Q', 1, None,
         )
-        self.rx_iq_time.set_update_time(0.10)
-        self.rx_iq_time.set_y_axis(-1.5, 1.5)
-        self.rx_iq_time.set_y_label('Amplitude', '')
-        self.rx_iq_time.enable_tags(True)
-        self.rx_iq_time.set_trigger_mode(qtgui.TRIG_MODE_FREE, qtgui.TRIG_SLOPE_POS, 0.0, 0, 0, '')
-        self.rx_iq_time.enable_autoscale(False)
+        self.rx_iq_time.set_update_time(0.15)
+        self.rx_iq_time.set_y_axis(-1.0, 1.0)
+        self.rx_iq_time.set_y_label('Amplitude', 'FS')
+        self.rx_iq_time.enable_tags(False)
+        self.rx_iq_time.set_trigger_mode(
+            qtgui.TRIG_MODE_AUTO if iq_auto_trigger else qtgui.TRIG_MODE_FREE,
+            qtgui.TRIG_SLOPE_POS, 0.0, 0.0, 0, '',
+        )
+        self.rx_iq_time.enable_autoscale(bool(iq_autoscale))
         self.rx_iq_time.enable_grid(True)
         self.rx_iq_time.enable_axis_labels(True)
         self.rx_iq_time.enable_control_panel(False)
         self.rx_iq_time.enable_stem_plot(False)
-        self.rx_iq_time.set_line_label(0, 'Signal 1')
-        self.rx_iq_time.set_line_label(1, 'Signal 2')
+        self.rx_iq_time.set_line_label(0, 'I (In-phase)')
+        self.rx_iq_time.set_line_label(1, 'Q (Quadrature)')
         self.rx_iq_time.set_line_color(0, 'blue')
         self.rx_iq_time.set_line_color(1, 'red')
+        self.rx_iq_time.set_line_width(0, 2)
+        self.rx_iq_time.set_line_width(1, 2)
+        self.rx_iq_time.set_line_alpha(0, 0.85)
+        self.rx_iq_time.set_line_alpha(1, 0.85)
 
         self.qtgui_freq_sink_x_0 = qtgui.freq_sink_c(
             1024, window.WIN_BLACKMAN_hARRIS, self.freq,
@@ -192,6 +201,20 @@ class RxFlowgraph(gr.top_block):
         self.uhd_gain = float(uhd_gain)
         self.r2_source.set_gain(0, self.uhd_gain)
 
+    def set_iq_nsamps(self, nsamps):
+        self.rx_iq_time.set_nsamps(int(nsamps))
+
+    def set_iq_trigger(self, auto_trigger):
+        self.rx_iq_time.set_trigger_mode(
+            qtgui.TRIG_MODE_AUTO if auto_trigger else qtgui.TRIG_MODE_FREE,
+            qtgui.TRIG_SLOPE_POS, 0.0, 0.0, 0, '',
+        )
+
+    def set_iq_autoscale(self, enabled):
+        self.rx_iq_time.enable_autoscale(bool(enabled))
+        if not enabled:
+            self.rx_iq_time.set_y_axis(-1.0, 1.0)
+
     def const_widgets(self):
         return (
             sip.wrapinstance(self.qtgui_const_sink_x_0_0_0.qwidget(), Qt.QWidget),
@@ -230,6 +253,9 @@ class LiveVideoRxWindow(Qt.QWidget):
         self._running = False
         self._closing = False
         self.flowgraph_started = threading.Event()
+        self._iq_nsamps = 256
+        self._iq_auto_trigger = True
+        self._iq_autoscale = True
 
         self.setWindowTitle('Live Video Receiver B')
         qtgui.util.check_set_qss()
@@ -378,6 +404,34 @@ class LiveVideoRxWindow(Qt.QWidget):
         # Tab 2: Spectrum & time domain
         self.monitor_tabs_widget_2 = Qt.QWidget()
         self.monitor_tabs_layout_2 = Qt.QBoxLayout(Qt.QBoxLayout.TopToBottom, self.monitor_tabs_widget_2)
+
+        iq_ctrl_bar = QtWidgets.QHBoxLayout()
+        iq_ctrl_bar.setSpacing(12)
+        scope_lbl = QtWidgets.QLabel('I/Q Scope:')
+        scope_lbl.setStyleSheet('font-weight:700; font-size:11px;')
+        iq_ctrl_bar.addWidget(scope_lbl)
+
+        self._iq_nsamps_combo = QtWidgets.QComboBox()
+        for n in (128, 256, 512, 2048):
+            sym_cnt = n // self.sps
+            win_us = n / self.samp_rate_after_constellation * 1e6
+            self._iq_nsamps_combo.addItem(f'{n} samples ({sym_cnt} sym, {win_us:.0f} us)', n)
+        self._iq_nsamps_combo.setCurrentIndex(1)
+        self._iq_nsamps_combo.currentIndexChanged.connect(self._on_iq_nsamps_changed)
+        iq_ctrl_bar.addWidget(self._iq_nsamps_combo)
+
+        self._iq_trig_chk = QtWidgets.QCheckBox('Auto Trigger (I rising 0)')
+        self._iq_trig_chk.setChecked(self._iq_auto_trigger)
+        self._iq_trig_chk.toggled.connect(self._on_iq_trigger_changed)
+        iq_ctrl_bar.addWidget(self._iq_trig_chk)
+
+        self._iq_scale_chk = QtWidgets.QCheckBox('Autoscale Y (uncheck: ±1.0 FS)')
+        self._iq_scale_chk.setChecked(self._iq_autoscale)
+        self._iq_scale_chk.toggled.connect(self._on_iq_autoscale_changed)
+        iq_ctrl_bar.addWidget(self._iq_scale_chk)
+        iq_ctrl_bar.addStretch(1)
+        self.monitor_tabs_layout_2.addLayout(iq_ctrl_bar)
+
         self.monitor_tabs_grid_layout_2 = Qt.QGridLayout()
         self.monitor_tabs_layout_2.addLayout(self.monitor_tabs_grid_layout_2, 1)
         self._adc_card = stage_monitor.StageCard(
@@ -512,6 +566,9 @@ class LiveVideoRxWindow(Qt.QWidget):
                 uhd_gain=self.uhd_gain,
                 metrics_log=self._metrics_log,
                 frame_dump_dir=self._frame_dump_dir,
+                iq_nsamps=self._iq_nsamps,
+                iq_auto_trigger=self._iq_auto_trigger,
+                iq_autoscale=self._iq_autoscale,
             )
             self._fg = fg
             self.epy_block_0 = fg.epy_block_0
@@ -528,10 +585,10 @@ class LiveVideoRxWindow(Qt.QWidget):
 
             time_w, freq_w = fg.spec_widgets()
             self.monitor_tabs_grid_layout_2.addWidget(time_w, 0, 0, 1, 1)
-            self.monitor_tabs_grid_layout_2.addWidget(freq_w, 0, 1, 1, 1)
+            self.monitor_tabs_grid_layout_2.addWidget(freq_w, 1, 0, 1, 1)
             self.monitor_tabs_grid_layout_2.setRowStretch(0, 1)
+            self.monitor_tabs_grid_layout_2.setRowStretch(1, 1)
             self.monitor_tabs_grid_layout_2.setColumnStretch(0, 1)
-            self.monitor_tabs_grid_layout_2.setColumnStretch(1, 1)
 
             fg.start()
         except Exception as exc:
@@ -570,6 +627,24 @@ class LiveVideoRxWindow(Qt.QWidget):
         self._gain_val_lbl.setText(f'{self.uhd_gain:.0f} dB')
         if self._fg is not None and self._running:
             self._fg.set_uhd_gain(self.uhd_gain)
+
+    def _on_iq_nsamps_changed(self, _index):
+        nsamps = self._iq_nsamps_combo.currentData()
+        if nsamps is None:
+            return
+        self._iq_nsamps = int(nsamps)
+        if self._fg is not None:
+            self._fg.set_iq_nsamps(self._iq_nsamps)
+
+    def _on_iq_trigger_changed(self, checked):
+        self._iq_auto_trigger = bool(checked)
+        if self._fg is not None:
+            self._fg.set_iq_trigger(self._iq_auto_trigger)
+
+    def _on_iq_autoscale_changed(self, checked):
+        self._iq_autoscale = bool(checked)
+        if self._fg is not None:
+            self._fg.set_iq_autoscale(self._iq_autoscale)
 
     def _report_status(self):
         if self.epy_block_0 is not None and self._running:

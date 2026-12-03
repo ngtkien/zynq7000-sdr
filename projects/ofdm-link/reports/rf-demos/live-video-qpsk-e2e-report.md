@@ -25,22 +25,47 @@ The original `ofdm-link` plan targeted 802.11a/g over `openwifi`. On 2026-11-27,
 
 ### 1.2 End-to-end topology
 
-```text
-┌─────────────────────────────┐         Ethernet / libiio          ┌──────────────────────┐
-│ TX Host (Linux)             │◄────── I/Q @ 2.048 Msps ──────────►│ PlutoSky TX (.201)   │
-│  • ffmpeg / test / camera   │                                     │  PS: Linux v0.38     │
-│  • JPEG encode + Version-1  │                                     │  PL: vendor FPGA     │
-│  • Diff QPSK + RRC (GR)     │                                     │  RF: AD9361 → TX1    │
-└─────────────────────────────┘                                     └──────────┬───────────┘
-                                                                               │ RF 2.45 GHz
-                                                                               │ diff QPSK
-┌─────────────────────────────┐         Ethernet / libiio          ┌──────────▼───────────┐
-│ RX Host (macOS or Linux)    │◄────── I/Q @ 2.048 Msps ──────────►│ PlutoSky RX (.200)   │
-│  • PFB sync, CMA, Costas    │                                     │  PS: Linux v0.38     │
-│  • Diff decode → bits       │                                     │  PL: vendor FPGA     │
-│  • BitDeframer / Assembler  │                                     │  RF: RX1 → AD9361    │
-│  • Qt JPEG player           │                                     └──────────────────────┘
-└─────────────────────────────┘
+```mermaid
+flowchart LR
+    subgraph TX_HOST["TX Host (Linux)"]
+        direction TB
+        TH1["ffmpeg / test / camera"]:::host
+        TH2["JPEG encode + Version-1"]:::host
+        TH3["Diff QPSK + RRC (GR)"]:::host
+        TH1 --> TH2 --> TH3
+    end
+
+    subgraph B_TX["PlutoSky TX (.201)"]
+        direction TB
+        BT1["PS: Linux v0.38"]:::ps
+        BT2["PL: vendor FPGA"]:::fpga
+        BT3["RF: AD9361 -> TX1"]:::rf
+        BT1 --> BT2 --> BT3
+    end
+
+    subgraph B_RX["PlutoSky RX (.200)"]
+        direction TB
+        BR1["RF: RX1 -> AD9361"]:::rf
+        BR2["PL: vendor FPGA"]:::fpga
+        BR3["PS: Linux v0.38"]:::ps
+        BR1 --> BR2 --> BR3
+    end
+
+    subgraph RX_HOST["RX Host (macOS or Linux)"]
+        direction TB
+        RH1["PFB sync, CMA, Costas"]:::host
+        RH2["Diff decode -> bits"]:::host
+        RH3["BitDeframer / Assembler"]:::host
+        RH4["Qt JPEG player"]:::host
+        RH1 --> RH2 --> RH3 --> RH4
+    end
+
+    TX_HOST -->|"Ethernet / libiio (2.048 Msps)"| B_TX -.->|"2.45 GHz RF (diff QPSK)"| B_RX -->|"Ethernet / libiio (2.048 Msps)"| RX_HOST
+
+    classDef host fill:#eef4ff,stroke:#4a76c9,color:#1a2b4c
+    classDef ps fill:#eef9f0,stroke:#3d9950,color:#163b1e
+    classDef fpga fill:#fff4e5,stroke:#d9822b,color:#4a2b09
+    classDef rf fill:#fceef5,stroke:#c23b7a,color:#4a102b
 ```
 
 Video traffic does **not** cross IP between the two boards: Ethernet carries only complex baseband I/Q samples (`complex64`) between each host and its attached PlutoSky; the actual video payload travels over the 2.45 GHz RF link.

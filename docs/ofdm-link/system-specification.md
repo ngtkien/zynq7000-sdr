@@ -46,25 +46,50 @@ The original architecture decision (2026-06-10) was to use the **openwifi** FPGA
 
 ### 2.1 Deployed architecture (host-side software PHY)
 
-```
-                      HOST PC (GNU Radio 3.10 / Python / Octave)
-   +----------------------------------------------------------------------+
-   |  application: file | JPEG video | text | audio | test bits            |
-   |        |                                             ^                |
-   |  framing + CRC                                 deframing + CRC        |
-   |        |                                             |                |
-   |  PHY TX: modulate, pulse-shape           PHY RX: sync, equalise,      |
-   |          (complex baseband IQ)                   demodulate           |
-   |        |                                             ^                |
-   |  libiio network client                    libiio network client       |
-   +--------|---------------------------------------------|----------------+
-            | TCP, Ethernet 192.168.5.0/24                |
-   +--------v---------------+                  +----------|-------------+
-   | BOARD 1 (TX) .200      |                  | BOARD 2 (RX) .201      |
-   |  PS: Linux, iiod       |                  |  PS: Linux, iiod       |
-   |  PL: axi_ad9361 + DMA  |                  |  PL: axi_ad9361 + DMA  |
-   |  AD9361 TX chain       |  ~~ 2.45 GHz ~~> |  AD9361 RX chain       |
-   +------------------------+                  +------------------------+
+```mermaid
+flowchart LR
+    subgraph HOST_TX["Host PC — TX (GNU Radio / Python / Octave)"]
+        direction TB
+        HT1["App: file / JPEG video / text / audio / test bits"]:::host
+        HT2["Framing + CRC"]:::host
+        HT3["PHY TX: modulate, pulse-shape (complex IQ)"]:::host
+        HT4["libiio network client"]:::host
+        HT1 --> HT2 --> HT3 --> HT4
+    end
+
+    subgraph B1["Board 1 (TX) .200"]
+        direction TB
+        B1_1["PS: Linux, iiod"]:::ps
+        B1_2["PL: axi_ad9361 + DMA"]:::fpga
+        B1_3["AD9361 TX chain"]:::rf
+        B1_1 --> B1_2 --> B1_3
+    end
+
+    subgraph B2["Board 2 (RX) .201"]
+        direction TB
+        B2_1["AD9361 RX chain"]:::rf
+        B2_2["PL: axi_ad9361 + DMA"]:::fpga
+        B2_3["PS: Linux, iiod"]:::ps
+        B2_1 --> B2_2 --> B2_3
+    end
+
+    subgraph HOST_RX["Host PC — RX (GNU Radio / Python / Octave)"]
+        direction TB
+        HR1["libiio network client"]:::host
+        HR2["PHY RX: sync, equalise, demodulate"]:::host
+        HR3["Deframing + CRC"]:::host
+        HR4["App: file / JPEG video / text / audio / test bits"]:::host
+        HR1 --> HR2 --> HR3 --> HR4
+    end
+
+    HOST_TX -->|"TCP, Ethernet 192.168.5.0/24"| B1
+    B1 -.->|"2.45 GHz RF"| B2
+    B2 -->|"TCP, Ethernet 192.168.5.0/24"| HOST_RX
+
+    classDef host fill:#eef4ff,stroke:#4a76c9,color:#1a2b4c
+    classDef ps fill:#eef9f0,stroke:#3d9950,color:#163b1e
+    classDef fpga fill:#fff4e5,stroke:#d9822b,color:#4a2b09
+    classDef rf fill:#fceef5,stroke:#c23b7a,color:#4a102b
 ```
 
 Key property: **the boards are generic IQ converters.** All signal processing (modulation, synchronisation, decoding) runs on the host. The FPGA only moves samples between the AD9361 and DDR memory. This is why one firmware supports every waveform in section 9.
@@ -273,15 +298,27 @@ Supported ranges read from the board: RX gain −3…71 dB, analog bandwidth 200
 
 ### 6.2 Control plane vs data plane [V]
 
-```
-CONTROL PLANE (slow, configuration)
-  user space  -> sysfs / libiio -> ad9361 driver -> PS SPI0 -> AD9361 registers
+```mermaid
+flowchart TB
+    subgraph CTRL["Control Plane (slow, configuration)"]
+        direction LR
+        C1["User space"]:::host --> C2["sysfs / libiio"]:::ps --> C3["ad9361 driver -> PS SPI0"]:::ps --> C4["AD9361 registers"]:::rf
+    end
 
-DATA PLANE (fast, samples)
-  RX: antenna -> AD9361 RX -> LVDS -> axi_ad9361 (PL) -> [decimation] -> FIFO
-        -> axi_dmac (PL) -> S_AXI_HP -> DDR buffer -> IIO buffer -> iiod -> TCP -> host
-  TX: host -> TCP -> iiod -> IIO buffer -> DDR buffer -> S_AXI_HP -> axi_dmac (PL)
-        -> FIFO -> [interpolation] -> axi_ad9361 (PL) -> LVDS -> AD9361 TX -> antenna
+    subgraph RX["Data Plane — RX (fast, samples)"]
+        direction LR
+        R1["Antenna -> AD9361 RX"]:::rf --> R2["LVDS -> axi_ad9361 -> decimation -> FIFO"]:::fpga --> R3["axi_dmac -> S_AXI_HP"]:::fpga --> R4["DDR -> IIO buffer -> iiod"]:::ps --> R5["TCP -> Host"]:::host
+    end
+
+    subgraph TX["Data Plane — TX (fast, samples)"]
+        direction LR
+        T1["Host -> TCP"]:::host --> T2["iiod -> IIO buffer -> DDR"]:::ps --> T3["S_AXI_HP -> axi_dmac"]:::fpga --> T4["FIFO -> interpolation -> axi_ad9361 -> LVDS"]:::fpga --> T5["AD9361 TX -> Antenna"]:::rf
+    end
+
+    classDef host fill:#eef4ff,stroke:#4a76c9,color:#1a2b4c
+    classDef ps fill:#eef9f0,stroke:#3d9950,color:#163b1e
+    classDef fpga fill:#fff4e5,stroke:#d9822b,color:#4a2b09
+    classDef rf fill:#fceef5,stroke:#c23b7a,color:#4a102b
 ```
 
 The CPU never touches individual samples in the kernel: the DMAC writes whole buffers into DDR and raises one interrupt per buffer.
@@ -320,9 +357,21 @@ The bottleneck is the host↔board streaming path, not the RF link or the FPGA. 
 
 ### 7.1 AD9361 signal chain
 
-```
-TX: IQ samples -> FIR (prog.) -> HB interpolators -> DAC -> analog LPF -> mixer(LO_TX) -> atten -> PA -> ANT
-RX: ANT -> LNA -> mixer(LO_RX) -> TIA/LPF -> ADC -> HB decimators -> FIR (prog.) -> IQ samples
+```mermaid
+flowchart TB
+    subgraph TX["AD9361 TX Chain"]
+        direction LR
+        T1["IQ samples"]:::fpga --> T2["FIR (prog.) -> HB interpolators"]:::fpga --> T3["DAC -> Analog LPF"]:::ps --> T4["Mixer (LO_TX) -> Atten -> PA -> ANT"]:::rf
+    end
+
+    subgraph RX["AD9361 RX Chain"]
+        direction LR
+        R1["ANT -> LNA -> Mixer (LO_RX)"]:::rf --> R2["TIA / LPF -> ADC"]:::ps --> R3["HB decimators -> FIR (prog.)"]:::fpga --> R4["IQ samples"]:::fpga
+    end
+
+    classDef ps fill:#eef9f0,stroke:#3d9950,color:#163b1e
+    classDef fpga fill:#fff4e5,stroke:#d9822b,color:#4a2b09
+    classDef rf fill:#fceef5,stroke:#c23b7a,color:#4a102b
 ```
 
 The AD9361 is a direct-conversion (zero-IF) transceiver. Three consequences shape every waveform in this project:
@@ -395,17 +444,24 @@ Time scaling means the identical sample sequence is clocked out more slowly. Eve
 
 ### 8.3 Transmit chain
 
-```
-PSDU bytes (LSB first)
-  -> prepend SERVICE(16), append TAIL(6), pad
-  -> scrambler  x^7 + x^4 + 1
-  -> convolutional encoder  K=7, g0=133o, g1=171o, rate 1/2
-  -> puncture to 2/3 or 3/4
-  -> block interleaver (two permutations, per OFDM symbol)
-  -> Gray mapper  BPSK / QPSK / 16-QAM / 64-QAM
-  -> insert 4 pilots × polarity sequence (127-entry)
-  -> 64-point IFFT -> prepend 16-sample cyclic prefix
-  -> prepend STF + LTF + SIGNAL
+```mermaid
+flowchart TB
+    subgraph BIT["Bit & FEC Processing"]
+        direction LR
+        B1["PSDU bytes (LSB first)"]:::host --> B2["+ SERVICE (16) + TAIL (6) + pad"]:::host --> B3["Scrambler (x^7 + x^4 + 1)"]:::ps --> B4["Conv. Encoder (K=7, 133o/171o, R=1/2)"]:::ps --> B5["Puncture (2/3 or 3/4)"]:::ps
+    end
+
+    subgraph SYM["OFDM Modulation & Framing"]
+        direction LR
+        S1["Block Interleaver (2 perms/sym)"]:::fpga --> S2["Gray Mapper (BPSK..64-QAM)"]:::fpga --> S3["Insert 4 Pilots (127-entry polarity)"]:::fpga --> S4["64-pt IFFT + 16-sample CP"]:::rf --> S5["Prepend STF + LTF + SIGNAL"]:::rf
+    end
+
+    BIT --> SYM
+
+    classDef host fill:#eef4ff,stroke:#4a76c9,color:#1a2b4c
+    classDef ps fill:#eef9f0,stroke:#3d9950,color:#163b1e
+    classDef fpga fill:#fff4e5,stroke:#d9822b,color:#4a2b09
+    classDef rf fill:#fceef5,stroke:#c23b7a,color:#4a102b
 ```
 
 Rate table:
@@ -459,12 +515,17 @@ Constellation normalisation: BPSK 1, QPSK 1/√2, 16-QAM 1/√10, 64-QAM 1/√42
 
 ### 8.7 OFDM over the RF front end — integration
 
-```
-Octave ofdm_tx  -> normalise peak to 0.20 -> repeat 5× with 4 ms gaps -> .cf32
-   -> tx_iq_file.py (cyclic, 1.024 MSPS, 1.1 MHz analog BW, TX atten 10 dB)
-   ~~~ 2.45 GHz ~~~
-   -> rx_iq_capture.py (1.5 s, RX gain 15 dB manual) -> .cf32
-   -> Octave ofdm_rx_scaled(rx, 1.024e6) -> PSDU bytes
+```mermaid
+flowchart LR
+    A["Octave ofdm_tx (peak 0.20, 5x, 4 ms gap) -> .cf32"]:::host
+    B["tx_iq_file.py (cyclic, 1.024 MSPS, 1.1 MHz BW, 10 dB atten)"]:::fpga
+    C["rx_iq_capture.py (1.5 s, 15 dB manual gain) -> .cf32"]:::fpga
+    D["Octave ofdm_rx_scaled (1.024 MSPS) -> PSDU bytes"]:::host
+
+    A --> B -.->|"2.45 GHz RF"| C --> D
+
+    classDef host fill:#eef4ff,stroke:#4a76c9,color:#1a2b4c
+    classDef fpga fill:#fff4e5,stroke:#d9822b,color:#4a2b09
 ```
 
 Command: `python3 projects/ofdm-link/rf-demos/waveform-lab/demo_ofdm_rf.py --sample-rate 1024000 --bandwidth 1100000 --rx-gain 15`
@@ -563,11 +624,32 @@ Restore the SD boot set from `results/plutosky-factory-backup/` (hash-verified),
 
 Not running on these boards (section 4.3). Kept as the reference architecture for a hardware PHY.
 
-```
-TX: app -> TCP -> IP -> mac80211 -> openwifi driver -> DMA ring in DDR
-      -> [FPGA] xpu (CSMA/CA, timing) -> ofdm_tx (scramble..IFFT+CP, 20 MSPS) -> AD9361
-RX: AD9361 -> [FPGA] ofdm_rx (detect, CFO, channel est., FFT, equalise, Viterbi, FCS)
-      -> DMA ring -> driver IRQ -> mac80211 -> IP -> TCP -> app
+```mermaid
+flowchart TB
+    subgraph TX["TX Path (PS -> FPGA -> RF)"]
+        direction LR
+        T1["App -> TCP -> IP -> mac80211"]:::ps
+        T2["openwifi driver -> DMA ring (DDR)"]:::ps
+        T3["FPGA: xpu (CSMA/CA, timing)"]:::fpga
+        T4["FPGA: ofdm_tx (scramble..IFFT+CP, 20 MSPS)"]:::fpga
+        T5["AD9361 TX"]:::rf
+        T1 --> T2 --> T3 --> T4 --> T5
+    end
+
+    subgraph RX["RX Path (RF -> FPGA -> PS)"]
+        direction LR
+        R1["AD9361 RX"]:::rf
+        R2["FPGA: ofdm_rx (detect, CFO, ch. est., FFT, equalise, Viterbi, FCS)"]:::fpga
+        R3["DMA ring -> driver IRQ"]:::ps
+        R4["mac80211 -> IP -> TCP -> App"]:::ps
+        R1 --> R2 --> R3 --> R4
+    end
+
+    TX -.->|"802.11 OFDM RF"| RX
+
+    classDef ps fill:#eef9f0,stroke:#3d9950,color:#163b1e
+    classDef fpga fill:#fff4e5,stroke:#d9822b,color:#4a2b09
+    classDef rf fill:#fceef5,stroke:#c23b7a,color:#4a102b
 ```
 
 - The FPGA `xpu` block owns microsecond timing: channel sensing, back-off, and the ACK sent 16 µs after reception.
@@ -584,14 +666,23 @@ Nothing in this section is implemented. It records the agreed direction and the 
 
 ### 13.1 From HDL to a booting board
 
-```
-Vivado:    block design (PS7 + IP) + constraints (.xdc)
-             -> synthesis -> place & route -> bitstream (.bit)
-             -> Export Hardware -> system_top.xsa
-PetaLinux: petalinux-config --get-hw-description=<xsa dir>
-             -> device tree generated from the XSA
-             -> petalinux-build  (FSBL, U-Boot, kernel, rootfs)
-             -> petalinux-package --boot  (BOOT.BIN = FSBL + bitstream + U-Boot)
+```mermaid
+flowchart TB
+    subgraph VIV["Vivado (Hardware / PL)"]
+        direction LR
+        V1["Block Design (PS7 + IP) + Constraints (.xdc)"]:::fpga --> V2["Synthesis -> Place & Route -> Bitstream (.bit)"]:::fpga --> V3["Export Hardware -> system_top.xsa"]:::fpga
+    end
+
+    subgraph PLX["PetaLinux (Linux / PS)"]
+        direction LR
+        P1["petalinux-config --get-hw-description (XSA)"]:::ps --> P2["Auto-generated Device Tree"]:::ps --> P3["petalinux-build (FSBL, U-Boot, kernel, rootfs)"]:::ps --> P4["petalinux-package --boot (BOOT.BIN)"]:::host
+    end
+
+    VIV -->|"system_top.xsa"| PLX
+
+    classDef host fill:#eef4ff,stroke:#4a76c9,color:#1a2b4c
+    classDef ps fill:#eef9f0,stroke:#3d9950,color:#163b1e
+    classDef fpga fill:#fff4e5,stroke:#d9822b,color:#4a2b09
 ```
 
 - **Bitstream**: configuration of the fabric for one exact device, package and pinout.

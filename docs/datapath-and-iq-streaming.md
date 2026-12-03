@@ -76,41 +76,54 @@ flowchart TB
 
 ### B. Side-by-Side Comparison: ADI 2×2 vs. `openwifi` (`zed_fmcs2`)
 
-```text
-====================================================================================================
-A) ADI 2x2 (fmcomms2/zed) — Raw 2x2 I/Q Streaming (DSP in Software)
-====================================================================================================
+#### A) ADI 2×2 (`fmcomms2/zed`) — Raw 2×2 I/Q Streaming (DSP in Software)
 
-  [AD9361 RF]                     [Zynq-7020 PL (FPGA)]                  [Zynq-7020 PS (ARM)]
-  +---------+   LVDS    +------------------------+   +---------------+   +------------------+
-  | 2x RX   | ========> | cf-ad9361-lpc          |=> | axi_dmac (RX) |=> | DDR3 -> iiod     | ==> Ethernet
-  | ADC     |  (Bank    | 0x79020000             |   | 0x7c400000    |   | /dev/iio:device4 |     to PC
-  +---------+  34/35)   +------------------------+   +---------------+   +------------------+     (Gqrx,
-  | 2x TX   | <======== | cf-ad9361-dds-core-lpc |<= | axi_dmac (TX) |<= | DDR3 <- iiod     | <== SDR++,
-  | DAC     |           | 0x79024000 (DMA / DDS) |   | 0x7c420000    |   | /dev/iio:device3 |     Python)
-  +---------+           +------------------------+   +---------------+   +------------------+
-       ^                                                     ^                    |
-       +--------------------- SPI0 (spi0.0) & M_AXI_GP0 -----+--------------------+
+```mermaid
+flowchart TB
+    subgraph RX["RX Path (2x ADC -> Software)"]
+        direction LR
+        R1["AD9361 2x RX ADC"]:::rf --> R2["cf-ad9361-lpc (0x79020000)"]:::fpga --> R3["axi_dmac RX (0x7c400000)"]:::fpga --> R4["DDR3 -> iiod (/dev/iio:device4)"]:::ps --> R5["Ethernet -> PC (Gqrx / SDR++ / Python)"]:::host
+    end
 
+    subgraph TX["TX Path (Software -> 2x DAC)"]
+        direction LR
+        T1["PC -> Ethernet"]:::host --> T2["iiod (/dev/iio:device3) -> DDR3"]:::ps --> T3["axi_dmac TX (0x7c420000)"]:::fpga --> T4["cf-ad9361-dds-core-lpc (0x79024000)"]:::fpga --> T5["AD9361 2x TX DAC"]:::rf
+    end
 
-====================================================================================================
-B) openwifi (zed_fmcs2) — Hardware 802.11a/g/n OFDM PHY & Low-MAC in PL
-====================================================================================================
+    subgraph CTRL["Control Plane"]
+        direction LR
+        C1["PS ARM"]:::ps -.->|"SPI0 (spi0.0) & M_AXI_GP0"| C2["AD9361 & PL Cores"]:::fpga
+    end
 
-  [AD9361 RF]                     [Zynq-7020 PL (FPGA)]                               [Zynq-7020 PS]
-  +---------+   LVDS    +---------------+   +---------------+   +-----------------+   +------------+
-  | 1x RX   | ========> | cf-ad9361-lpc |=> | rx_intf &     |=> | openofdm_rx     |=> | axi_dma    |=> sdr0
-  | (20MHz) |           | 0x79020000    |   | xpu (CCA/ACK) |   | (FFT/EQ/Viterbi)|   | 0x80400000 |   (mac80211)
-  +---------+           +---------------+   | 0x83c40000    |   | 0x83c30000      |   +------------+
-  | 1x TX   | <======== | DDS / TX mux  |<= | tx_intf &     |<= | openofdm_tx     |<= | axi_dma    |<= sdr0
-  | (20MHz) |           | 0x79024000    |   | xpu (CSMA/CA) |   | (Enc/QAM/IFFT)  |   | 0x80410000 |   (hostapd)
-  +---------+           +---------------+   +---------------+   +-----------------+   +------------+
-                                                    |                    |
-                                                    v                    v
-                                            +-------------------------------------+   +------------+
-                                            | side_ch @ 0x83c50000                |=> | side_ch.ko |=> UDP to PC
-                                            | (Triggered I/Q <=4095 & CSI Tap)    |   | side_ch_ctl|   (iq_capture.py)
-                                            +-------------------------------------+   +------------+
+    classDef host fill:#eef4ff,stroke:#4a76c9,color:#1a2b4c
+    classDef ps fill:#eef9f0,stroke:#3d9950,color:#163b1e
+    classDef fpga fill:#fff4e5,stroke:#d9822b,color:#4a2b09
+    classDef rf fill:#fceef5,stroke:#c23b7a,color:#4a102b
+```
+
+#### B) `openwifi` (`zed_fmcs2`) — Hardware 802.11a/g/n OFDM PHY & Low-MAC in PL
+
+```mermaid
+flowchart TB
+    subgraph RX["RX Path (1x 20 MHz -> sdr0)"]
+        direction LR
+        R1["AD9361 1x RX (20 MHz)"]:::rf --> R2["cf-ad9361-lpc (0x79020000)"]:::fpga --> R3["rx_intf & xpu (CCA/ACK, 0x83c40000)"]:::fpga --> R4["openofdm_rx (FFT/EQ/Viterbi, 0x83c30000)"]:::fpga --> R5["axi_dma (0x80400000) -> sdr0 (mac80211)"]:::ps
+    end
+
+    subgraph TX["TX Path (sdr0 -> 1x 20 MHz)"]
+        direction LR
+        T1["sdr0 (hostapd) -> axi_dma (0x80410000)"]:::ps --> T2["openofdm_tx (Enc/QAM/IFFT)"]:::fpga --> T3["tx_intf & xpu (CSMA/CA)"]:::fpga --> T4["DDS / TX mux (0x79024000)"]:::fpga --> T5["AD9361 1x TX (20 MHz)"]:::rf
+    end
+
+    subgraph SIDE["Side-Channel Telemetry Tap"]
+        direction LR
+        S1["rx_intf / openofdm_rx tap"]:::fpga --> S2["side_ch (0x83c50000, I/Q <=4095 & CSI)"]:::fpga --> S3["side_ch.ko / side_ch_ctl"]:::ps --> S4["UDP -> PC (iq_capture.py)"]:::host
+    end
+
+    classDef host fill:#eef4ff,stroke:#4a76c9,color:#1a2b4c
+    classDef ps fill:#eef9f0,stroke:#3d9950,color:#163b1e
+    classDef fpga fill:#fff4e5,stroke:#d9822b,color:#4a2b09
+    classDef rf fill:#fceef5,stroke:#c23b7a,color:#4a102b
 ```
 
 ---

@@ -13,14 +13,43 @@ How one frame goes from the TX host to the RX display.
 
 ## Overview
 
-```text
- TX host (Linux)                      PlutoSky TX          air           PlutoSky RX                      RX host (Mac/Linux)
- ─────────────────                    ───────────          ───           ───────────                      ──────────────────
- A Source (MP4/test/cam)
- B JPEG ≤ 10 kB
- C Wire packets (796 B)
- D Diff QPSK + RRC  ──libiio──►  AD9361 → TX1  ······►  RX1 → AD9361  ──libiio──►  F RX PHY → bits
-                                                                                   G Deframe → Qt JPEG
+```mermaid
+flowchart LR
+    subgraph TX_HOST["TX Host (Linux)"]
+        direction TB
+        TH1["A: Source (MP4 / test / cam)"]:::host
+        TH2["B: JPEG <= 10 kB"]:::host
+        TH3["C: Wire packets (796 B)"]:::host
+        TH4["D: Diff QPSK + RRC"]:::host
+        TH1 --> TH2 --> TH3 --> TH4
+    end
+
+    subgraph PLUTO_TX["PlutoSky TX"]
+        direction TB
+        PT1["PS: iiod / DMA"]:::ps
+        PT2["AD9361 -> TX1"]:::rf
+        PT1 --> PT2
+    end
+
+    subgraph PLUTO_RX["PlutoSky RX"]
+        direction TB
+        PR1["RX1 -> AD9361"]:::rf
+        PR2["PS: DMA / iiod"]:::ps
+        PR1 --> PR2
+    end
+
+    subgraph RX_HOST["RX Host (Mac / Linux)"]
+        direction TB
+        RH1["F: RX PHY -> bits"]:::host
+        RH2["G: Deframe -> Qt JPEG"]:::host
+        RH1 --> RH2
+    end
+
+    TX_HOST -->|"libiio"| PLUTO_TX -.->|"2.45 GHz RF"| PLUTO_RX -->|"libiio"| RX_HOST
+
+    classDef host fill:#eef4ff,stroke:#4a76c9,color:#1a2b4c
+    classDef ps fill:#eef9f0,stroke:#3d9950,color:#163b1e
+    classDef rf fill:#fceef5,stroke:#c23b7a,color:#4a102b
 ```
 
 | Step | Where | Does |
@@ -124,13 +153,13 @@ Header packing: `struct.Struct('!BBHIIHH')` after SYNC.
 
 `TX/video_tx.py`
 
-```text
-uint8 bytes
-  →  digital.generic_mod(diff QPSK, SPS=4, α=0.35)
-        [bytes2chunks → map → diffenc → symbols → RRC]
-  →  complex64 @ 2.048 Msps
-  →  iio.fmcomms2_sink  (2.45 GHz, atten 10 dB, buf 32768)
-  →  PlutoSky PL DMA → AD9361 DAC → TX1
+```mermaid
+flowchart LR
+    D1["uint8 bytes"]:::host --> D2["digital.generic_mod (diff QPSK, SPS=4, a=0.35)"]:::host --> D3["complex64 @ 2.048 Msps"]:::host --> D4["iio.fmcomms2_sink (2.45 GHz, 10 dB, buf 32768)"]:::ps --> D5["PlutoSky PL DMA -> AD9361 DAC -> TX1"]:::rf
+
+    classDef host fill:#eef4ff,stroke:#4a76c9,color:#1a2b4c
+    classDef ps fill:#eef9f0,stroke:#3d9950,color:#163b1e
+    classDef rf fill:#fceef5,stroke:#c23b7a,color:#4a102b
 ```
 
 Differential coding: RX recovers bits from symbol *transitions*, not absolute phase. No Wi-Fi preamble/MAC.
