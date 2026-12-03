@@ -98,6 +98,21 @@ class RxFlowgraph(gr.top_block):
         self.freq = 2.45e9
         self.excess_bw = 0.35
 
+        # Open the IIO device before allocating gr-qtgui sinks so a connection
+        # failure never leaves orphaned C++ Qt widgets to segfault on teardown.
+        self.r2_source = iio.fmcomms2_source_fc32(
+            self.rx_uri if self.rx_uri else iio.get_pluto_uri(), [True, True], 32768
+        )
+        self.r2_source.set_len_tag_key('')
+        self.r2_source.set_frequency(int(self.freq))
+        self.r2_source.set_samplerate(self.samp_rate_after_constellation)
+        self.r2_source.set_gain_mode(0, 'manual')
+        self.r2_source.set_gain(0, self.uhd_gain)
+        self.r2_source.set_quadrature(True)
+        self.r2_source.set_rfdc(True)
+        self.r2_source.set_bbdc(True)
+        self.r2_source.set_filter_params('Auto', '', 0, 0)
+
         self.rx_iq_time = qtgui.time_sink_c(
             2048, self.samp_rate_after_constellation, 'Received I/Q time domain', 1, None
         )
@@ -132,19 +147,6 @@ class RxFlowgraph(gr.top_block):
         self.qtgui_const_sink_x_0_0_1_0 = _make_const_sink('F2: PFB Clock Sync (RRC, SPS=4->2)')
         self.qtgui_const_sink_x_0_0_2 = _make_const_sink('F3: CMA Linear Equalizer (15 taps)')
         self.qtgui_const_sink_x_0 = _make_const_sink('F4: Costas Loop (4th-order Carrier Recovery)')
-
-        self.r2_source = iio.fmcomms2_source_fc32(
-            self.rx_uri if self.rx_uri else iio.get_pluto_uri(), [True, True], 32768
-        )
-        self.r2_source.set_len_tag_key('')
-        self.r2_source.set_frequency(int(self.freq))
-        self.r2_source.set_samplerate(self.samp_rate_after_constellation)
-        self.r2_source.set_gain_mode(0, 'manual')
-        self.r2_source.set_gain(0, self.uhd_gain)
-        self.r2_source.set_quadrature(True)
-        self.r2_source.set_rfdc(True)
-        self.r2_source.set_bbdc(True)
-        self.r2_source.set_filter_params('Auto', '', 0, 0)
 
         self.epy_block_0 = epy_block_0.VideoReceiver()
         self.epy_block_0._metrics_log = metrics_log
@@ -499,39 +501,51 @@ class LiveVideoRxWindow(Qt.QWidget):
             QtWidgets.QApplication.processEvents()
             gc.collect()
 
-    @QtCore.pyqtSlot()
-    def start_stream(self):
+    def start_stream(self, _checked=False, *, raise_on_error=False):
         if self._running or self._closing:
             return
         self._cleanup_flowgraph()
-        fg = RxFlowgraph(
-            rx_uri=self.rx_uri,
-            bit_rate=self.bit_rate,
-            uhd_gain=self.uhd_gain,
-            metrics_log=self._metrics_log,
-            frame_dump_dir=self._frame_dump_dir,
-        )
-        self._fg = fg
-        self.epy_block_0 = fg.epy_block_0
+        try:
+            fg = RxFlowgraph(
+                rx_uri=self.rx_uri,
+                bit_rate=self.bit_rate,
+                uhd_gain=self.uhd_gain,
+                metrics_log=self._metrics_log,
+                frame_dump_dir=self._frame_dump_dir,
+            )
+            self._fg = fg
+            self.epy_block_0 = fg.epy_block_0
 
-        raw_w, pfb_w, eq_w, cos_w = fg.const_widgets()
-        self.monitor_tabs_grid_layout_1.addWidget(raw_w, 0, 0, 1, 1)
-        self.monitor_tabs_grid_layout_1.addWidget(pfb_w, 0, 1, 1, 1)
-        self.monitor_tabs_grid_layout_1.addWidget(eq_w, 1, 0, 1, 1)
-        self.monitor_tabs_grid_layout_1.addWidget(cos_w, 1, 1, 1, 1)
-        self.monitor_tabs_grid_layout_1.setRowStretch(0, 1)
-        self.monitor_tabs_grid_layout_1.setRowStretch(1, 1)
-        self.monitor_tabs_grid_layout_1.setColumnStretch(0, 1)
-        self.monitor_tabs_grid_layout_1.setColumnStretch(1, 1)
+            raw_w, pfb_w, eq_w, cos_w = fg.const_widgets()
+            self.monitor_tabs_grid_layout_1.addWidget(raw_w, 0, 0, 1, 1)
+            self.monitor_tabs_grid_layout_1.addWidget(pfb_w, 0, 1, 1, 1)
+            self.monitor_tabs_grid_layout_1.addWidget(eq_w, 1, 0, 1, 1)
+            self.monitor_tabs_grid_layout_1.addWidget(cos_w, 1, 1, 1, 1)
+            self.monitor_tabs_grid_layout_1.setRowStretch(0, 1)
+            self.monitor_tabs_grid_layout_1.setRowStretch(1, 1)
+            self.monitor_tabs_grid_layout_1.setColumnStretch(0, 1)
+            self.monitor_tabs_grid_layout_1.setColumnStretch(1, 1)
 
-        time_w, freq_w = fg.spec_widgets()
-        self.monitor_tabs_grid_layout_2.addWidget(time_w, 0, 0, 1, 1)
-        self.monitor_tabs_grid_layout_2.addWidget(freq_w, 0, 1, 1, 1)
-        self.monitor_tabs_grid_layout_2.setRowStretch(0, 1)
-        self.monitor_tabs_grid_layout_2.setColumnStretch(0, 1)
-        self.monitor_tabs_grid_layout_2.setColumnStretch(1, 1)
+            time_w, freq_w = fg.spec_widgets()
+            self.monitor_tabs_grid_layout_2.addWidget(time_w, 0, 0, 1, 1)
+            self.monitor_tabs_grid_layout_2.addWidget(freq_w, 0, 1, 1, 1)
+            self.monitor_tabs_grid_layout_2.setRowStretch(0, 1)
+            self.monitor_tabs_grid_layout_2.setColumnStretch(0, 1)
+            self.monitor_tabs_grid_layout_2.setColumnStretch(1, 1)
 
-        fg.start()
+            fg.start()
+        except Exception as exc:
+            self._cleanup_flowgraph()
+            self._running = False
+            self.flowgraph_started.clear()
+            self._start_btn.setEnabled(True)
+            self._stop_btn.setEnabled(False)
+            self._set_badge(f'ERROR: {exc}', 'stopped')
+            print(f'[VIDEO RX] Failed to open {self.rx_uri}: {exc}', file=sys.stderr, flush=True)
+            if raise_on_error:
+                raise
+            return
+
         self.flowgraph_started.set()
         self._running = True
         self._start_btn.setEnabled(False)
@@ -750,9 +764,21 @@ def main(top_block_cls=LiveVideoRxWindow, options=None):
     signal.signal(signal.SIGINT, lambda *_: win.shutdown())
     signal.signal(signal.SIGTERM, lambda *_: win.shutdown())
 
-    win.show()
     if not args.no_autostart:
-        win.start_stream()
+        try:
+            win.start_stream(raise_on_error=True)
+        except Exception:
+            print(
+                '[VIDEO RX] Check board connectivity and list available IIO URIs with: iio_info -S',
+                file=sys.stderr,
+                flush=True,
+            )
+            win.shutdown()
+            qapp.processEvents()
+            win.deleteLater()
+            qapp.processEvents()
+            sys.exit(1)
+    win.show()
     print(f'RX uri={win.rx_uri} freq={win.freq/1e9:.4f} GHz', flush=True)
     qapp.exec_()
 

@@ -10,7 +10,6 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/lib/linux-gui-env.sh"
 ofdm_detect_linux_gui
 
-PYTHON="${PYTHON:-python3}"
 RX_DIR="$ROOT/rf-demos/live-video/RX"
 RX_URI="${RX_URI:-ip:192.168.5.200}"
 RX_GAIN="${VIDEO_RX_GAIN:-35}"
@@ -35,6 +34,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$WS" ]] && ofdm_hypr_goto_workspace "$WS"
+
+if declare -F ofdm_resolve_gnuradio_python >/dev/null; then
+  ofdm_resolve_gnuradio_python
+else
+  PYTHON="${PYTHON:-python3}"
+fi
 
 if [[ -n "$METRICS_LOG" ]]; then
   METRICS_LOG="$("$PYTHON" -c 'import os,sys; print(os.path.abspath(os.path.expanduser(sys.argv[1])))' "$METRICS_LOG")"

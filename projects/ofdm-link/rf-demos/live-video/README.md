@@ -55,6 +55,10 @@ When `--duration` finishes, TX stops RF transmission and **keeps the GUI window 
 
 Requires host `ffmpeg` for `--source-mode file`.
 
+### Phone camera
+
+The standalone Android app in [`../../android/live-video`](../../android/live-video) captures camera frames, modulates QPSK + RRC, and drives the PlutoSky TX board directly over USB-C OTG (`IIOUSBD`) or IP/Wi-Fi (`:30431`) with no host TX PC required. (`--source-mode net` on the host TX also remains available.)
+
 ## One-host / Hyprland
 
 ```bash

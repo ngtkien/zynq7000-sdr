@@ -50,6 +50,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 ofdm_detect_linux_gui
+if declare -F ofdm_resolve_gnuradio_python >/dev/null; then
+  ofdm_resolve_gnuradio_python
+else
+  PYTHON="${PYTHON:-python3}"
+fi
 
 # Keep GUIs open by default; notify-send on completion.
 export AUTO_TX_STOP="${AUTO_TX_STOP:-0}"
@@ -84,13 +89,13 @@ sleep 0.4
 
 (
   cd "$RX_DIR"
-  exec python3 file_rx.py --rx-uri "$RX_URI" --out "$RX_FILE"
+  exec "$PYTHON" file_rx.py --rx-uri "$RX_URI" --out "$RX_FILE"
 ) &
 RX_PID=$!
 sleep 3
 (
   cd "$TX_DIR"
-  exec python3 file_tx.py --tx-uri "$TX_URI" --file "$TX_FILE"
+  exec "$PYTHON" file_tx.py --tx-uri "$TX_URI" --file "$TX_FILE"
 ) &
 TX_PID=$!
 

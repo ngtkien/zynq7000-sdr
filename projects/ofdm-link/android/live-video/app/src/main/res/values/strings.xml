@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PlutoSky Live Video TX</string>
+    <string name="host_hint">PlutoSky IP (e.g. 192.168.5.201)</string>
+    <string name="freq_hint">Freq MHz (2450)</string>
+    <string name="mode_usb">USB-C OTG</string>
+    <string name="mode_ip">IP / Wi-Fi</string>
+    <string name="flip_camera">Flip Cam</string>
+    <string name="atten_default">TX Atten: 10 dB</string>
+    <string name="start">Start TX</string>
+    <string name="stop">Stop TX</string>
+    <string name="idle">Ready. Connect PlutoSky via USB-C OTG or IP, then tap Start TX.</string>
+</resources>

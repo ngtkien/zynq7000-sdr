@@ -43,3 +43,58 @@ ofdm_load_bench_env() {
   export RX_URI="${RX_URI:-ip:192.168.5.200}"
   export OFDM_BENCH_ENV_LOADED OFDM_BENCH_ENV_FILE
 }
+
+_ofdm_prepend_path_dir() {
+  local dir="$1"
+  [[ -d "$dir" ]] || return 0
+  case ":${PATH:-}:" in
+    *":$dir:"*) ;;
+    *) export PATH="$dir${PATH:+:$PATH}" ;;
+  esac
+}
+
+ofdm_resolve_gnuradio_python() {
+  if [[ -n "${PYTHON:-}" ]]; then
+    if [[ "$PYTHON" == */* ]]; then
+      _ofdm_prepend_path_dir "$(dirname "$PYTHON")"
+    fi
+    export PYTHON
+    return 0
+  fi
+
+  if command -v python3 >/dev/null 2>&1 && \
+     python3 -c 'import PyQt5, gnuradio, gnuradio.iio' >/dev/null 2>&1; then
+    export PYTHON="python3"
+    return 0
+  fi
+
+  local candidates=()
+  [[ -n "${CONDA_PREFIX:-}" ]] && candidates+=("${CONDA_PREFIX}/bin/python")
+  [[ -n "${MAMBA_ROOT_PREFIX:-}" ]] && candidates+=("${MAMBA_ROOT_PREFIX}/envs/gnuradio/bin/python")
+  candidates+=(
+    "$HOME/mamba/envs/gnuradio/bin/python"
+    "$HOME/miniforge3/envs/gnuradio/bin/python"
+    "$HOME/mambaforge/envs/gnuradio/bin/python"
+    "$HOME/miniconda3/envs/gnuradio/bin/python"
+    "$HOME/anaconda3/envs/gnuradio/bin/python"
+    "$HOME/radioconda/bin/python"
+    "/opt/homebrew/Caskroom/miniforge/base/envs/gnuradio/bin/python"
+    "/opt/homebrew/Caskroom/mambaforge/base/envs/gnuradio/bin/python"
+    "/opt/radioconda/bin/python"
+    "/usr/local/Caskroom/miniforge/base/envs/gnuradio/bin/python"
+  )
+
+  local cand
+  for cand in "${candidates[@]}"; do
+    if [[ -x "$cand" ]] && "$cand" -c 'import PyQt5, gnuradio, gnuradio.iio' >/dev/null 2>&1; then
+      export PYTHON="$cand"
+      _ofdm_prepend_path_dir "$(dirname "$cand")"
+      echo "[ofdm-link] python=$PYTHON (auto-detected GNU Radio env)" >&2
+      return 0
+    fi
+  done
+
+  export PYTHON="python3"
+  echo "[ofdm-link] WARNING: GNU Radio + gnuradio.iio + PyQt5 not found in python3 or standard conda/mamba/radioconda paths (PyPI/uv venvs cannot provide gnuradio/gr-iio). Set PYTHON=/path/to/gnuradio/bin/python or add it to projects/ofdm-link/bench.env." >&2
+  return 0
+}

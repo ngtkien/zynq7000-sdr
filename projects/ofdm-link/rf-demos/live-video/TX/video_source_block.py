@@ -2,6 +2,7 @@
 import json
 import os
 import shutil
+import socket
 import struct
 import subprocess
 import time
@@ -260,12 +261,17 @@ class LiveVideoSurface(QtMultimedia.QAbstractVideoSurface):
 class LiveQtBridge(QtCore.QObject):
     start_requested=QtCore.pyqtSignal()
     stop_requested=QtCore.pyqtSignal()
+    android_jpeg=QtCore.pyqtSignal(QtCore.QByteArray)
 
     def __init__(self,block,role):
         super().__init__()
         self.block,self.role=block,role
         self.start_requested.connect(self.begin)
         self.stop_requested.connect(self.finish)
+        self.android_jpeg.connect(self._on_android_jpeg)
+        self._net_stop=None
+        self._net_sock=None
+        self._net_thread=None
         self.panel=None
         self.camera=None
         self.ffmpeg=None
@@ -292,6 +298,8 @@ class LiveQtBridge(QtCore.QObject):
                     self._test_tick()
                 elif self.block._mode=='file':
                     self._start_file()
+                elif self.block._mode=='net':
+                    self._start_net()
                 else:
                     self._start_camera()
         except Exception as exc:
@@ -368,6 +376,70 @@ class LiveQtBridge(QtCore.QObject):
     def _test_tick(self):
         self.block.accept_image(live_test_image(self.test_index,self.block._width,self.block._height))
         self.test_index+=1
+
+    def _on_android_jpeg(self, data):
+        image=QtGui.QImage.fromData(bytes(data),'JPEG')
+        if image.isNull():
+            self.block._error='Android JPEG could not be decoded'
+            return
+        self.block.accept_image(image)
+
+    def _recv_exact(self, conn, count):
+        buf=bytearray()
+        while len(buf)<count and not self._net_stop.is_set():
+            chunk=conn.recv(count-len(buf))
+            if not chunk:
+                return None
+            buf+=chunk
+        return bytes(buf) if len(buf)==count else None
+
+    def _start_net(self):
+        port=int(self.block._listen_port)
+        self.block._camera_label='Android phone (TCP %d)'%port
+        self._net_stop=threading.Event()
+        sock=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        sock.bind(('0.0.0.0',port))
+        sock.listen(1)
+        sock.settimeout(0.5)
+        self._net_sock=sock
+        print('[Live video] waiting for Android camera on tcp://0.0.0.0:%d'%port,flush=True)
+        self._net_thread=threading.Thread(target=self._net_loop,name='android-jpeg',daemon=True)
+        self._net_thread.start()
+
+    def _net_loop(self):
+        while not self._net_stop.is_set():
+            try:
+                conn,addr=self._net_sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            print('[Live video] Android camera connected from %s:%d'%addr,flush=True)
+            self.block._camera_label='Android camera %s:%d'%addr
+            conn.settimeout(1.0)
+            try:
+                while not self._net_stop.is_set():
+                    try:
+                        hdr=self._recv_exact(conn,4)
+                    except socket.timeout:
+                        continue
+                    if not hdr:
+                        break
+                    length=struct.unpack('!I',hdr)[0]
+                    if length<=0 or length>200000:
+                        break
+                    try:
+                        jpeg=self._recv_exact(conn,length)
+                    except socket.timeout:
+                        break
+                    if not jpeg:
+                        break
+                    self.android_jpeg.emit(QtCore.QByteArray(jpeg))
+            finally:
+                try:conn.close()
+                except Exception:pass
+                print('[Live video] Android camera disconnected',flush=True)
 
     def _start_file(self):
         path=self.block._video_path
@@ -465,6 +537,12 @@ class LiveQtBridge(QtCore.QObject):
         self._stopping=True
         if self.capture_timer:self.capture_timer.stop()
         if self.video_timer:self.video_timer.stop()
+        if self._net_stop is not None:
+            self._net_stop.set()
+        if self._net_sock is not None:
+            try:self._net_sock.close()
+            except Exception:pass
+            self._net_sock=None
         if self.ffmpeg is not None:
             try:
                 self.ffmpeg.terminate()
@@ -488,7 +566,7 @@ class VideoSource(gr.sync_block):
     """Camera / test-pattern / MP4-file -> JPEG video stream over QPSK."""
     def __init__(self,source_mode='camera',camera_name='default',video_width=320,
                  video_height=240,video_fps=8,jpeg_quality=65,max_frame_bytes=10000,
-                 radio_bitrate=1024000,video_path=''):
+                 radio_bitrate=1024000,video_path='',listen_port=4701):
         gr.sync_block.__init__(self,name='Camera Live Stream (Qt/JPEG)',in_sig=None,out_sig=[np.uint8])
         self.set_max_output_buffer(65536)
         self.set_max_noutput_items(4096)
@@ -502,7 +580,8 @@ class VideoSource(gr.sync_block):
         self._fps,self._quality=int(video_fps),int(jpeg_quality)
         self._max_bytes=int(max_frame_bytes)
         self._radio_bitrate=int(radio_bitrate)
-        if self._mode not in ('camera','test','file') or not 1<=self._fps<=30 or not 10<=self._quality<=90 or min(self._width,self._height)<64 or not 2000<=self._max_bytes<=20000:
+        self._listen_port=int(listen_port)
+        if self._mode not in ('camera','test','file','net') or not 1<=self._fps<=30 or not 10<=self._quality<=90 or min(self._width,self._height)<64 or not 2000<=self._max_bytes<=20000:
             raise ValueError('Invalid video settings')
         if self._mode=='file' and not self._video_path:
             raise ValueError('source_mode=file requires video_path')
@@ -522,6 +601,8 @@ class VideoSource(gr.sync_block):
             self._camera_label='Opening the default camera'
         elif self._mode=='file':
             self._camera_label='MP4 file: '+os.path.basename(self._video_path)
+        elif self._mode=='net':
+            self._camera_label='Android phone (TCP %d)'%self._listen_port
         else:
             self._camera_label='Software test pattern (not the camera)'
         self.encoded_frames=0;self.dropped_frames=0;self.sent_packets=0;self.encoded_bytes=0

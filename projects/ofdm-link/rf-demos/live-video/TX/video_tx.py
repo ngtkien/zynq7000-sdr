@@ -59,6 +59,7 @@ class TxFlowgraph(gr.top_block):
             max_frame_bytes=args.max_frame_bytes,
             radio_bitrate=self.bit_rate,
             video_path=args.video_file,
+            listen_port=args.listen_port,
         )
         self.digital_constellation_modulator_0 = digital.generic_mod(
             constellation=self.qpsk,
@@ -359,22 +360,34 @@ class LiveVideoTxWindow(QtWidgets.QWidget):
             QtWidgets.QApplication.processEvents()
             gc.collect()
 
-    @QtCore.pyqtSlot()
-    def start_stream(self):
+    def start_stream(self, _checked=False, *, raise_on_error=False):
         if self._running or self._closing:
             return
         self._cleanup_flowgraph()
-        fg = TxFlowgraph(self.args, tx_attenuation=self.tx_attenuation)
-        self._fg = fg
-        self.epy_block_1 = fg.epy_block_1
-        freq_win, time_win, const_win = fg.qt_widgets()
-        self._stage_d_plots_grid.addWidget(freq_win, 0, 0, 1, 2)
-        self._stage_d_plots_grid.addWidget(time_win, 1, 0, 1, 1)
-        self._stage_d_plots_grid.addWidget(const_win, 1, 1, 1, 1)
-        self._stage_d_plots_grid.setRowStretch(0, 1)
-        self._stage_d_plots_grid.setRowStretch(1, 1)
+        try:
+            fg = TxFlowgraph(self.args, tx_attenuation=self.tx_attenuation)
+            self._fg = fg
+            self.epy_block_1 = fg.epy_block_1
+            freq_win, time_win, const_win = fg.qt_widgets()
+            self._stage_d_plots_grid.addWidget(freq_win, 0, 0, 1, 2)
+            self._stage_d_plots_grid.addWidget(time_win, 1, 0, 1, 1)
+            self._stage_d_plots_grid.addWidget(const_win, 1, 1, 1, 1)
+            self._stage_d_plots_grid.setRowStretch(0, 1)
+            self._stage_d_plots_grid.setRowStretch(1, 1)
 
-        fg.start()
+            fg.start()
+        except Exception as exc:
+            self._cleanup_flowgraph()
+            self._running = False
+            self._start_btn.setEnabled(True)
+            self._stop_btn.setEnabled(False)
+            self._dur_spin.setEnabled(True)
+            self._set_badge(f'ERROR: {exc}', 'stopped')
+            print(f'[VIDEO TX] Failed to open {self.args.tx_uri}: {exc}', file=sys.stderr, flush=True)
+            if raise_on_error:
+                raise
+            return
+
         self._running = True
         self._start_btn.setEnabled(False)
         self._stop_btn.setEnabled(True)
@@ -583,7 +596,9 @@ def main():
     parser.add_argument('--bit-rate', type=int, default=1024000)
     parser.add_argument('--sps', type=int, default=4)
     parser.add_argument('--excess-bw', type=float, default=0.35)
-    parser.add_argument('--source-mode', choices=('camera', 'test', 'file'), default=default_mode())
+    parser.add_argument('--source-mode', choices=('camera', 'test', 'file', 'net'), default=default_mode())
+    parser.add_argument('--listen-port', type=int, default=int(os.environ.get('VIDEO_NET_PORT', '4701')),
+                        help='TCP port for --source-mode net (Android app sends length-prefixed JPEGs)')
     parser.add_argument('--camera-name', default='default')
     parser.add_argument('--video-file', default=os.environ.get('VIDEO_FILE', 'sample.mp4'),
                         help='MP4/media path for --source-mode file (default: sample.mp4 from projects/samples)')
@@ -619,6 +634,8 @@ def main():
     app = QtWidgets.QApplication(sys.argv)
     win = LiveVideoTxWindow(args, app)
     extra = f' file={args.video_file}' if args.source_mode == 'file' else ''
+    if args.source_mode == 'net':
+        extra = f' listen=0.0.0.0:{args.listen_port}'
     print(f"TX uri={args.tx_uri} freq={args.freq/1e9:.4f} GHz mode={args.source_mode}{extra} "
           f"video={args.video_width}x{args.video_height}@{args.video_fps} "
           f"max={args.max_frame_bytes} duration={args.duration or 'infinite'}s", flush=True)
@@ -626,9 +643,21 @@ def main():
     signal.signal(signal.SIGINT, lambda *_: win.shutdown())
     signal.signal(signal.SIGTERM, lambda *_: win.shutdown())
 
-    win.show()
     if not args.no_autostart:
-        win.start_stream()
+        try:
+            win.start_stream(raise_on_error=True)
+        except Exception:
+            print(
+                '[VIDEO TX] Check board connectivity and list available IIO URIs with: iio_info -S',
+                file=sys.stderr,
+                flush=True,
+            )
+            win.shutdown()
+            app.processEvents()
+            win.deleteLater()
+            app.processEvents()
+            sys.exit(1)
+    win.show()
     app.exec_()
 
 

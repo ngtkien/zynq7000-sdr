@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Analog Devices PlutoSDR / PlutoSky (VID 0x0456, PID 0xb673) -->
+    <usb-device vendor-id="1110" product-id="46707" />
+</resources>

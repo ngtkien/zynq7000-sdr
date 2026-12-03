@@ -102,7 +102,15 @@ cmd_doctor() {
   local core_fail=0
   local hw_fail=0
 
+  ofdm_resolve_gnuradio_python
+
   echo "==> Host tools"
+  if command -v "$PYTHON" >/dev/null 2>&1; then
+    printf "  [OK]   %-12s %s\n" "python" "$PYTHON"
+  else
+    printf "  [MISS] %-12s %s\n" "python" "$PYTHON"
+    core_fail=1
+  fi
   local cmd
   for cmd in python3 gcc make; do
     if command -v "$cmd" >/dev/null 2>&1; then
@@ -130,7 +138,7 @@ cmd_doctor() {
 
   echo
   echo "==> Python modules"
-  python3 - <<'PY' || core_fail=1
+  "$PYTHON" - <<'PY' || core_fail=1
 import importlib, sys
 required = [
     ("numpy", "numpy"),
@@ -234,9 +242,10 @@ cmd_file_rx() {
       *) extra+=("$1"); shift ;;
     esac
   done
+  ofdm_resolve_gnuradio_python
   export RX_URI="$rx_uri" RX_FILE="$out_file"
   cd "$ROOT/rf-demos/file-transfer/RX"
-  exec python3 file_rx.py --rx-uri "$rx_uri" --out "$out_file" "${extra[@]}"
+  exec "$PYTHON" file_rx.py --rx-uri "$rx_uri" --out "$out_file" "${extra[@]}"
 }
 
 cmd_file_tx() {
@@ -257,10 +266,11 @@ cmd_file_tx() {
       *) extra+=("$1"); shift ;;
     esac
   done
+  ofdm_resolve_gnuradio_python
   export TX_URI="$tx_uri" TX_FILE="$tx_file"
   export AUTO_TX_DELAY="${AUTO_TX_DELAY:-12}"
   cd "$ROOT/rf-demos/file-transfer/TX"
-  exec python3 file_tx.py --tx-uri "$tx_uri" --file "$tx_file" "${extra[@]}"
+  exec "$PYTHON" file_tx.py --tx-uri "$tx_uri" --file "$tx_file" "${extra[@]}"
 }
 
 cmd_video_demo() {
@@ -287,6 +297,7 @@ cmd_video_demo() {
   # shellcheck source=scripts/lib/linux-gui-env.sh
   source "$ROOT/scripts/lib/linux-gui-env.sh"
   ofdm_detect_linux_gui
+  ofdm_resolve_gnuradio_python
   [[ -n "$ws" ]] && ofdm_hypr_goto_workspace "$ws"
 
   local rx_dir="$ROOT/rf-demos/live-video/RX"
@@ -296,7 +307,7 @@ cmd_video_demo() {
 
   (
     cd "$rx_dir"
-    exec python3 video_rx.py --rx-uri "$rx_uri"
+    exec "$PYTHON" video_rx.py --rx-uri "$rx_uri"
   ) &
   local rx_pid=$!
   sleep 4
@@ -322,8 +333,9 @@ cmd_video_bench() {
     [[ -z "$name" ]] && return 1 || return 0
   fi
   shift
+  ofdm_resolve_gnuradio_python
   cd "$ROOT/rf-demos/live-video"
-  python3 benchmark_video.py "$name" \
+  "$PYTHON" benchmark_video.py "$name" \
     --bit-rate 1024000 \
     --video-fps 8 \
     --max-frame-bytes 10000 \
@@ -333,7 +345,7 @@ cmd_video_bench() {
     --tx-uri "$TX_URI" \
     --rx-uri "$RX_URI" \
     "$@"
-  python3 analyze_benchmark.py "$name"
+  "$PYTHON" analyze_benchmark.py "$name"
 }
 
 cmd_waveform() {
@@ -353,15 +365,16 @@ EOF
     [[ -z "$mode" ]] && return 1 || return 0
   fi
   shift
+  ofdm_resolve_gnuradio_python
   cd "$ROOT/rf-demos/waveform-lab"
   case "$mode" in
-    basic) exec python3 demo_analog_fsk.py "$@" ;;
-    fsk-sweep) exec python3 sweep_fsk.py "$@" ;;
-    mod-bench) exec python3 benchmark_psk_qam.py "$@" ;;
-    ofdm) exec python3 demo_ofdm_rf.py "$@" ;;
-    tx-iq) exec python3 tx_iq_file.py "$@" ;;
-    rx-iq) exec python3 rx_iq_capture.py "$@" ;;
-    capture) exec python3 capture_rf_loop.py "$@" ;;
+    basic) exec "$PYTHON" demo_analog_fsk.py "$@" ;;
+    fsk-sweep) exec "$PYTHON" sweep_fsk.py "$@" ;;
+    mod-bench) exec "$PYTHON" benchmark_psk_qam.py "$@" ;;
+    ofdm) exec "$PYTHON" demo_ofdm_rf.py "$@" ;;
+    tx-iq) exec "$PYTHON" tx_iq_file.py "$@" ;;
+    rx-iq) exec "$PYTHON" rx_iq_capture.py "$@" ;;
+    capture) exec "$PYTHON" capture_rf_loop.py "$@" ;;
     *) die "Unknown waveform mode: $mode" ;;
   esac
 }
