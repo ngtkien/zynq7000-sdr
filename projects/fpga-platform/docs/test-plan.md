@@ -41,36 +41,36 @@ everything after it in the same chain is meaningless if it fails; `DIAG`
 means diagnostic — run when something fails or when optimizing, but it does
 not gate progress.
 
-### Tier 1 — RTL simulation (OFFLINE) — activates when custom slot RTL exists
+### Tier 1 — RTL simulation (OFFLINE)
 
 | ID | Title | Pass criterion | Type |
 |----|-------|----------------|------|
-| TC-SIM-01 `[P]` | Lint clean | zero errors, reviewed warnings | BLOCKS merge |
-| TC-SIM-02 `[P]` | Bypass bit-exactness | slot output == input at spec latency | BLOCKS merge |
-| TC-SIM-03 `[P]` | DFE vs Octave golden vectors | within 1 LSB after rounding analysis | BLOCKS merge |
-| TC-SIM-04 `[P]` | CDC stress (clock loss/recovery) | no X-prop into AXI domain, clean recovery | BLOCKS merge |
-| TC-SIM-05 `[P]` | CSR register behavior | reset defaults correct, RO bits immune | DIAG |
-| TC-SIM-06 `[P]` | RX 2×2 IQ compensator | Q2.14 imbalance cancellation (`IRR +61.9 dB` in `xsim`) | BLOCKS merge |
-| TC-SIM-07 `[P]` | TX Polar CFR & burst ramp | circular clamp (`max_mag_err=2.51%`, `max_ph_err=0.003 deg`), mute/unmute linear envelope ramp | BLOCKS merge |
-| TC-SIM-08 `[P]` | EWMA power telemetry & CDC | `RX_PWR_AVG`/`TX_PWR_AVG` converge + `STAT_CTRL` clear; closed-loop CDC coherent | DIAG |
+| TC-SIM-01 `[V]` | Lint clean | zero errors, reviewed warnings | BLOCKS merge |
+| TC-SIM-02 `[V]` | Bypass bit-exactness | slot output == input at spec latency (`7 l_clk` RX, `17 l_clk` TX) | BLOCKS merge |
+| TC-SIM-03 `[V]` | DFE vs Octave golden vectors | within 1 LSB after rounding analysis | BLOCKS merge |
+| TC-SIM-04 `[V]` | CDC stress (clock loss/recovery) | no X-prop into AXI domain, clean recovery | BLOCKS merge |
+| TC-SIM-05 `[V]` | CSR register behavior | reset defaults correct, RO bits immune | DIAG |
+| TC-SIM-06 `[V]` | RX 2×2 IQ compensator | Q2.14 imbalance cancellation (`IRR +61.9 dB` in `xsim`) | BLOCKS merge |
+| TC-SIM-07 `[V]` | TX Polar CFR & burst ramp | circular clamp (`max_mag_err=2.51%`, `max_ph_err=0.003 deg`), mute/unmute linear envelope ramp | BLOCKS merge |
+| TC-SIM-08 `[V]` | EWMA power telemetry & CDC | `RX_PWR_AVG`/`TX_PWR_AVG` converge + `STAT_CTRL` clear; closed-loop CDC coherent | DIAG |
 
-#### Phase C1 `ofdm_phy` RTL simulation (`projects/fpga-platform/tests/sim/run-sim-ofdm.sh`)
+#### `ofdm_phy` RTL simulation (`projects/fpga-platform/tests/sim/run-sim-ofdm.sh`, v4.1)
 
 | ID | Title | Pass criterion | Type |
 |----|-------|----------------|------|
-| TC-OFDM-SIM-01 `[V]` | `ofdm_phy` CSR defaults & RO immunity | `VER=0x00030002`, `OFDM_CTRL=0x1`, `OFDM_FRAME_CFG=0x00A00320`, RO registers immutable | BLOCKS merge |
-| TC-OFDM-SIM-02 `[V]` | Bit-exact bypass + CDC clock-loss | `CTRL=0x83`/`OFDM_CTRL=0x1` bit-exact over 512 IQ samples; `l_clk=0` AXI transactions never stall | BLOCKS merge |
+| TC-OFDM-SIM-01 `[V]` | `ofdm_phy` CSR defaults & RO immunity | `VER=0x00040102`, `OFDM_CTRL=0x101`, `OFDM_FRAME_CFG=0x00A00320`, RO registers immutable | BLOCKS merge |
+| TC-OFDM-SIM-02 `[V]` | Bit-exact bypass + CDC clock-loss | `CTRL=0x83`/`OFDM_CTRL=0x101` bit-exact over 512 IQ samples; `l_clk=0` AXI transactions never stall | BLOCKS merge |
 | TC-OFDM-SIM-03 `[V]` | Golden STF/LTS + gated noise drop | Passive `OFDM_STF_CNT>=1`, `OFDM_LTS_CNT>=1`; `OFDM_CTRL=0x03` drops trailing noise after packet | BLOCKS merge |
 | TC-OFDM-SIM-04 `[V]` | `+80 kHz` CFO tracking & IEEE 802.11 FCS decode | `OFDM_LAST_CFO` tracks `+80 kHz` within `+-2 kHz`; Python `refdec` decodes golden & CFO dumps (`fcs_ok=True`) | BLOCKS merge |
 | TC-OFDM-SIM-05 `[V]` | Wi-Fi 6 `RL-SIG` lag-80 detection | Synthetic `L-SIG + RL-SIG` frame asserts `OFDM_STATUS[3]=1` and `OFDM_HE_CNT>=1` | BLOCKS merge |
 | TC-OFDM-SIM-06 `[V]` | Packet length & `0x07A5` frame tag | `OFDM_OUT_SMP_CNT == pre + frame` (`960`), tag mode (`OFDM_CTRL[4]=1`) prepends `0x07A5` (`964`) | BLOCKS merge |
 | TC-OFDM-SIM-07 `[V]` | `ofdm_fft_sdf` 64-pt EVM | Streaming R2^2SDF 64-pt FFT achieves `< -32 dB` EVM vs Octave reference | BLOCKS merge |
 | TC-OFDM-SIM-08 `[V]` | Inherited `dfe_rf` DSP path | RX DC blocker + TX Polar CFR remain functional inside `user_slot_ofdm_phy` | BLOCKS merge |
+| TC-OFDM-SIM-09..16 `[V]` | Decoder, mailbox, `SERVICE`, `pre_ltf`, CSI & manifest | Full `6..54 Mbps` HW decode + mailbox, pop-during-dropped-decode (`13`), `SERVICE!=0` reject (`14`), 17-entry `tv_manifest.txt` (`15`), CSI LLR notch (`16`) | BLOCKS merge |
 
 Rationale for ordering: 01–04 are the bugs that corrupt silicon behavior;
-05–06 are refinement. Current bypass profile is 100% upstream ADI cores —
-nothing custom to simulate yet, so tier 1 is idle until the `dfe_rf` slot
-lands.
+05–06 are refinement. (`bypass` itself has no custom slot RTL; `dfe_rf` activates
+`TC-SIM-01..08` and `ofdm_phy` adds `TC-OFDM-SIM-01..16`.)
 
 ### Tier 2 — implementation signoff (OFFLINE) — per released bitstream
 
@@ -117,7 +117,7 @@ not here — this table is the gate logic.
 | 5 | TC-HW-03 `[P]` | PRBS eye scan | error-free IDELAY window ≥ 8/32 taps; center recorded | DIAG — run if 3/4 fail, or for margin data | 30 min |
 | 6 | TC-HW-05b `[P]` | DMA soak | same as 5a but ≥ 4 h | release gate, run overnight | 4 h+ |
 | 7 | TC-HW-06 `[P]` | AXI hang immunity | clock loss never hangs Linux; clean recovery | release gate for dfe_rf (N/A for bypass — same behavior as vendor by construction) | 30 min |
-| 8 | TC-HW-07 `[P]` | CSR selftest | register map per spec, magic ID correct | release gate for slotted profiles | 10 min |
+| 8 | TC-HW-07 `[V]` | CSR selftest | register map per spec, `MAGIC_ID=0x44464531`, `VERSION` matches `--profile` (`dfe_rf=0x00020101`, `ofdm_phy=0x00040102`) | release gate for slotted profiles | 10 min |
 
 Optimization notes:
 - HW-04 before HW-03: if loopback passes bit-exact, the eye scan is pure

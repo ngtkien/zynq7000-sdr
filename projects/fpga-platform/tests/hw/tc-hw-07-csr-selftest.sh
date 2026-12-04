@@ -1,14 +1,76 @@
 #!/usr/bin/env bash
-# TC-HW-07: user_slot_dfe_rf AXI4-Lite CSR selftest against live board (@0x43C00000).
+# TC-HW-07: user_slot AXI4-Lite CSR selftest against live board (@0x43C00000).
+# Usage:
+#   BOARD_IP=192.168.5.200 ./tc-hw-07-csr-selftest.sh [--profile auto|dfe_rf|ofdm_phy] [--expected-version 0xHEX]
+#   PROFILE=ofdm_phy BOARD_IP=192.168.5.200 ./tc-hw-07-csr-selftest.sh
 set -euo pipefail
 
 PASSCOUNT=0
 FAILCOUNT=0
+
+PROFILE=${PROFILE:-${FPGA_PLATFORM_PROFILE:-auto}}
+EXPECTED_VERSION=${EXPECTED_VERSION:-}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --profile)
+      [[ $# -ge 2 ]] || { echo "missing argument for --profile" >&2; exit 2; }
+      PROFILE=$2
+      shift 2
+      ;;
+    --expected-version)
+      [[ $# -ge 2 ]] || { echo "missing argument for --expected-version" >&2; exit 2; }
+      EXPECTED_VERSION=$2
+      shift 2
+      ;;
+    -h|--help)
+      sed -n '2,6p' "$0"
+      exit 0
+      ;;
+    *)
+      echo "unknown argument: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
 # shellcheck source=../lib/board.sh
 . "$(dirname "$0")/../lib/board.sh"
 
 BASE=0x43C00000
-echo "== TC-HW-07 user_slot CSR selftest against $BOARD_IP (base $BASE)"
+echo "== TC-HW-07 user_slot CSR selftest against $BOARD_IP (base $BASE, profile=$PROFILE)"
+
+version_for_profile() {
+  case "$1" in
+    dfe_rf)   echo "0X00020101" ;;
+    ofdm_phy) echo "0X00040102" ;;
+    *)        return 1 ;;
+  esac
+}
+
+profile_for_version() {
+  case "${1^^}" in
+    0X00020101) echo "dfe_rf" ;;
+    0X00040102) echo "ofdm_phy" ;;
+    *)          return 1 ;;
+  esac
+}
+
+if [[ "$PROFILE" == "bypass" ]]; then
+  echo "INFO: 'bypass' profile has no user_slot_0 CSR at $BASE — skipping CSR selftest." >&2
+  exit 2
+fi
+
+if [[ -n "$EXPECTED_VERSION" ]]; then
+  expected_ver=${EXPECTED_VERSION^^}
+elif [[ "$PROFILE" != "auto" ]]; then
+  expected_ver=$(version_for_profile "$PROFILE") || {
+    echo "unknown profile '$PROFILE' (expected auto, dfe_rf, or ofdm_phy)" >&2
+    exit 2
+  }
+else
+  expected_ver=""
+fi
 
 rd32() {
   local off=$1
@@ -29,10 +91,21 @@ else
 fi
 
 ver=$(rd32 0x04)
-if [[ "${ver^^}" == "0X00020001" ]]; then
-  pass "VERSION == 0x00020001 ($ver)"
+detected_profile="$PROFILE"
+if [[ -n "$expected_ver" ]]; then
+  if [[ "${ver^^}" == "$expected_ver" ]]; then
+    pass "VERSION == $expected_ver ($ver, profile=$PROFILE)"
+  else
+    fail "VERSION == $expected_ver for profile=$PROFILE (got $ver)"
+  fi
 else
-  fail "VERSION == 0x00020001 (got $ver)"
+  if detected_profile=$(profile_for_version "$ver"); then
+    expected_ver=${ver^^}
+    pass "VERSION == $ver (detected profile=$detected_profile)"
+  else
+    expected_ver="0X00020101_OR_0X00040102"
+    fail "VERSION matches known profile (dfe_rf=0x00020101, ofdm_phy=0x00040102; got $ver)"
+  fi
 fi
 
 # RO immunity test
@@ -40,10 +113,10 @@ wr32 0x00 0xDEADBEEF
 wr32 0x04 0xCAFEBABE
 magic_after=$(rd32 0x00)
 ver_after=$(rd32 0x04)
-if [[ "${magic_after^^}" == "0X44464531" && "${ver_after^^}" == "0X00020001" ]]; then
+if [[ "${magic_after^^}" == "0X44464531" && "${ver_after^^}" == "${ver^^}" && "${ver^^}" == "$expected_ver" ]]; then
   pass "RO registers immune to writes"
 else
-  fail "RO register mutated ($magic_after / $ver_after)"
+  fail "RO register mutated or unexpected ($magic_after / $ver_after, expected 0x44464531 / $expected_ver)"
 fi
 
 # SCRATCH RW test
@@ -60,7 +133,7 @@ fi
 ctrl_rd=$(rd32 0x0C)
 echo "info: CTRL=$ctrl_rd"
 
-# STATUS l_clk_alive check (bit 0)
+# STATUS l_clk_alive check (bit 0, self-clearing heartbeat watchdog)
 status_rd=$(rd32 0x1C)
 if (( (status_rd & 1) == 1 )); then
   pass "STATUS l_clk_alive=1 ($status_rd)"
@@ -93,6 +166,13 @@ fi
 rx_pwr=$(rd32 0x3C)
 tx_pwr=$(rd32 0x40)
 echo "info: RX_PWR_AVG=$rx_pwr TX_PWR_AVG=$tx_pwr"
+
+if [[ "$detected_profile" == "ofdm_phy" ]]; then
+  ofdm_ctrl=$(rd32 0x50)
+  ofdm_status=$(rd32 0x5C)
+  ofdm_fifo=$(rd32 0x84)
+  echo "info: OFDM_CTRL=$ofdm_ctrl OFDM_STATUS=$ofdm_status OFDM_PKT_FIFO_STATUS=$ofdm_fifo"
+fi
 
 # STAT_CTRL clear pulse (clears clip/peak registers cleanly)
 wr32 0x18 0x00000001

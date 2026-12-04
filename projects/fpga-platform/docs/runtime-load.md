@@ -28,8 +28,11 @@ BOARD_IP=192.168.5.200 \
   projects/fpga-platform/scripts/load-bypass-fpga.sh
 ```
 
-Password is `analog` via `SSH_ASKPASS` if no key is installed. Use `scp -O`
-(boards lack SFTP).
+SSH authentication prefers public-key auth when available (`BOARD_AUTH=auto|key|password`),
+falling back to `BOARD_PASS` (default `analog`) via a temporary `SSH_ASKPASS`
+helper removed on exit. Host keys are pinned with `StrictHostKeyChecking=accept-new`
+in `output/fpga-platform/board_known_hosts` (override with `FPGA_KNOWN_HOSTS`).
+Use `scp -O` (boards lack SFTP).
 
 ## Driver unbind order (do not improvise)
 
@@ -38,8 +41,9 @@ Validated on vendor kernel 5.15 (2026-12-01):
 1. Stop `iiod`.
 2. Unbind **`ad9361` (spi0.0)**, then **`cf_axi_adc`**, then **`cf_axi_dds`**.
 3. Only then unbind **`dma-axi-dmac`** if still bound.
-4. `echo 0 > …/fpga0/flags` then write the firmware name to
-   `…/fpga0/firmware`.
+4. Write a fresh marker to `/dev/kmsg` (or clear `dmesg` if unavailable), `echo 0 > …/fpga0/flags`, write the firmware name to
+   `…/fpga0/firmware`, and fail unless `fpga0/state` equals `operating` and
+   `writing <firmware>` appears after the fresh marker.
 5. Rebind `dma-axi-dmac` (`7c400000.dma`, `7c420000.dma`) → `ad9361` (`spi0.0`) → `cf_axi_dds` + `cf_axi_adc` (retrying on `EAGAIN`), and verify `cf-ad9361-lpc` appears under `/sys/bus/iio/devices/` before starting `iiod`.
 6. Restart `iiod` detached (`start-stop-daemon` / `>/dev/null 2>&1 </dev/null`).
 

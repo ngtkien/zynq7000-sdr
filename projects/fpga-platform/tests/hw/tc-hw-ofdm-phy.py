@@ -2,7 +2,7 @@
 """TC-HW-OFDM-PHY: Live hardware verification for user_slot_ofdm_phy (@0x43C00000).
 
 Verifies on a PlutoSky 7020 board loaded with the ofdm_phy v4.0 PL profile:
-  1. CSR identity: MAGIC_ID=0x44464531, VERSION=0x00040002, l_clk_alive=1.
+  1. CSR identity: MAGIC_ID=0x44464531, VERSION=0x00040102, l_clk_alive=1.
   2. AD9361 internal digital loopback=1 at 20 MSPS (rx_fir_decimator bypassed).
   3. Idle-noise gating: OFDM_OUT_SMP_CNT, OFDM_LSIG_CNT, OFDM_FCS_OK_CNT stay 0.
   4. 802.11a 24 Mbps gated frame + RX DMA decode + HW OFDM_FCS_OK_CNT & 0x800
@@ -16,9 +16,8 @@ import cmath
 import gc
 import json
 import os
-import stat
 import subprocess
-import tempfile
+import sys
 import time
 import zlib
 from pathlib import Path
@@ -26,9 +25,12 @@ from pathlib import Path
 import numpy as np
 from gnuradio import blocks, gr, iio
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
+from board_ssh import bsh, cleanup_askpass, ensure_askpass
+
 BASE = 0x43C00000
 EXPECTED_MAGIC = 0x44464531
-EXPECTED_VERSION = 0x00040002
+EXPECTED_VERSION = 0x00040102
 
 # IEEE 802.11a 20 MHz PHY constants
 SUBCARRIERS = list(range(-26, 0)) + list(range(1, 27))
@@ -365,45 +367,6 @@ def decode_80211a_frame(iq, start):
     }
 
 
-def ensure_askpass(password):
-    """Prepare non-interactive SSH_ASKPASS environment."""
-    env = os.environ.copy()
-    if env.get('SSH_ASKPASS'):
-        env.setdefault('SSH_ASKPASS_REQUIRE', 'force')
-        env.setdefault('DISPLAY', ':0')
-        return env, None
-    fd, path = tempfile.mkstemp(prefix='fpga_ask_')
-    with os.fdopen(fd, 'w') as fh:
-        fh.write(f'#!/bin/sh\necho {password}\n')
-    os.chmod(path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
-    env['SSH_ASKPASS'] = path
-    env['SSH_ASKPASS_REQUIRE'] = 'force'
-    env.setdefault('DISPLAY', ':0')
-    return env, path
-
-
-def bsh(ip, user, env, cmd):
-    """Execute *cmd* over SSH and return stripped stdout."""
-    res = subprocess.run(
-        [
-            'ssh',
-            '-o', 'StrictHostKeyChecking=no',
-            '-o', 'UserKnownHostsFile=/dev/null',
-            '-o', 'ConnectTimeout=5',
-            '-o', 'LogLevel=ERROR',
-            '-o', 'PreferredAuthentications=password',
-            '-o', 'PubkeyAuthentication=no',
-            f'{user}@{ip}',
-            cmd,
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return res.stdout.strip()
-
-
 def devmem_r(ip, user, env, offset):
     return int(bsh(ip, user, env, f'devmem 0x{BASE + offset:08X}'), 16)
 
@@ -493,7 +456,7 @@ def capture_rx(ip, num_samples=32768):
 
 def run_test(ip, user, password, sample_rate, freq_hz):
     """Execute live hardware verification on PlutoSky ofdm_phy."""
-    env, tmp_ask = ensure_askpass(password)
+    env, tmp_ask = ensure_askpass(password, ip, user)
     phy_dev = None
     adc_dev = None
     orig_rate = None
@@ -750,8 +713,7 @@ def run_test(ip, user, password, sample_rate, freq_hz):
                     bsh(ip, user, env, f'echo {orig_rate} > /sys/bus/iio/devices/{phy_dev}/in_voltage_sampling_frequency')
                 except Exception:
                     pass
-        if tmp_ask and os.path.exists(tmp_ask):
-            os.unlink(tmp_ask)
+        cleanup_askpass(tmp_ask)
 
 
 def main():

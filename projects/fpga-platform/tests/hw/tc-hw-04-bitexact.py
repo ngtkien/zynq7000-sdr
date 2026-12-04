@@ -9,60 +9,23 @@ and asserts zero bit errors across every 12-bit I and Q word.
 import argparse
 import json
 import os
-import stat
 import subprocess
-import tempfile
+import sys
 import time
 from pathlib import Path
 
 import numpy as np
 from gnuradio import blocks, gr, iio
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
+from board_ssh import bsh, cleanup_askpass, ensure_askpass
+
 PERIOD = 4096
-
-
-def ensure_askpass(password):
-    """Return environment dict configured for non-interactive SSH password auth."""
-    env = os.environ.copy()
-    if env.get('SSH_ASKPASS'):
-        env.setdefault('SSH_ASKPASS_REQUIRE', 'force')
-        env.setdefault('DISPLAY', ':0')
-        return env, None
-    fd, path = tempfile.mkstemp(prefix='fpga_ask_')
-    with os.fdopen(fd, 'w') as fh:
-        fh.write(f'#!/bin/sh\necho {password}\n')
-    os.chmod(path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
-    env['SSH_ASKPASS'] = path
-    env['SSH_ASKPASS_REQUIRE'] = 'force'
-    env.setdefault('DISPLAY', ':0')
-    return env, path
-
-
-def bsh(ip, user, env, cmd):
-    """Run a shell command on the board via SSH and return stripped stdout."""
-    res = subprocess.run(
-        [
-            'ssh',
-            '-o', 'StrictHostKeyChecking=no',
-            '-o', 'UserKnownHostsFile=/dev/null',
-            '-o', 'ConnectTimeout=5',
-            '-o', 'LogLevel=ERROR',
-            '-o', 'PreferredAuthentications=password',
-            '-o', 'PubkeyAuthentication=no',
-            f'{user}@{ip}',
-            cmd,
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return res.stdout.strip()
 
 
 def run_bitexact(ip, user, password, sample_rate, num_samples, discard_samples, freq_hz):
     """Run digital TX->RX loopback on *ip* and return result summary dict."""
-    env, tmp_ask = ensure_askpass(password)
+    env, tmp_ask = ensure_askpass(password, ip, user)
     phy_dev = None
     orig_rate = None
     tb = None
@@ -125,8 +88,7 @@ def run_bitexact(ip, user, password, sample_rate, num_samples, discard_samples, 
                     bsh(ip, user, env, f'echo {orig_rate} > /sys/bus/iio/devices/{phy_dev}/in_voltage_sampling_frequency')
                 except Exception:
                     pass
-        if tmp_ask and os.path.exists(tmp_ask):
-            os.unlink(tmp_ask)
+        cleanup_askpass(tmp_ask)
 
     rx = np.frombuffer(raw, dtype='<i2').reshape(-1, 2)
     if len(rx) <= discard_samples + PERIOD:

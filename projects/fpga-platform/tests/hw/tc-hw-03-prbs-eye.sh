@@ -29,6 +29,7 @@ echo "devices: phy=$PHY_DEV adc=$ADC_DEV orig_rate=${ORIG_RATE} Hz"
 
 cleanup() {
   bsh "echo 0 > $PHY_DBG/bist_prbs 2>/dev/null || true; echo $ORIG_RATE > $PHY_SYS/in_voltage_sampling_frequency 2>/dev/null || true" >/dev/null 2>&1 || true
+  fpga_ssh_cleanup
 }
 trap cleanup EXIT
 

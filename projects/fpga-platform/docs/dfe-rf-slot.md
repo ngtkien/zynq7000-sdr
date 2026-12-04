@@ -1,6 +1,6 @@
-# User DSP slot — `dfe_rf` profile v2.0 (`@0x43C00000`)
+# User DSP slot — `dfe_rf` profile v2.1 (`@0x43C00000`)
 
-Reference for the `dfe_rf` v2.0 profile (`VERSION = 0x00020001`) implemented in
+Reference for the `dfe_rf` v2.1 profile (`VERSION = 0x00020101`) implemented in
 `projects/fpga-platform/rtl/user_slot/`. It extends the PlutoSky 7020 `bypass` shell with
 a runtime-controllable RF front-end DSP slot spliced into AD9361 channel 0 on `l_clk`,
 controlled over AXI4-Lite at `0x43C00000`.
@@ -9,7 +9,7 @@ controlled over AXI4-Lite at `0x43C00000`.
 
 ```mermaid
 flowchart TD
-    subgraph RX["RX Ch0 Datapath (7 clk active / 1 clk RX_BYPASS=1 @ l_clk)"]
+    subgraph RX["RX Ch0 Datapath (7 l_clk cycles active and RX_BYPASS=1)"]
         ADC["axi_ad9361 RX ch0 (12-bit signed I/Q)"]
         DC["dfe_dc_blocker (1st-order shift IIR)"]
         IQ["dfe_iq_comp (2x2 Q2.14 RX IQ imbalance comp)"]
@@ -18,7 +18,7 @@ flowchart TD
         ADC --> DC --> IQ --> RXPM --> RXFIR
     end
 
-    subgraph TX["TX Ch0 Datapath (17 clk active / 1 clk TX_BYPASS=1 @ l_clk)"]
+    subgraph TX["TX Ch0 Datapath (17 l_clk cycles active and TX_BYPASS=1)"]
         TXFIR["tx_fir_interpolator ch0 (16-bit signed I/Q)"]
         CFR["dfe_tx_cfr_ramp (Polar vector CFR / hard clip + smooth ramp/mute)"]
         TXPM["dfe_pwr_meter (EWMA power + TX peak/clip telemetry)"]
@@ -28,20 +28,28 @@ flowchart TD
 
     subgraph CTRL["Control & Telemetry CDC"]
         PS7["sys_ps7 M_AXI_GP0 @ 0x43C00000 (100 MHz, 4 KiB)"]
-        CSR["user_slot_axi_csr (l_clk, up to 250 MHz)"]
-        PS7 <-->|"Closed-loop toggle CDC"| CSR
+        CSR_AXI["user_slot_axi_csr AXI4-Lite (s_axi_aclk, 100 MHz, l_clk=0 safe)"]
+        CSR_LCLK["user_slot_axi_csr CDC shadow (l_clk, up to 250 MHz)"]
+        PS7 -->|"AXI4-Lite"| CSR_AXI
+        CSR_AXI <-->|"Closed-loop toggle CDC"| CSR_LCLK
     end
 
-    CSR -. "RX config & telemetry" .-> RXPM
-    CSR -. "TX config & telemetry" .-> TXPM
+    CSR_LCLK -. "RX config & telemetry" .-> RXPM
+    CSR_LCLK -. "TX config & telemetry" .-> TXPM
 ```
 
 Out of reset (`CTRL = 0x00000083`), both `RX_BYPASS` (`bit 0`) and `TX_BYPASS` (`bit 1`) are
-enabled so the data plane is bit-exact with `bypass` until userspace explicitly enables
-individual DSP blocks. Note: `dfe_rx_iq` uses `adc_valid_i0` as its pipeline advance strobe
-while `dfe_tx_cfr_ramp` and TX telemetry advance on `dac_valid_i0` (under `TX_BYPASS=0`,
-all TX sub-stages — Polar CFR or hard clip, smooth burst ramp/gate, and TX mute — run in
-series with constant 17-cycle pipeline latency).
+enabled so the data plane is bit-exact with `bypass` at matched constant latency
+(**7 `l_clk` cycles on RX**, **17 `l_clk` cycles on TX** in both active DSP and bypass modes).
+Note: `dfe_rx_iq` uses `adc_valid_i0` as its pipeline advance strobe while `dfe_tx_cfr_ramp`
+and TX telemetry advance on `dac_valid_i0` (under `TX_BYPASS=0`, all TX sub-stages — Polar
+CFR or hard clip, smooth burst ramp/gate, and TX mute — run in series with constant
+17-cycle pipeline latency).
+
+**Channel alignment:** Only channel 0 (`i0/q0`) goes through `user_slot_0`. Channel 1
+(`i1/q1`) connects directly between `axi_ad9361` and `cpack` / `tx_upack` with zero slot
+latency, so ch0 is delayed relative to ch1 by 7 `l_clk` cycles on RX and 17 `l_clk` cycles
+on TX when both channels are enabled simultaneously.
 
 ## Closed-loop CDC & AXI hang immunity
 
@@ -60,13 +68,13 @@ series with constant 17-cycle pipeline latency).
 | Offset | Name | Access | Reset | Description |
 |---|---|---|---|---|
 | `0x00` | `MAGIC_ID` | RO | `0x44464531` | ASCII `"DFE1"` |
-| `0x04` | `VERSION` | RO | `0x00020001` | Major `0x0002`, profile `0x0001` (`dfe_rf` v2.0) |
+| `0x04` | `VERSION` | RO | `0x00020101` | Major `0x0002`, minor `0x01`, profile `0x01` (`dfe_rf` v2.1) |
 | `0x08` | `SCRATCH` | RW | `0x00000000` | General-purpose 32-bit scratch register |
 | `0x0C` | `CTRL` | RW | `0x00000083` | `[0]` `RX_BYPASS`, `[1]` `TX_BYPASS`, `[2]` `RX_DC_EN`, `[3]` `TX_CLIP_EN`, `[7:4]` `RX_DC_SHIFT` (clamped `4..14`), `[8]` `RX_IQ_EN`, `[9]` `TX_CFR_MODE` (`1`=Polar vector CFR, `0`=hard component clip), `[10]` `TX_GATE_EN` (enable smooth TX ramp), `[11]` `TX_BURST_MUTE` (`1`=ramp down/mute when `TX_GATE_EN=1`) |
 | `0x10` | `TX_CLIP_THRESH` | RW | `0x00007FF0` | `[14:0]` signed 16-bit symmetric TX clamp / Polar magnitude limit (`0..32767`) |
 | `0x14` | `RX_CLIP_THRESH` | RW | `0x000007E0` | `[10:0]` 12-bit RX magnitude clip threshold (default `2016`) |
 | `0x18` | `STAT_CTRL` | WO | `0x00000000` | Write `[0]=1` to clear RX/TX peak, clip, and EWMA power accumulators |
-| `0x1C` | `STATUS` | RO | `0x00000000` | `[0]` `l_clk_alive`, `[4:1]` `CTRL[3:0]`, `[5]` snapshot toggle, `[6]` `cfg_busy`, `[10:7]` `CTRL[11:8]` |
+| `0x1C` | `STATUS` | RO | `0x00000000` | `[0]` `l_clk_alive` (self-clearing heartbeat watchdog; clears if `l_clk` stalls ≥ 512 `s_axi_aclk` cycles), `[4:1]` `CTRL[3:0]`, `[5]` snapshot toggle, `[6]` `cfg_busy`, `[10:7]` `CTRL[11:8]` |
 | `0x20` | `RX_PEAK` | RO | `0x00000000` | `{rx_peak_q[15:0], rx_peak_i[15:0]}` |
 | `0x24` | `RX_CLIP_CNT` | RO | `0x00000000` | Saturating RX clip event counter |
 | `0x28` | `TX_PEAK` | RO | `0x00000000` | `{tx_peak_q[15:0], tx_peak_i[15:0]}` |
@@ -97,7 +105,7 @@ BOARD_IP=192.168.5.200 projects/fpga-platform/scripts/load-bypass-fpga.sh \
   output/fpga-platform/plutosky_7020-dfe_rf/release/system_top.bit.bin
 
 # 4. Run CSR selftest and A/B DSP hardware test on the board
-BOARD_IP=192.168.5.200 projects/fpga-platform/tests/hw/tc-hw-07-csr-selftest.sh
+BOARD_IP=192.168.5.200 projects/fpga-platform/tests/hw/tc-hw-07-csr-selftest.sh --profile dfe_rf
 python3 projects/fpga-platform/tests/hw/tc-hw-dfe-dsp.py --board-ip 192.168.5.200
 
 # 5. Live telemetry & control in stage_monitor.py

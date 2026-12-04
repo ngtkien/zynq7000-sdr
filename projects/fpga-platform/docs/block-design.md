@@ -28,13 +28,27 @@ Any user logic between `axi_ad9361` and the packers must live in that domain.
 |---|---|---|
 | RX FIR channels | **2** (I0/Q0). Channel 1 feeds `cpack` **direct** from `axi_ad9361` | **4** (both RX through FIR; their patch `0021`) |
 | `axi_tdd` | **Kept** at `0x7C440000` (disabled in normal FDD) | Depends on their factory tree |
-| User DSP slot | Planned AXI-Lite `@0x43C00000` (not in BD yet) | Their own optional patches |
+| User DSP slot | AXI-Lite `@0x43C00000` (`dfe_rf` / `ofdm_phy` on ch0; omitted in `bypass`) | Their own optional patches |
 | Toolchain | Vivado **2026.1** + `hdl_2026_r1` | Their factory target uses Vivado 2022.2 |
 
 Engaging RX decimation while channel 1 is unfiltered (our wiring) samples
 ch1 at full rate against a ÷8 strobe from ch0 — same upstream trap Fishball
 documents. Prefer AD9361/on-chip filters from userspace until a `dfe_rf` /
 both-channel FIR profile lands.
+
+### Channel alignment & user slot latency
+
+Only channel 0 (`i0/q0`) passes through `user_slot_0` in `dfe_rf` and `ofdm_phy`
+(`7 l_clk` cycles RX latency, `17 l_clk` cycles TX latency — constant in both
+active DSP and `RX_BYPASS=1`/`TX_BYPASS=1` when `ofdm_gate_en=0`). Channel 1
+(`i1/q1`) never enters `user_slot_0`:
+
+- In `dfe_rf`, ch1 connects directly between `axi_ad9361` and `cpack` /
+  `tx_upack` with zero slot delay, so ch0 and ch1 are skewed by 7 `l_clk` (RX) /
+  17 `l_clk` (TX) if both channels are captured or driven together.
+- In `ofdm_phy`, `system_bd.tcl` ties `cpack/enable_2..3` (ch1) to `GND` to
+  enforce single-channel capture and prevent ch0/ch1 skew (especially when
+  `ofdm_gate_en=1`).
 
 ## TX path (mirror + traps)
 
@@ -94,7 +108,7 @@ AD9361 control is still PS SPI0 EMIO). `axi_tdd_0` @ `0x7C440000`.
 | `sys_cpu_clk` | PS7 `FCLK_CLK0` (`system_sys_ps7_0.xdc`) | **100 MHz** (10.000 ns) | AXI-Lite interconnects, DMA MM side, `user_slot` CSR |
 | `sys_200m_clk` | PS7 `FCLK_CLK1` (`system_sys_ps7_0.xdc`) | **200 MHz** (5.000 ns) | `axi_ad9361/delay_clk` only |
 
-In 2R2T LVDS, `l_clk` is ~2× sample rate with `adc_valid` every other cycle (up to 61.44 MHz in 1R1T or 122.88 MHz in 2R2T; closed conservatively at **250 MHz / 4.000 ns**). Both `bypass` and `dfe_rf` v2.0 close with zero unclocked endpoints (`no_clock = 0`), zero TNS/THS, and positive WNS/WHS across all intra-clock and CDC paths (`user_slot_cdc.xdc`).
+In 2R2T LVDS, `l_clk` is ~2× sample rate with `adc_valid` every other cycle (up to 61.44 MHz in 1R1T or 122.88 MHz in 2R2T; closed conservatively at **250 MHz / 4.000 ns**). `bypass`, `dfe_rf`, and `ofdm_phy` close with zero unclocked endpoints (`no_clock = 0`), zero TNS/THS, and positive WNS/WHS across all intra-clock and CDC paths (`user_slot_cdc.xdc`).
 
 ## Address map (vendor-compatible)
 
@@ -106,7 +120,7 @@ In 2R2T LVDS, `l_clk` is ~2× sample rate with `adc_valid` every other cycle (up
 | `0x7C420000` | TX DMA | `7c420000.dma` |
 | `0x7C430000` | `axi_spi` | PL QSPI master |
 | `0x7C440000` | `axi_tdd_0` | TDD (24-bit `TDD_SYNC` counter) |
-| `0x43C00000` | `user_slot_0` | Profile-dependent slot (`bypass` stub or `dfe_rf` v2.0, `docs/dfe-rf-slot.md`) |
+| `0x43C00000` | `user_slot_0` | Profile-dependent slot (omitted in `bypass`; `dfe_rf` v2.1 `0x00020101` or `ofdm_phy` v4.1 `0x00040102`) |
 
 Moving a base without a matching device-tree change breaks the vendor rootfs
 path — bypass profile must keep these addresses.
