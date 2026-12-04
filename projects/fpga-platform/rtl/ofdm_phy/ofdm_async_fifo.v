@@ -53,14 +53,14 @@ module ofdm_async_fifo #(
     end
   endfunction
 
-  wire wr_fire = wr_en && !wr_full_reg;
+  wire wr_fire = wr_en && !wr_full_reg && !wr_rst;
   wire [ADDR_W:0] wr_bin_p2_w    = wr_bin_p1_reg + ONE_PTR;
   wire [ADDR_W:0] wr_gray_p2_w   = bin2gray(wr_bin_p2_w);
   wire [ADDR_W:0] wr_full_tgt_w  = {~rd_gray_sync2_reg[ADDR_W:ADDR_W-1], rd_gray_sync2_reg[ADDR_W-2:0]};
   wire            wr_eq_cur_w    = (wr_gray_reg == wr_full_tgt_w);
   wire            wr_eq_p1_w     = (wr_gray_p1_reg == wr_full_tgt_w);
 
-  wire rd_fire = rd_en && !rd_empty_reg;
+  wire rd_fire = rd_en && !rd_empty_reg && !rd_rst;
   wire [ADDR_W:0] rd_bin_p2_w    = rd_bin_p1_reg + ONE_PTR;
   wire [ADDR_W:0] rd_gray_p2_w   = bin2gray(rd_bin_p2_w);
   wire            rd_eq_cur_w    = (rd_gray_reg == wr_gray_sync2_reg);

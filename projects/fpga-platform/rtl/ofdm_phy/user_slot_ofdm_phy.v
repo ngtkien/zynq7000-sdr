@@ -139,6 +139,7 @@ module user_slot_ofdm_phy (
   wire        stf_active_w;
   reg         lts_locked_reg;
   wire        gate_busy_w;
+  wire        pre_ltf_ovf_w;
   wire        he_rlsig_flag_w;
   reg  [15:0] last_lts_score_reg;
   wire [31:0] ofdm_stf_cnt_w;
@@ -146,6 +147,10 @@ module user_slot_ofdm_phy (
   wire [31:0] ofdm_he_cnt_w;
   reg  signed [19:0] last_cfo_reg;
   wire [31:0] ofdm_out_smp_cnt_w;
+
+  // Two-domain async FIFO reset signals from u_csr
+  wire        axi_fifo_rst_w;
+  wire        lclk_fifo_rst_w;
 
   // Phase C2 RX decoder control & telemetry in s_axi_aclk domain
   wire        axi_dec_en_w;
@@ -235,12 +240,15 @@ module user_slot_ofdm_phy (
     .lclk_lts_locked        (lts_locked_reg),
     .lclk_gate_busy         (gate_busy_w),
     .lclk_last_he_rlsig_flag(he_rlsig_flag_w),
+    .lclk_pre_ltf_ovf       (pre_ltf_ovf_w),
     .lclk_last_lts_score    (last_lts_score_reg),
     .lclk_ofdm_stf_cnt      (ofdm_stf_cnt_w),
     .lclk_ofdm_lts_cnt      (ofdm_lts_cnt_w),
     .lclk_ofdm_he_cnt       (ofdm_he_cnt_w),
     .lclk_last_cfo_bam20    (last_cfo_reg),
     .lclk_ofdm_out_smp_cnt  (ofdm_out_smp_cnt_w),
+    .axi_fifo_rst           (axi_fifo_rst_w),
+    .lclk_fifo_rst          (lclk_fifo_rst_w),
     .axi_dec_en             (axi_dec_en_w),
     .axi_out_fft_en         (axi_out_fft_en_w),
     .axi_strm_mode          (axi_strm_mode_w),
@@ -695,21 +703,22 @@ module user_slot_ofdm_phy (
     .out_i                 (gate_out_i_w),
     .out_q                 (gate_out_q_w),
     .gate_busy             (gate_busy_w),
+    .pre_ltf_ovf           (pre_ltf_ovf_w),
     .gated_sample_cnt      (ofdm_out_smp_cnt_w)
   );
 
-  // Dual-clock BRAM Async FIFOs (instance names MUST match user_slot_cdc.xdc)
+  // Dual-clock BRAM Async FIFOs (instance names MUST match user_slot_cdc.xdc / ofdm_phy_cdc.xdc)
   ofdm_async_fifo #(
     .ADDR_W (10),
     .DATA_W (36)
   ) u_rx_to_dec_fifo (
     .wr_clk   (l_clk),
-    .wr_rst   (l_rst_ofdm_r),
+    .wr_rst   (lclk_fifo_rst_w),
     .wr_en    (dec_wr_en_w),
     .wr_data  (dec_wr_data_w),
     .wr_full  (dec_wr_full_w),
     .rd_clk   (s_axi_aclk),
-    .rd_rst   (~s_axi_aresetn),
+    .rd_rst   (axi_fifo_rst_w),
     .rd_en    (in_fifo_rd_en_w),
     .rd_data  (in_fifo_rd_data_w),
     .rd_valid (in_fifo_rd_valid_w),
@@ -721,12 +730,12 @@ module user_slot_ofdm_phy (
     .DATA_W (36)
   ) u_dec_to_rx_fifo (
     .wr_clk   (s_axi_aclk),
-    .wr_rst   (~s_axi_aresetn),
+    .wr_rst   (axi_fifo_rst_w),
     .wr_en    (out_fifo_wr_en_w),
     .wr_data  (out_fifo_wr_data_w),
     .wr_full  (out_fifo_wr_full_w),
     .rd_clk   (l_clk),
-    .rd_rst   (l_rst_ofdm_r),
+    .rd_rst   (lclk_fifo_rst_w),
     .rd_en    (ret_rd_en_w),
     .rd_data  (ret_rd_data_w),
     .rd_valid (ret_rd_valid_w),
@@ -878,7 +887,7 @@ module user_slot_ofdm_phy (
         rx_peak_q_reg   <= 16'd0;
         rx_clip_cnt_reg <= 32'd0;
         tx_peak_i_reg   <= 16'd0;
-        tx_peak_q_reg   <= 32'd0;
+        tx_peak_q_reg   <= 16'd0;
         tx_clip_cnt_reg <= 32'd0;
       end else begin
         if (rx_mon_vld_i_d2 && ({3'd0, rx_abs_i_d2} > rx_peak_i_reg)) begin

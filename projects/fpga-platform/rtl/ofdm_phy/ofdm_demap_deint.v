@@ -20,6 +20,7 @@ module ofdm_demap_deint (
   input  wire               eq_is_lsig,
   input  wire signed [15:0] eq_i,
   input  wire signed [15:0] eq_q,
+  input  wire        [3:0]  eq_csi,
   input  wire               rate_valid,
   input  wire        [3:0]  rate_code,
   input  wire        [15:0] n_data_syms,
@@ -65,6 +66,27 @@ module ofdm_demap_deint (
         quant_llr = -$signed({1'b0, mag[2:0]});
       end else begin
         quant_llr = $signed({1'b0, mag[2:0]});
+      end
+    end
+  endfunction
+
+  function signed [3:0] scale_llr;
+    input signed [3:0] llr;
+    input        [3:0] csi;
+    reg [3:0] aval;
+    reg [7:0] scaled;
+    begin
+      aval   = llr[3] ? (~llr + 4'd1) : llr;
+      scaled = ({4'd0, aval} * {4'd0, csi} + 8'd4) >> 3;
+      if (scaled > 8'd7) begin
+        scaled = 8'd7;
+      end
+      if (scaled[2:0] == 3'd0) begin
+        scale_llr = 4'sd0;
+      end else if (llr[3]) begin
+        scale_llr = -$signed({1'b0, scaled[2:0]});
+      end else begin
+        scale_llr = $signed({1'b0, scaled[2:0]});
       end
     end
   endfunction
@@ -158,7 +180,7 @@ module ofdm_demap_deint (
   // -------------------------------------------------------------------------
   // 2. 4-Slot Q3.12 Input Symbol FIFO & Rate Latch
   // -------------------------------------------------------------------------
-  (* ram_style = "block" *) reg [31:0] sym_iq_ram [0:255]; // 1x RAMB18E1 (4 slots x 64-stride)
+  (* ram_style = "block" *) reg [35:0] sym_iq_ram [0:255]; // 1x RAMB18E1 (4 slots x 64-stride, {csi, I, Q})
   reg        slot_is_lsig [0:3];
   reg [1:0]  wr_slot, rd_slot;
   reg [2:0]  fifo_cnt;
@@ -192,7 +214,7 @@ module ofdm_demap_deint (
   wire        fifo_push   = !pkt_start && eq_valid && (wr_sc_eff == 6'd47);
   wire        iq_wr_en    = eq_valid;
   wire [7:0]  iq_wr_addr  = {wr_slot_eff, wr_sc_eff};
-  wire [31:0] iq_wr_data  = {eq_i, eq_q};
+  wire [35:0] iq_wr_data  = {eq_csi, eq_i, eq_q};
 
   // -------------------------------------------------------------------------
   // 3. Per-Symbol 6-Bank x 48 x 4-bit LLR RAM (Dual-Copy for 2 Reads/Clk)
@@ -223,20 +245,28 @@ module ofdm_demap_deint (
   reg [5:0]  demap_sc;
   reg        demap_rd_v;
   reg [5:0]  demap_rd_sc;
-  reg [31:0] demap_iq_r;
+  reg [35:0] demap_iq_r;
 
   // Stage P1: register BRAM output (allows DOA_REG packing / cuts 2.125 ns BRAM Tco)
   reg        demap_v_p1;
   reg [5:0]  demap_sc_p1;
-  reg [31:0] demap_iq_p1;
+  reg [35:0] demap_iq_p1;
 
-  // Stage P2: register abs/TH1 differences before quant_llr + LUTRAM write
+  // Stage P2: register abs/TH1 differences before quant_llr
   reg               demap_v_p2;
   reg [5:0]         demap_sc_p2;
+  reg [3:0]         dm_csi_p2;
   reg signed [16:0] dm_i_p2, dm_q_p2;
   reg signed [16:0] dm_d1_16i_p2, dm_d1_16q_p2;
   reg signed [16:0] dm_d1_64i_p2, dm_d1_64q_p2;
   reg signed [16:0] dm_abs_d1_64i_p2, dm_abs_d1_64q_p2;
+
+  // Stage P3: register quantized LLRs before CSI scaling + LUTRAM writeback
+  reg               demap_v_p3;
+  reg [5:0]         demap_sc_p3;
+  reg [3:0]         dm_csi_p3;
+  reg signed [3:0]  dm_llr0_p3, dm_llr1_p3, dm_llr2_p3;
+  reg signed [3:0]  dm_llr3_p3, dm_llr4_p3, dm_llr5_p3;
 
   // Dedicated single-port write + single-port sync read for clean RAMB18E1 inference
   wire       iq_rd_en   = (state == ST_DEMAP) && (demap_sc <= 6'd47);
@@ -357,13 +387,19 @@ module ofdm_demap_deint (
       demap_rd_sc    <= 6'd0;
       demap_v_p1     <= 1'b0;
       demap_sc_p1    <= 6'd0;
-      demap_iq_p1    <= 32'd0;
+      demap_iq_p1    <= 36'd0;
       demap_v_p2     <= 1'b0;
       demap_sc_p2    <= 6'd0;
+      dm_csi_p2      <= 4'd8;
       dm_i_p2        <= 17'sd0; dm_q_p2        <= 17'sd0;
       dm_d1_16i_p2   <= 17'sd0; dm_d1_16q_p2   <= 17'sd0;
       dm_d1_64i_p2   <= 17'sd0; dm_d1_64q_p2   <= 17'sd0;
       dm_abs_d1_64i_p2 <= 17'sd0; dm_abs_d1_64q_p2 <= 17'sd0;
+      demap_v_p3     <= 1'b0;
+      demap_sc_p3    <= 6'd0;
+      dm_csi_p3      <= 4'd8;
+      dm_llr0_p3     <= 4'sd0; dm_llr1_p3     <= 4'sd0; dm_llr2_p3     <= 4'sd0;
+      dm_llr3_p3     <= 4'sd0; dm_llr4_p3     <= 4'sd0; dm_llr5_p3     <= 4'sd0;
       step_cnt       <= 8'd0;
       bit_k          <= 9'd0;
       punc_phase     <= 2'd0;
@@ -391,6 +427,7 @@ module ofdm_demap_deint (
       demap_rd_v     <= 1'b0;
       demap_v_p1     <= 1'b0;
       demap_v_p2     <= 1'b0;
+      demap_v_p3     <= 1'b0;
       st_v_a         <= 1'b0;
       st_v_b         <= 1'b0;
       vit_valid      <= 1'b0;
@@ -433,6 +470,7 @@ module ofdm_demap_deint (
 
       demap_v_p2       <= demap_v_p1;
       demap_sc_p2      <= demap_sc_p1;
+      dm_csi_p2        <= demap_iq_p1[35:32];
       dm_i_p2          <= dm_i;
       dm_q_p2          <= dm_q;
       dm_d1_16i_p2     <= dm_d1_16i;
@@ -442,13 +480,29 @@ module ofdm_demap_deint (
       dm_abs_d1_64i_p2 <= dm_abs_d1_64i;
       dm_abs_d1_64q_p2 <= dm_abs_d1_64q;
 
-      if (demap_v_p2) begin
-        llr_bank_a0[demap_sc_p2] <= dm_llr0_w; llr_bank_b0[demap_sc_p2] <= dm_llr0_w;
-        llr_bank_a1[demap_sc_p2] <= dm_llr1_w; llr_bank_b1[demap_sc_p2] <= dm_llr1_w;
-        llr_bank_a2[demap_sc_p2] <= dm_llr2_w; llr_bank_b2[demap_sc_p2] <= dm_llr2_w;
-        llr_bank_a3[demap_sc_p2] <= dm_llr3_w; llr_bank_b3[demap_sc_p2] <= dm_llr3_w;
-        llr_bank_a4[demap_sc_p2] <= dm_llr4_w; llr_bank_b4[demap_sc_p2] <= dm_llr4_w;
-        llr_bank_a5[demap_sc_p2] <= dm_llr5_w; llr_bank_b5[demap_sc_p2] <= dm_llr5_w;
+      demap_v_p3  <= demap_v_p2;
+      demap_sc_p3 <= demap_sc_p2;
+      dm_csi_p3   <= dm_csi_p2;
+      dm_llr0_p3  <= dm_llr0_w;
+      dm_llr1_p3  <= dm_llr1_w;
+      dm_llr2_p3  <= dm_llr2_w;
+      dm_llr3_p3  <= dm_llr3_w;
+      dm_llr4_p3  <= dm_llr4_w;
+      dm_llr5_p3  <= dm_llr5_w;
+
+      if (demap_v_p3) begin
+        llr_bank_a0[demap_sc_p3] <= scale_llr(dm_llr0_p3, dm_csi_p3);
+        llr_bank_b0[demap_sc_p3] <= scale_llr(dm_llr0_p3, dm_csi_p3);
+        llr_bank_a1[demap_sc_p3] <= scale_llr(dm_llr1_p3, dm_csi_p3);
+        llr_bank_b1[demap_sc_p3] <= scale_llr(dm_llr1_p3, dm_csi_p3);
+        llr_bank_a2[demap_sc_p3] <= scale_llr(dm_llr2_p3, dm_csi_p3);
+        llr_bank_b2[demap_sc_p3] <= scale_llr(dm_llr2_p3, dm_csi_p3);
+        llr_bank_a3[demap_sc_p3] <= scale_llr(dm_llr3_p3, dm_csi_p3);
+        llr_bank_b3[demap_sc_p3] <= scale_llr(dm_llr3_p3, dm_csi_p3);
+        llr_bank_a4[demap_sc_p3] <= scale_llr(dm_llr4_p3, dm_csi_p3);
+        llr_bank_b4[demap_sc_p3] <= scale_llr(dm_llr4_p3, dm_csi_p3);
+        llr_bank_a5[demap_sc_p3] <= scale_llr(dm_llr5_p3, dm_csi_p3);
+        llr_bank_b5[demap_sc_p3] <= scale_llr(dm_llr5_p3, dm_csi_p3);
       end
 
       // Main processing FSM
@@ -484,7 +538,7 @@ module ofdm_demap_deint (
             demap_rd_v  <= 1'b1;
             demap_rd_sc <= demap_sc;
             demap_sc    <= demap_sc + 6'd1;
-          end else if (!demap_rd_v && !demap_v_p1 && !demap_v_p2) begin
+          end else if (!demap_rd_v && !demap_v_p1 && !demap_v_p2 && !demap_v_p3) begin
             // Last demap writeback (sc=47) completed
             fifo_pop   = 1'b1;
             rd_slot    <= rd_slot + 2'd1;

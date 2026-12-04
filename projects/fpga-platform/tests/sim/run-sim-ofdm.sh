@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tier-1 RTL simulation for user_slot_ofdm_phy (TC-OFDM-SIM-01..12) using Vivado xsim
+# Tier-1 RTL simulation for user_slot_ofdm_phy (TC-OFDM-SIM-01..16) using Vivado xsim
 # plus Octave test-vector generation and Python IEEE 802.11 FCS decode check.
 set -euo pipefail
 
@@ -10,7 +10,7 @@ SIM_DIR="$ROOT/projects/fpga-platform/tests/sim"
 OCTAVE_DIR="$ROOT/projects/ofdm-link/sim/octave"
 REFDEC_DIR="$ROOT/projects/ofdm-link/sim/refdec"
 WORK_DIR="$ROOT/output/fpga-platform/sim_ofdm"
-TV_DIR="${OFDM_PHY_TV_DIR:-/tmp/ofdm_phy_tv}"
+TV_DIR="${OFDM_PHY_TV_DIR:-$ROOT/output/ofdm_phy_tv}"
 
 # shellcheck source=../../scripts/vivado-env.sh
 source "$ROOT/projects/fpga-platform/scripts/vivado-env.sh"
@@ -22,7 +22,7 @@ echo "== Step 1: Generating Octave golden test vectors in $TV_DIR =="
 mkdir -p "$TV_DIR"
 (
   cd "$OCTAVE_DIR"
-  flatpak run --filesystem=/tmp org.octave.Octave --no-gui --quiet \
+  flatpak run --filesystem="$ROOT" --filesystem="$TV_DIR" org.octave.Octave --no-gui --quiet \
     --eval "gen_ofdm_phy_tv('$TV_DIR')"
 )
 
@@ -53,10 +53,10 @@ xvlog --sv \
 echo "== Step 3: Elaborating tb_user_slot_ofdm_phy =="
 xelab --debug off --timescale 1ns/1ps tb_user_slot_ofdm_phy -s tb_user_slot_ofdm_phy_snap
 
-echo "== Step 4: Running xsim (TC-OFDM-SIM-01..12) =="
+echo "== Step 4: Running xsim (TC-OFDM-SIM-01..16) =="
 xsim tb_user_slot_ofdm_phy_snap -testplusarg "TV_DIR=$TV_DIR" -runall | tee "$WORK_DIR/xsim_ofdm.log"
 
-grep -q "PASS: TC-OFDM-SIM-01..12 ALL GATES PASSED" "$WORK_DIR/xsim_ofdm.log"
+grep -q "PASS: TC-OFDM-SIM-01..16 ALL GATES PASSED" "$WORK_DIR/xsim_ofdm.log"
 
 echo "== Step 5: Python IEEE 802.11 FCS decode on gated simulation dumps =="
 python3 - "$TV_DIR" "$REFDEC_DIR" <<'PY'
@@ -108,4 +108,4 @@ for fname, expect_rate, expect_min_len in (
     print(f'PASS: {fname} decoded rate={decoded["rate"]} Mbps len={decoded["len"]} service_ok=True fcs_ok=True')
 PY
 
-echo "== PASS: Phase C2 OFDM PHY RTL simulation (12/12) & FCS decode complete =="
+echo "== PASS: Phase C2 OFDM PHY RTL simulation (15/15) & FCS decode complete =="

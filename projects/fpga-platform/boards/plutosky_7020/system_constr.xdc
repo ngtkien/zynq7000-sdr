@@ -89,5 +89,5 @@ set_property  -dict {PACKAGE_PIN  N16  IOSTANDARD LVCMOS25} [get_ports pl_spi_mo
 create_clock -period 4.000 -name rx_clk [get_ports rx_clk_in_p]
 
 # Quasi-static FIR bypass control bits crossing from clk_fpga_0 (100 MHz) into rx_clk
-set_false_path -quiet -from [get_cells -quiet {i_system_wrapper/system_i/axi_ad9361/inst/i_rx/i_up_adc_common/up_adc_gpio_out_int_reg[0]}]
-set_false_path -quiet -from [get_cells -quiet {i_system_wrapper/system_i/axi_ad9361/inst/i_tx/i_up_dac_common/up_dac_gpio_out_int_reg[0]}]
+set_false_path -from [get_cells {i_system_wrapper/system_i/axi_ad9361/inst/i_rx/i_up_adc_common/up_adc_gpio_out_int_reg[0]}]
+set_false_path -from [get_cells {i_system_wrapper/system_i/axi_ad9361/inst/i_tx/i_up_dac_common/up_dac_gpio_out_int_reg[0]}]

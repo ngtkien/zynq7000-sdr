@@ -1,13 +1,14 @@
 `timescale 1ns/1ps
 // CDC-safe AXI4-Lite CSR slave for the user_slot (base 0x43C0_0000, 4 KiB).
-// Version 2.0 (0x00020001): closed-loop toggle handshakes for BOTH config writes
+// Version 2.1 (0x00020101): closed-loop toggle handshakes for BOTH config writes
 // (s_axi_aclk -> l_clk) and telemetry snapshots (l_clk -> s_axi_aclk), plus
+// heartbeat l_clk_alive watchdog, l_rst-to-lclk_* config resync,
 // RX IQ compensation, TX polar CFR / burst ramp controls, and power telemetry.
 // AXI read/write handshakes always complete on s_axi_aclk and never stall when
 // AD9361 l_clk is stopped at 0 Hz.
 module user_slot_axi_csr #(
   parameter [31:0] MAGIC_ID = 32'h44464531, // "DFE1"
-  parameter [31:0] VERSION  = 32'h00020001  // v2.0, profile 0x01 (dfe_rf)
+  parameter [31:0] VERSION  = 32'h00020101  // v2.1, profile 0x01 (dfe_rf)
 ) (
   // AXI4-Lite slave interface (100 MHz CPU clock domain)
   input  wire        s_axi_aclk,
@@ -124,7 +125,30 @@ module user_slot_axi_csr #(
   (* ASYNC_REG = "TRUE" *) reg snap_ack_sync1_reg;
   (* ASYNC_REG = "TRUE" *) reg snap_ack_sync2_reg;
   reg        axi_lclk_alive;
+  reg [8:0]  lclk_wd_cnt;
   reg        axi_snap_tog_vis;
+
+  // l_rst notification handshake (keeps lclk_* copies coherent with AXI regs after l_rst)
+  reg [1:0]  axi_rst_state;
+  reg        axi_rst_req_reg;
+  reg        axi_lrst_ack_reg;
+  (* ASYNC_REG = "TRUE" *) reg axi_lclk_ack_sync1_reg;
+  (* ASYNC_REG = "TRUE" *) reg axi_lclk_ack_sync2_reg;
+  (* ASYNC_REG = "TRUE" *) reg axi_lrst_req_sync1_reg;
+  (* ASYNC_REG = "TRUE" *) reg axi_lrst_req_sync2_reg;
+  reg        axi_lrst_resync_pending;
+
+  (* ASYNC_REG = "TRUE" *) reg lclk_axi_rst_sync1_reg = 1'b0;
+  (* ASYNC_REG = "TRUE" *) reg lclk_axi_rst_sync2_reg = 1'b0;
+  (* ASYNC_REG = "TRUE" *) reg lclk_lrst_ack_sync1_reg = 1'b0;
+  (* ASYNC_REG = "TRUE" *) reg lclk_lrst_ack_sync2_reg = 1'b0;
+  reg        lclk_axi_ack_reg  = 1'b0;
+  reg        lclk_lrst_req_reg = 1'b0;
+
+  localparam [1:0] RST_IDLE           = 2'd0;
+  localparam [1:0] RST_AXI_REQ        = 2'd1;
+  localparam [1:0] RST_WAIT_LCLK_CLR  = 2'd2;
+  localparam [1:0] RST_WAIT_LRST_DROP = 2'd3;
 
   reg [31:0] axi_stat_rx_peak;
   reg [31:0] axi_stat_rx_clip_cnt;
@@ -205,12 +229,58 @@ module user_slot_axi_csr #(
       clr_req_tog_reg         <= 1'b0;
       clr_ack_sync1_reg       <= 1'b0;
       clr_ack_sync2_reg       <= 1'b0;
+
+      axi_rst_state           <= RST_AXI_REQ;
+      axi_rst_req_reg         <= 1'b1;
+      axi_lrst_ack_reg        <= 1'b0;
+      axi_lclk_ack_sync1_reg  <= 1'b0;
+      axi_lclk_ack_sync2_reg  <= 1'b0;
+      axi_lrst_req_sync1_reg  <= 1'b0;
+      axi_lrst_req_sync2_reg  <= 1'b0;
+      axi_lrst_resync_pending <= 1'b0;
     end else begin
       // Closed-loop ack synchronizers from l_clk
-      cfg_ack_sync1_reg <= cfg_ack_tog_reg;
-      cfg_ack_sync2_reg <= cfg_ack_sync1_reg;
-      clr_ack_sync1_reg <= clr_ack_tog_reg;
-      clr_ack_sync2_reg <= clr_ack_sync1_reg;
+      cfg_ack_sync1_reg      <= cfg_ack_tog_reg;
+      cfg_ack_sync2_reg      <= cfg_ack_sync1_reg;
+      clr_ack_sync1_reg      <= clr_ack_tog_reg;
+      clr_ack_sync2_reg      <= clr_ack_sync1_reg;
+      axi_lclk_ack_sync1_reg <= lclk_axi_ack_reg;
+      axi_lclk_ack_sync2_reg <= axi_lclk_ack_sync1_reg;
+      axi_lrst_req_sync1_reg <= lclk_lrst_req_reg;
+      axi_lrst_req_sync2_reg <= axi_lrst_req_sync1_reg;
+
+      axi_lrst_resync_pending <= 1'b0;
+      case (axi_rst_state)
+        RST_IDLE: begin
+          axi_rst_req_reg  <= 1'b0;
+          axi_lrst_ack_reg <= 1'b0;
+          if (axi_lrst_req_sync2_reg) begin
+            axi_lrst_ack_reg <= 1'b1;
+            axi_rst_state    <= RST_WAIT_LRST_DROP;
+          end
+        end
+        RST_AXI_REQ: begin
+          axi_rst_req_reg  <= 1'b1;
+          axi_lrst_ack_reg <= 1'b0;
+          if (axi_lclk_ack_sync2_reg) begin
+            axi_rst_req_reg <= 1'b0;
+            axi_rst_state   <= RST_WAIT_LCLK_CLR;
+          end
+        end
+        RST_WAIT_LCLK_CLR: begin
+          if (!axi_lclk_ack_sync2_reg) begin
+            axi_rst_state <= RST_IDLE;
+          end
+        end
+        RST_WAIT_LRST_DROP: begin
+          if (!axi_lrst_req_sync2_reg) begin
+            axi_lrst_ack_reg        <= 1'b0;
+            axi_lrst_resync_pending <= 1'b1;
+            axi_rst_state           <= RST_IDLE;
+          end
+        end
+        default: axi_rst_state <= RST_IDLE;
+      endcase
 
       if (~s_axi_awready && s_axi_awvalid && ~aw_seen && ~s_axi_bvalid && aw_en) begin
         s_axi_awready      <= 1'b1;
@@ -280,8 +350,12 @@ module user_slot_axi_csr #(
           aw_en        <= 1'b1;
         end
 
+        if (axi_lrst_resync_pending) begin
+          cfg_dirty_reg <= 1'b1;
+        end
+
         // Launch config update when previous handshake is acknowledged and dirty
-        if (cfg_dirty_reg && (cfg_req_tog_reg == cfg_ack_sync2_reg)) begin
+        if ((cfg_dirty_reg || axi_lrst_resync_pending) && (cfg_req_tog_reg == cfg_ack_sync2_reg)) begin
           cfg_hold_rx_bypass      <= reg_ctrl[0];
           cfg_hold_tx_bypass      <= reg_ctrl[1];
           cfg_hold_rx_dc_en       <= reg_ctrl[2];
@@ -379,7 +453,15 @@ module user_slot_axi_csr #(
   reg [31:0] snap_tx_pwr_avg_reg;
 
   always @(posedge l_clk) begin
+    lclk_axi_rst_sync1_reg  <= axi_rst_req_reg;
+    lclk_axi_rst_sync2_reg  <= lclk_axi_rst_sync1_reg;
+    lclk_lrst_ack_sync1_reg <= axi_lrst_ack_reg;
+    lclk_lrst_ack_sync2_reg <= lclk_lrst_ack_sync1_reg;
+
     if (l_rst) begin
+      lclk_axi_ack_reg       <= 1'b0;
+      lclk_lrst_req_reg      <= 1'b1;
+
       cfg_req_sync1_reg      <= 1'b0;
       cfg_req_sync2_reg      <= 1'b0;
       cfg_ack_tog_reg        <= 1'b0;
@@ -418,6 +500,11 @@ module user_slot_axi_csr #(
       snap_rx_pwr_avg_reg    <= 32'd0;
       snap_tx_pwr_avg_reg    <= 32'd0;
     end else begin
+      lclk_axi_ack_reg <= lclk_axi_rst_sync2_reg;
+      if (lclk_lrst_ack_sync2_reg) begin
+        lclk_lrst_req_reg <= 1'b0;
+      end
+
       cfg_req_sync1_reg <= cfg_req_tog_reg;
       cfg_req_sync2_reg <= cfg_req_sync1_reg;
 
@@ -474,6 +561,7 @@ module user_slot_axi_csr #(
       snap_ack_sync1_reg     <= 1'b0;
       snap_ack_sync2_reg     <= 1'b0;
       axi_lclk_alive         <= 1'b0;
+      lclk_wd_cnt            <= 9'd0;
       axi_snap_tog_vis       <= 1'b0;
       axi_stat_rx_peak       <= 32'd0;
       axi_stat_rx_clip_cnt   <= 32'd0;
@@ -499,8 +587,13 @@ module user_slot_axi_csr #(
         axi_stat_rx_pwr_avg    <= snap_rx_pwr_avg_reg;
         axi_stat_tx_pwr_avg    <= snap_tx_pwr_avg_reg;
         axi_lclk_alive         <= 1'b1;
+        lclk_wd_cnt            <= 9'd0;
         axi_snap_tog_vis       <= ~axi_snap_tog_vis;
         snap_req_tog_reg       <= ~snap_req_tog_reg;
+      end else if (lclk_wd_cnt == 9'd511) begin
+        axi_lclk_alive <= 1'b0;
+      end else begin
+        lclk_wd_cnt <= lclk_wd_cnt + 9'd1;
       end
     end
   end

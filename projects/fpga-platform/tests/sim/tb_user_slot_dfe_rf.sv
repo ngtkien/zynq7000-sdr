@@ -169,7 +169,7 @@ module tb_user_slot_dfe_rf;
     axi_read(12'h000, rdata, cyc);
     if (rdata !== 32'h44464531) fail_msg($sformatf("TC-SIM-05 MAGIC_ID=0x%08x", rdata));
     axi_read(12'h004, rdata, cyc);
-    if (rdata !== 32'h00020001) fail_msg($sformatf("TC-SIM-05 VERSION=0x%08x", rdata));
+    if (rdata !== 32'h00020101) fail_msg($sformatf("TC-SIM-05 VERSION=0x%08x", rdata));
     axi_read(12'h00C, rdata, cyc);
     if (rdata !== 32'h00000083) fail_msg($sformatf("TC-SIM-05 CTRL default=0x%08x", rdata));
     axi_write(12'h000, 32'hDEADBEEF, 4'hF, cyc);
@@ -177,7 +177,7 @@ module tb_user_slot_dfe_rf;
     axi_read(12'h000, rdata, cyc);
     if (rdata !== 32'h44464531) fail_msg("TC-SIM-05 RO MAGIC_ID overwritten");
     axi_read(12'h004, rdata, cyc);
-    if (rdata !== 32'h00020001) fail_msg("TC-SIM-05 RO VERSION overwritten");
+    if (rdata !== 32'h00020101) fail_msg("TC-SIM-05 RO VERSION overwritten");
     axi_write(12'h008, 32'h12345678, 4'hF, cyc);
     axi_write(12'h008, 32'hAABB0000, 4'b1100, cyc);
     axi_read(12'h008, rdata, cyc);
@@ -323,7 +323,14 @@ module tb_user_slot_dfe_rf;
       axi_read(12'h020, rdata, cyc);
       if (^rdata === 1'bx) fail_msg("TC-SIM-04 X-prop on RX_PEAK with l_clk stopped");
     end
+    // Watchdog self-clearing check: hold l_clk stopped for 550 s_axi_aclk cycles -> l_clk_alive=0
+    repeat (550) @(posedge s_axi_aclk);
+    axi_read(12'h01C, rdata, cyc);
+    if (rdata[0] !== 1'b0) fail_msg($sformatf("TC-SIM-04 sticky l_clk_alive=1 with l_clk stopped (0x%08x)", rdata));
     l_clk_enable <= 1'b1;
+    wait_cdc();
+    axi_read(12'h01C, rdata, cyc);
+    if (rdata[0] !== 1'b1) fail_msg($sformatf("TC-SIM-04 l_clk_alive failed to recover after l_clk resume (0x%08x)", rdata));
     axi_read(12'h034, rdata, cyc);
     begin
       logic [31:0] before_cnt, after_cnt;
@@ -337,6 +344,26 @@ module tb_user_slot_dfe_rf;
       wait_cdc();
       axi_read(12'h034, after_cnt, cyc);
       if (after_cnt <= before_cnt) fail_msg("TC-SIM-04 telemetry failed to resume after l_clk recovery");
+    end
+    // l_rst resync check: even number of writes so cfg_req_tog_reg returns to 0, then pulse l_rst
+    axi_write(12'h010, 32'h00001800, 4'hF, cyc);
+    wait_cdc();
+    axi_write(12'h00C, 32'h00000089, 4'hF, cyc); // TX_BYPASS=0, TX_CLIP_EN=1, RX_BYPASS=1
+    wait_cdc();
+    @(posedge l_clk); l_rst <= 1'b1;
+    repeat (4) @(posedge l_clk);
+    @(posedge l_clk); l_rst <= 1'b0;
+    wait_cdc();
+    @(posedge l_clk);
+    tx_valid_i0 <= 1'b1; tx_in_data_i0 <= 16'sd20000;
+    tx_valid_q0 <= 1'b1; tx_in_data_q0 <= -16'sd20000;
+    @(posedge l_clk);
+    tx_valid_i0 <= 1'b0; tx_valid_q0 <= 1'b0;
+    repeat (16) @(posedge l_clk);
+    #0.2;
+    if ($signed(tx_out_data_i0) !== 16'sd6144 || $signed(tx_out_data_q0) !== -16'sd6144) begin
+      fail_msg($sformatf("TC-SIM-04 l_rst broke lclk_* config sync out=(%0d,%0d)",
+                         $signed(tx_out_data_i0), $signed(tx_out_data_q0)));
     end
     if (total_errors == sim04_errs) $display("PASS: TC-SIM-04 CDC clock-loss immunity and clean recovery");
 

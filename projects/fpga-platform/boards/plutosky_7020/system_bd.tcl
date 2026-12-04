@@ -290,6 +290,9 @@ ad_connect  axi_ad9361/l_clk axi_ad9361/clk
 
 set fpga_profile [expr {[info exists ::env(FPGA_PLATFORM_PROFILE)] ? $::env(FPGA_PLATFORM_PROFILE) : "bypass"}]
 puts "INFO: fpga-platform profile = $fpga_profile"
+if {$fpga_profile ne "bypass" && $fpga_profile ne "dfe_rf" && $fpga_profile ne "ofdm_phy"} {
+  error "ERROR: unknown FPGA_PLATFORM_PROFILE '$fpga_profile' (expected bypass, dfe_rf, or ofdm_phy)"
+}
 
 ad_connect axi_ad9361/l_clk rx_fir_decimator/aclk
 
@@ -343,6 +346,7 @@ if {$fpga_profile eq "dfe_rf"} {
     [file join $_ofdm_dir ofdm_frame_gate.v] \
     [file join $_ofdm_dir ofdm_phy_csr.v] \
     [file join $_ofdm_dir user_slot_ofdm_phy.v]]
+  add_files -fileset constrs_1 -norecurse [file join $_ofdm_dir ofdm_phy_cdc.xdc]
   update_compile_order -fileset sources_1
 
   create_bd_cell -type module -reference user_slot_ofdm_phy user_slot_0
@@ -375,10 +379,19 @@ if {$fpga_profile eq "dfe_rf"} {
 ad_connect axi_ad9361/l_clk cpack/clk
 ad_connect axi_ad9361/rst cpack/reset
 
-ad_connect axi_ad9361/adc_enable_i1 cpack/enable_2
-ad_connect axi_ad9361/adc_data_i1 cpack/fifo_wr_data_2
-ad_connect axi_ad9361/adc_enable_q1 cpack/enable_3
-ad_connect axi_ad9361/adc_data_q1 cpack/fifo_wr_data_3
+if {$fpga_profile eq "ofdm_phy"} {
+  # Enforce single-channel (ch0) RX capture in ofdm_phy so ofdm_gate_en=1
+  # cannot pack unbuffered/misaligned ch1 samples alongside gated ch0.
+  ad_connect GND cpack/enable_2
+  ad_connect axi_ad9361/adc_data_i1 cpack/fifo_wr_data_2
+  ad_connect GND cpack/enable_3
+  ad_connect axi_ad9361/adc_data_q1 cpack/fifo_wr_data_3
+} else {
+  ad_connect axi_ad9361/adc_enable_i1 cpack/enable_2
+  ad_connect axi_ad9361/adc_data_i1 cpack/fifo_wr_data_2
+  ad_connect axi_ad9361/adc_enable_q1 cpack/enable_3
+  ad_connect axi_ad9361/adc_data_q1 cpack/fifo_wr_data_3
+}
 
 ad_connect cpack/enable_0 rx_fir_decimator/enable_out_0
 ad_connect cpack/enable_1 rx_fir_decimator/enable_out_1

@@ -52,10 +52,14 @@ module ofdm_frame_gate #(
   output reg  signed [15:0] out_i,
   output reg  signed [15:0] out_q,
   output wire               gate_busy,
+  output reg                pre_ltf_ovf,
   output reg         [31:0] gated_sample_cnt
 );
 
-  localparam integer BUF_DEPTH = (1 << BUF_ADDR_W);
+  localparam integer BUF_DEPTH     = (1 << BUF_ADDR_W);
+  // Reserve 8 samples of BRAM headroom across ST_PREP1/2 + 4-word ST_TAG so
+  // incoming writes cannot lap rd_ptr before ST_DRAIN begins reading.
+  localparam [10:0]  MAX_TOTAL_LBK = BUF_DEPTH - 8;
 
   localparam [2:0] ST_IDLE      = 3'd0;
   localparam [2:0] ST_PREP1     = 3'd1;
@@ -162,6 +166,7 @@ module ofdm_frame_gate #(
   reg [BUF_ADDR_W-1:0] wr_ptr_snap;
   reg [9:0]            lookback_snap;
   reg [BUF_ADDR_W-1:0] rd_ptr_p1;
+  reg [10:0]           max_pre_p1;
 
   reg signed [19:0]    dphi_raw_latched;
   reg signed [19:0]    neg_dphi_latched;
@@ -258,6 +263,8 @@ module ofdm_frame_gate #(
       wr_ptr_snap              <= {BUF_ADDR_W{1'b0}};
       lookback_snap            <= 10'd0;
       rd_ptr_p1                <= {BUF_ADDR_W{1'b0}};
+      max_pre_p1               <= 11'd0;
+      pre_ltf_ovf              <= 1'b0;
       state                    <= ST_IDLE;
       tag_idx                  <= 2'd0;
       iq_bram_rem              <= 17'd0;
@@ -442,12 +449,36 @@ module ofdm_frame_gate #(
           end
 
           ST_PREP1: begin
-            rd_ptr_p1 <= wr_ptr_snap - lookback_snap;
-            state     <= ST_PREP2;
+            rd_ptr_p1  <= wr_ptr_snap - lookback_snap;
+            max_pre_p1 <= (MAX_TOTAL_LBK > {1'b0, lookback_snap}) ?
+                          (MAX_TOTAL_LBK - {1'b0, lookback_snap}) : 11'd0;
+            state      <= ST_PREP2;
           end
 
           ST_PREP2: begin
-            rd_ptr         <= rd_ptr_p1 - cfg_pre_latched;
+            if ({1'b0, cfg_pre_latched} > max_pre_p1) begin : blk_clamp_pre
+              reg [9:0]  clamped_pre;
+              reg [16:0] clamped_total_iq;
+              clamped_pre      = max_pre_p1[9:0];
+              clamped_total_iq = {1'b0, cfg_frame_latched} + {7'd0, clamped_pre};
+              pre_ltf_ovf      <= 1'b1;
+              cfg_pre_latched  <= clamped_pre;
+              rd_ptr           <= rd_ptr_p1 - clamped_pre;
+              pre_out_rem      <= gate_en_latched ? {7'd0, clamped_pre} : 17'd0;
+              pre_out_zero_r   <= (!gate_en_latched) || (clamped_pre == 10'd0);
+              if (iq_active_latched) begin
+                iq_bram_rem    <= clamped_total_iq;
+                iq_bram_zero_r <= (clamped_total_iq == 17'd0);
+                iq_bram_le1_r  <= (clamped_total_iq <= 17'd1);
+                iq_rot_rem     <= clamped_total_iq;
+                iq_rot_zero_r  <= (clamped_total_iq == 17'd0);
+              end
+              if (dec_active_latched) begin
+                dec_bram_rem <= (gate_en_latched ? {7'd0, clamped_pre} : 17'd0) + DEC_MAX_SAMPLES;
+              end
+            end else begin
+              rd_ptr <= rd_ptr_p1 - cfg_pre_latched;
+            end
             ret_drain_en_r <= ret_active_latched && !tag_en_latched;
             state          <= tag_en_latched ? ST_TAG : ST_DRAIN;
           end
@@ -511,10 +542,10 @@ module ofdm_frame_gate #(
             if (inflight_zero_r && iq_rot_zero_r && !iq_out_v_r) begin
               if (dec_active_latched && !dec_last_sent) begin
                 if (!dec_wr_full) begin
-                  dec_wr_en          <= 1'b1;
-                  dec_wr_data[35:32] <= {1'b1, ~dec_first_sent, he_latched, 1'b0};
-                  dec_first_sent     <= 1'b1;
-                  dec_last_sent      <= 1'b1;
+                  dec_wr_en      <= 1'b1;
+                  dec_wr_data    <= {1'b1, ~dec_first_sent, he_latched, 1'b1, 32'd0};
+                  dec_first_sent <= 1'b1;
+                  dec_last_sent  <= 1'b1;
                 end
               end else if (!dec_wr_en) begin
                 if (!ret_active_latched || dec_abort_r) begin
@@ -590,6 +621,7 @@ module ofdm_frame_gate #(
       if (stat_clear) begin
         gated_sample_cnt <= 32'd0;
         frame_seq_cnt    <= 16'd0;
+        pre_ltf_ovf      <= 1'b0;
       end else if (gate_en_latched && (tag_out_v_r || iq_out_v_r || ret_drain_v_r)) begin
         if (gated_sample_cnt != 32'hFFFFFFFF) begin
           gated_sample_cnt <= gated_sample_cnt + 32'd1;

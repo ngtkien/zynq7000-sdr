@@ -374,7 +374,7 @@ module tb_user_slot_ofdm_phy;
     axi_read(12'h000, rdata, cyc);
     if (rdata !== 32'h44464531) fail_msg($sformatf("SIM-01 MAGIC_ID=0x%08x", rdata));
     axi_read(12'h004, rdata, cyc);
-    if (rdata !== 32'h00040002) fail_msg($sformatf("SIM-01 VERSION=0x%08x", rdata));
+    if (rdata !== 32'h00040102) fail_msg($sformatf("SIM-01 VERSION=0x%08x", rdata));
     axi_read(12'h00C, rdata, cyc);
     if (rdata !== 32'h00000083) fail_msg($sformatf("SIM-01 CTRL=0x%08x", rdata));
     axi_read(12'h050, rdata, cyc);
@@ -398,7 +398,7 @@ module tb_user_slot_ofdm_phy;
     axi_read(12'h000, rdata, cyc);
     if (rdata !== 32'h44464531) fail_msg("SIM-01 MAGIC_ID RO violated");
     axi_read(12'h004, rdata, cyc);
-    if (rdata !== 32'h00040002) fail_msg("SIM-01 VERSION RO violated");
+    if (rdata !== 32'h00040102) fail_msg("SIM-01 VERSION RO violated");
     axi_read(12'h060, rdata, cyc);
     if (rdata !== 32'h00000000) fail_msg("SIM-01 OFDM_STF_CNT RO violated");
     axi_read(12'h078, rdata, cyc);
@@ -470,8 +470,14 @@ module tb_user_slot_ofdm_phy;
       axi_read(12'h06C, rdata, cyc);
       if (^rdata === 1'bx) fail_msg("SIM-02 X-prop on OFDM_LAST_CFO with l_clk=0");
     end
+    // Watchdog self-clearing check: hold l_clk stopped for 550 s_axi_aclk cycles -> l_clk_alive=0
+    repeat (550) @(posedge s_axi_aclk);
+    axi_read(12'h01C, rdata, cyc);
+    if (rdata[0] !== 1'b0) fail_msg($sformatf("SIM-02 sticky l_clk_alive=1 with l_clk stopped (0x%08x)", rdata));
     l_clk_enable <= 1'b1;
-    repeat (8) @(posedge l_clk);
+    wait_cdc();
+    axi_read(12'h01C, rdata, cyc);
+    if (rdata[0] !== 1'b1) fail_msg($sformatf("SIM-02 l_clk_alive failed to recover after l_clk resume (0x%08x)", rdata));
     if (total_errors == g_errs) $display("PASS: TC-OFDM-SIM-02 Bit-exact bypass + CDC clock-loss immunity");
 
     // -----------------------------------------------------------------------
@@ -1104,13 +1110,668 @@ module tb_user_slot_ofdm_phy;
       if (total_errors == g_errs) $display("PASS: TC-OFDM-SIM-12 Ring overflow + l_clk=0 mailbox + trunc/clear/dec_en recovery");
     end
 
+    // -----------------------------------------------------------------------
+    // TC-OFDM-SIM-13: Mailbox pop during dropped decode + pop-vs-read race
+    // -----------------------------------------------------------------------
+    begin
+      int poll_it;
+      int strm_vld_cnt;
+      logic [31:0] wgot;
+      logic [31:0] race_rdata;
+      int race_cyc;
+      g_errs = total_errors;
+      axi_write(12'h058, 32'h00A00320, 4'hF, cyc);
+      axi_write(12'h050, 32'h00000101, 4'hF, cyc); // Passive decode
+      clear_stats();
+
+      // Fill all 4 slots: slot0=stim1(138B), slot1=stim2(40B), slot2=stim5(37B), slot3=stim6(45B)
+      for (int p = 0; p < 4; p++) begin
+        int n_s;
+        case (p)
+          0: n_s = N_STIM1;
+          1: n_s = N_STIM2;
+          2: n_s = N_STIM5;
+          default: n_s = N_STIM6;
+        endcase
+        dump_cnt = 0; early_vld = 0; late_vld = 0; first_tag_i = 16'd0;
+        for (int k = 0; k < n_s; k++) begin
+          logic [31:0] smp;
+          case (p)
+            0: smp = stim1_mem[k];
+            1: smp = stim2_mem[k];
+            2: smp = stim5_mem[k];
+            default: smp = stim6_mem[k];
+          endcase
+          push_rx_sample(smp[31:16], smp[15:0], 0, dump_cnt, first_tag_i, early_vld, late_vld, k, 0, n_s);
+        end
+        for (poll_it = 0; poll_it < 16; poll_it++) begin
+          drive_idle_tail(64, 0, dump_cnt, first_tag_i, late_vld, 64);
+          axi_read(12'h078, rdata, cyc);
+          if (rdata >= (p + 1)) break;
+        end
+      end
+      axi_read(12'h084, rdata, cyc);
+      if (rdata[22:20] !== 3'd4) fail_msg($sformatf("SIM-13 setup avail=%0d expected 4", rdata[22:20]));
+
+      // Enable strm_mode=2'b10 (gated decoded pushout) so we also verify dropped packet is NOT streamed
+      axi_write(12'h050, 32'h00000507, 4'hF, cyc);
+      wait_cdc();
+
+      // Start feeding 5th packet (stim7, 65B, 36M): feed 740 samples so LTS triggers (~600) and decoder latches cur_pkt_drop_r=1
+      strm_vld_cnt = 0;
+      for (int k = 0; k < 740; k++) begin
+        push_rx_sample(stim7_mem[k][31:16], stim7_mem[k][15:0], 0, strm_vld_cnt, first_tag_i, early_vld, late_vld, k, 0, 740);
+      end
+      // Wait until decoder has actually started this dropped packet (cur_pkt_drop_r==1)
+      poll_it = 0;
+      while (!dut.u_rx_decoder.cur_pkt_drop_r && poll_it < 200) begin
+        @(posedge s_axi_aclk);
+        poll_it++;
+      end
+      if (!dut.u_rx_decoder.cur_pkt_drop_r) begin
+        fail_msg("SIM-13 dropped packet did not latch cur_pkt_drop_r=1 before mid-decode pop");
+      end
+
+      // Issue concurrent pop (0x84) + mailbox BRAM read (0x800) right during the dropped decode!
+      begin
+        bit b_done, r_done;
+        b_done = 1'b0;
+        r_done = 1'b0;
+        @(posedge s_axi_aclk);
+        s_axi_awaddr  <= 12'h084;
+        s_axi_awvalid <= 1'b1;
+        s_axi_wdata   <= 32'h00000001;
+        s_axi_wstrb   <= 4'hF;
+        s_axi_wvalid  <= 1'b1;
+        s_axi_bready  <= 1'b1;
+        s_axi_araddr  <= 12'h800;
+        s_axi_arvalid <= 1'b1;
+        s_axi_rready  <= 1'b1;
+        race_cyc = 0;
+        while ((!b_done || !r_done) && race_cyc < 30) begin
+          @(posedge s_axi_aclk);
+          race_cyc++;
+          if (s_axi_awready && s_axi_awvalid) s_axi_awvalid <= 1'b0;
+          if (s_axi_wready && s_axi_wvalid)   s_axi_wvalid  <= 1'b0;
+          if (s_axi_arready && s_axi_arvalid) s_axi_arvalid <= 1'b0;
+          if (s_axi_bvalid && s_axi_bready) begin
+            b_done = 1'b1;
+            s_axi_bready <= 1'b0;
+          end
+          if (s_axi_rvalid && s_axi_rready) begin
+            r_done = 1'b1;
+            race_rdata = s_axi_rdata;
+            s_axi_rready <= 1'b0;
+          end
+        end
+        if (!b_done || !r_done) fail_msg("SIM-13 concurrent pop+read timed out");
+        if (race_rdata !== stim1_psdu_mem[0] && race_rdata !== stim2_psdu_mem[0]) begin
+          fail_msg($sformatf("SIM-13 concurrent read got mixed/corrupt BRAM word=0x%08x", race_rdata));
+        end
+      end
+      // Read immediately after pop BVALID must see post-pop slot (stim2), never stale slot0
+      axi_read(12'h084, rdata, cyc);
+      if (rdata[22:20] !== 3'd3 || rdata[11:0] !== 12'd40) begin
+        fail_msg($sformatf("SIM-13 post-pop status=0x%08x expected avail=3 len=40", rdata));
+      end
+      axi_read(12'h800, wgot, cyc);
+      if (wgot !== stim2_psdu_mem[0]) begin
+        fail_msg($sformatf("SIM-13 post-pop BRAM word0=0x%08x expected 0x%08x (stim2)", wgot, stim2_psdu_mem[0]));
+      end
+
+      // Finish feeding the dropped 5th packet (stim7) + tail
+      for (int k = 740; k < N_STIM7; k++) begin
+        push_rx_sample(stim7_mem[k][31:16], stim7_mem[k][15:0], 0, strm_vld_cnt, first_tag_i, early_vld, late_vld, k, 0, N_STIM7);
+      end
+      for (poll_it = 0; poll_it < 16; poll_it++) begin
+        drive_idle_tail(64, 0, strm_vld_cnt, first_tag_i, late_vld, 64);
+        axi_read(12'h078, rdata, cyc);
+        if (rdata >= 32'd5) break;
+      end
+
+      axi_read(12'h078, rdata, cyc);
+      if (rdata !== 32'd5) fail_msg($sformatf("SIM-13 FCS_OK_CNT=%0d expected 5", rdata));
+      axi_read(12'h084, rdata, cyc);
+      if (rdata[22:20] !== 3'd3 || rdata[23] !== 1'b1 || rdata[11:0] !== 12'd40) begin
+        fail_msg($sformatf("SIM-13 dropped pkt pushed stale data! status=0x%08x expected avail=3 ovf=1 len=40", rdata));
+      end
+      if (strm_vld_cnt !== 0) begin
+        fail_msg($sformatf("SIM-13 strm_mode=10 streamed %0d words for dropped pkt", strm_vld_cnt));
+      end
+
+      // Verify remaining 3 queued packets are intact (stim2, stim5, stim6)
+      for (int w = 0; w < N_PSDU2; w++) begin
+        axi_read(12'h800 + (w * 4), wgot, cyc);
+        if (wgot !== stim2_psdu_mem[w]) fail_msg($sformatf("SIM-13 slot1 word[%0d] mismatch", w));
+      end
+      axi_write(12'h084, 32'h1, 4'hF, cyc);
+      for (int w = 0; w < N_PSDU5; w++) begin
+        axi_read(12'h800 + (w * 4), wgot, cyc);
+        if (wgot !== stim5_psdu_mem[w]) fail_msg($sformatf("SIM-13 slot2 word[%0d] mismatch", w));
+      end
+      axi_write(12'h084, 32'h1, 4'hF, cyc);
+      for (int w = 0; w < N_PSDU6; w++) begin
+        axi_read(12'h800 + (w * 4), wgot, cyc);
+        if (wgot !== stim6_psdu_mem[w]) fail_msg($sformatf("SIM-13 slot3 word[%0d] mismatch", w));
+      end
+      axi_write(12'h084, 32'h1, 4'hF, cyc);
+
+      // Verify a subsequent valid packet (stim8) pushes cleanly after the drop
+      axi_write(12'h050, 32'h00000101, 4'hF, cyc);
+      wait_cdc();
+      for (int k = 0; k < N_STIM8; k++) begin
+        push_rx_sample(stim8_mem[k][31:16], stim8_mem[k][15:0], 0, dump_cnt, first_tag_i, early_vld, late_vld, k, 0, N_STIM8);
+      end
+      for (poll_it = 0; poll_it < 16; poll_it++) begin
+        drive_idle_tail(64, 0, dump_cnt, first_tag_i, late_vld, 64);
+        axi_read(12'h078, rdata, cyc);
+        if (rdata >= 32'd6) break;
+      end
+      axi_read(12'h084, rdata, cyc);
+      if (rdata[22:20] !== 3'd1 || rdata[11:0] !== 12'd77) begin
+        fail_msg($sformatf("SIM-13 post-drop stim8 status=0x%08x expected avail=1 len=77", rdata));
+      end
+      for (int w = 0; w < N_PSDU8; w++) begin
+        axi_read(12'h800 + (w * 4), wgot, cyc);
+        if (wgot !== stim8_psdu_mem[w]) fail_msg($sformatf("SIM-13 post-drop stim8 word[%0d] mismatch", w));
+      end
+      if (total_errors == g_errs) $display("PASS: TC-OFDM-SIM-13 Mailbox pop-during-dropped-decode & pop-vs-read serialization");
+    end
+
+    // -----------------------------------------------------------------------
+    // TC-OFDM-SIM-14: pre_ltf clamp + l_rst FIFO/CSR recovery + SERVICE!=0 gate
+    // -----------------------------------------------------------------------
+    begin
+      int poll_it;
+      logic [31:0] wgot;
+      g_errs = total_errors;
+
+      // Part A: pre_ltf_samples=950 + lookback exceeds 1024 -> clamped + OFDM_STATUS[20]=1
+      axi_write(12'h058, 32'h03B60320, 4'hF, cyc); // pre=950, frame=800
+      axi_write(12'h050, 32'h00000107, 4'hF, cyc); // mon | gate | cfo_comp | dec_en
+      clear_stats();
+      dump_cnt = 0; early_vld = 0; late_vld = 0; first_tag_i = 16'd0;
+      for (int k = 0; k < N_STIM2; k++) begin
+        push_rx_sample(stim2_mem[k][31:16], stim2_mem[k][15:0], 0, dump_cnt, first_tag_i, early_vld, late_vld, k, 0, N_STIM2);
+      end
+      for (poll_it = 0; poll_it < 16; poll_it++) begin
+        drive_idle_tail(64, 0, dump_cnt, first_tag_i, late_vld, 64);
+        axi_read(12'h078, rdata, cyc);
+        if (rdata >= 32'd1) break;
+      end
+      axi_read(12'h05C, rdata, cyc);
+      if (rdata[20] !== 1'b1) fail_msg($sformatf("SIM-14 pre_ltf_ovf bit[20]=0 (0x%08x)", rdata));
+      axi_read(12'h070, rdata, cyc);
+      if (rdata >= 32'd1750 || rdata <= 32'd800) begin
+        fail_msg($sformatf("SIM-14 clamped OFDM_OUT_SMP_CNT=%0d unexpected", rdata));
+      end
+      axi_read(12'h078, rdata, cyc);
+      if (rdata !== 32'd1) fail_msg($sformatf("SIM-14 clamped decode FCS_OK_CNT=%0d expected 1", rdata));
+      clear_stats();
+      axi_read(12'h05C, rdata, cyc);
+      if (rdata[20] !== 1'b0) fail_msg("SIM-14 STAT_CTRL did not clear pre_ltf_ovf");
+
+      // Part B: Two-domain async FIFO reset + lclk_* resync across mid-flight l_rst
+      axi_write(12'h058, 32'h00B00320, 4'hF, cyc); // pre=176, frame=800 (even write count!)
+      axi_write(12'h050, 32'h00000107, 4'hF, cyc);
+      clear_stats();
+      for (int k = 0; k < 500; k++) begin
+        push_rx_sample(stim1_mem[k][31:16], stim1_mem[k][15:0], 0, dump_cnt, first_tag_i, early_vld, late_vld, k, 0, 500);
+      end
+      @(posedge l_clk); l_rst <= 1'b1;
+      repeat (6) @(posedge l_clk);
+      @(posedge l_clk); l_rst <= 1'b0;
+      wait_cdc();
+
+      dump_cnt = 0;
+      for (int k = 0; k < N_STIM2; k++) begin
+        push_rx_sample(stim2_mem[k][31:16], stim2_mem[k][15:0], 0, dump_cnt, first_tag_i, early_vld, late_vld, k, 0, N_STIM2);
+      end
+      for (poll_it = 0; poll_it < 16; poll_it++) begin
+        drive_idle_tail(64, 0, dump_cnt, first_tag_i, late_vld, 64);
+        axi_read(12'h078, rdata, cyc);
+        if (rdata >= 32'd1) break;
+      end
+      axi_read(12'h070, rdata, cyc);
+      if (rdata !== 32'd976) fail_msg($sformatf("SIM-14 post-l_rst OFDM_OUT_SMP_CNT=%0d expected 976", rdata));
+      axi_read(12'h078, rdata, cyc);
+      if (rdata !== 32'd1) fail_msg($sformatf("SIM-14 post-l_rst FCS_OK_CNT=%0d expected 1", rdata));
+      for (int w = 0; w < N_PSDU2; w++) begin
+        axi_read(12'h800 + (w * 4), wgot, cyc);
+        if (wgot !== stim2_psdu_mem[w]) fail_msg($sformatf("SIM-14 post-l_rst word[%0d] mismatch", w));
+      end
+
+      // Part C: Valid CRC-32 with non-zero SERVICE[15:0] (SERVICE=0x0100) must increment FCS_BAD_CNT, NOT FCS_OK_CNT
+      begin
+        // 6 Mbps BPSK R=1/2 frame: L-SIG (4B len=8) + 4 DATA symbols (SERVICE=0x0100 + "ABCD" + CRC32)
+        // CRC32("ABCD") = 0xDB1720A5 (IEEE 802.3/802.11 reflected)
+        logic [23:0] lsig_bits;
+        logic [95:0] data_bits;
+        logic [47:0] enc_bits;
+        logic [7:0]  psdu8 [0:7];
+        logic [31:0] crc;
+        int          scram_sr;
+        int          conv_sr;
+        int          sym_i;
+        real         re_s, im_s, pi_v;
+        logic signed [11:0] xi, xq;
+        int          subc_map [0:47];
+        int          pilot_map [0:3];
+        int          pilot_pol [0:4];
+        int          sc_k;
+
+        pi_v = 3.141592653589793;
+        // Build IEEE 802.11a subcarrier FFT bin indices for 48 data & 4 pilots
+        sc_k = 0;
+        for (int c = -26; c <= 26; c++) begin
+          if (c != 0 && c != -21 && c != -7 && c != 7 && c != 21) begin
+            subc_map[sc_k] = (c > 0) ? c : (64 + c);
+            sc_k++;
+          end
+        end
+        pilot_map[0] = 64 - 21; pilot_map[1] = 64 - 7; pilot_map[2] = 7; pilot_map[3] = 21;
+        pilot_pol[0] = 1; pilot_pol[1] = 1; pilot_pol[2] = 1; pilot_pol[3] = 1; pilot_pol[4] = -1;
+
+        psdu8[0] = 8'h41; psdu8[1] = 8'h42; psdu8[2] = 8'h43; psdu8[3] = 8'h44;
+        crc = 32'hFFFFFFFF;
+        for (int b = 0; b < 4; b++) begin
+          for (int bt = 0; bt < 8; bt++) begin
+            if ((crc[0] ^ psdu8[b][bt]) == 1'b1) crc = (crc >> 1) ^ 32'hEDB88320;
+            else crc = crc >> 1;
+          end
+        end
+        crc = ~crc;
+        psdu8[4] = crc[7:0]; psdu8[5] = crc[15:8]; psdu8[6] = crc[23:16]; psdu8[7] = crc[31:24];
+
+        // L-SIG: rate=4'b1011 (R1..R4=1,1,0,1 = 6M), len=12'd8 -> parity at [17]
+        lsig_bits = 24'd0;
+        lsig_bits[3:0]  = 4'b1011;
+        lsig_bits[16:5] = 12'd8;
+        lsig_bits[17]   = ^lsig_bits[16:0];
+
+        // DATA bits: 16 SERVICE (0x0100 -> bit 8 = 1) + 64 PSDU + 6 tail = 86 + 10 pad = 96 bits
+        data_bits = 96'd0;
+        data_bits[8] = 1'b1; // Corrupt SERVICE bit 8 while CRC-32 remains valid!
+        for (int b = 0; b < 8; b++) begin
+          for (int bt = 0; bt < 8; bt++) begin
+            data_bits[16 + b*8 + bt] = psdu8[b][bt];
+          end
+        end
+
+        // Scramble DATA (seed 7'b1011101, zero out tail bits [80..85] before encoding!)
+        scram_sr = 7'b1011101;
+        for (int i = 0; i < 96; i++) begin
+          int fb;
+          fb = ((scram_sr >> 6) ^ (scram_sr >> 3)) & 1;
+          scram_sr = ((scram_sr << 1) | fb) & 7'h7F;
+          if (i < 80 || i >= 86) data_bits[i] = data_bits[i] ^ fb[0];
+          else data_bits[i] = 1'b0; // 6 tail bits forced to 0 after scrambler
+        end
+
+        axi_write(12'h058, 32'h00A00320, 4'hF, cyc);
+        axi_write(12'h050, 32'h00000101, 4'hF, cyc);
+        clear_stats();
+
+        // Feed L-STF + L-LTF from stim5_mem[128..447] (320 samples)
+        for (int k = 128; k < 448; k++) begin
+          push_rx_sample(stim5_mem[k][31:16], stim5_mem[k][15:0], 0, dump_cnt, first_tag_i, early_vld, late_vld, k, 0, 448);
+        end
+
+        // Modulate & feed 5 symbols (sym 0 = L-SIG, sym 1..4 = DATA)
+        for (sym_i = 0; sym_i < 5; sym_i++) begin
+          real freq_re [0:63];
+          real freq_im [0:63];
+          logic [23:0] sym_in_b;
+          int p_sign;
+          conv_sr = (sym_i == 0) ? 0 : conv_sr;
+          if (sym_i == 0) sym_in_b = lsig_bits;
+          else sym_in_b = data_bits[(sym_i-1)*24 +: 24];
+
+          // Conv encode (R=1/2) + BPSK interleave (N_CBPS=48: j = 3*(k%16) + floor(k/16))
+          for (int k = 0; k < 24; k++) begin
+            int reg7, g0, g1, k0, k1, j0, j1;
+            reg7 = ((conv_sr << 1) | sym_in_b[k]) & 7'h7F;
+            g0 = ^((reg7 & 7'o155));
+            g1 = ^((reg7 & 7'o117));
+            conv_sr = reg7 & 6'h3F;
+            k0 = 2*k; k1 = 2*k + 1;
+            j0 = 3*(k0 % 16) + (k0 / 16);
+            j1 = 3*(k1 % 16) + (k1 / 16);
+            enc_bits[j0] = g0[0];
+            enc_bits[j1] = g1[0];
+          end
+
+          for (int bin = 0; bin < 64; bin++) begin freq_re[bin] = 0.0; freq_im[bin] = 0.0; end
+          for (int sc = 0; sc < 48; sc++) begin
+            freq_re[subc_map[sc]] = enc_bits[sc] ? 1.0 : -1.0;
+          end
+          p_sign = pilot_pol[sym_i];
+          freq_re[pilot_map[0]] = 1.0 * p_sign;
+          freq_re[pilot_map[1]] = 1.0 * p_sign;
+          freq_re[pilot_map[2]] = 1.0 * p_sign;
+          freq_re[pilot_map[3]] = -1.0 * p_sign;
+
+          // 80 samples (16 CP + 64 IFFT)
+          for (int s = 0; s < 80; s++) begin
+            int n;
+            n = (s < 16) ? (48 + s) : (s - 16);
+            re_s = 0.0; im_s = 0.0;
+            for (int bin = 0; bin < 64; bin++) begin
+              real ang;
+              ang = 2.0 * pi_v * bin * n / 64.0;
+              re_s += freq_re[bin] * $cos(ang) - freq_im[bin] * $sin(ang);
+              im_s += freq_re[bin] * $sin(ang) + freq_im[bin] * $cos(ang);
+            end
+            // Scale 1/64 * ~3000 to match LTF amplitude (~1400 peak)
+            xi = $rtoi((re_s / 64.0) * 3000.0);
+            xq = $rtoi((im_s / 64.0) * 3000.0);
+            push_rx_sample({{4{xi[11]}}, xi}, {{4{xq[11]}}, xq}, 0, dump_cnt, first_tag_i, early_vld, late_vld, s, 0, 80);
+          end
+        end
+
+        for (poll_it = 0; poll_it < 16; poll_it++) begin
+          drive_idle_tail(64, 0, dump_cnt, first_tag_i, late_vld, 64);
+          axi_read(12'h07C, rdata, cyc);
+          if (rdata >= 32'd1) break;
+        end
+        axi_read(12'h074, rdata, cyc);
+        if (rdata !== 32'd1) fail_msg($sformatf("SIM-14 bad-service LSIG_CNT=%0d expected 1", rdata));
+        axi_read(12'h078, rdata, cyc);
+        if (rdata !== 32'd0) fail_msg($sformatf("SIM-14 bad-service FCS_OK_CNT=%0d expected 0!", rdata));
+        axi_read(12'h07C, rdata, cyc);
+        if (rdata !== 32'd1) fail_msg($sformatf("SIM-14 bad-service FCS_BAD_CNT=%0d expected 1", rdata));
+      end
+
+      if (total_errors == g_errs) $display("PASS: TC-OFDM-SIM-14 pre_ltf clamp + l_rst FIFO/CSR recovery + SERVICE!=0 gate");
+    end
+
+    // -----------------------------------------------------------------------
+    // TC-OFDM-SIM-15: Dynamic tv_manifest.txt check (all rates + openofdm captures)
+    // -----------------------------------------------------------------------
+    begin
+      int fd_m;
+      fd_m = $fopen({tv_dir, "/tv_manifest.txt"}, "r");
+      if (fd_m == 0) begin
+        $display("INFO: TC-OFDM-SIM-15 skipped (no tv_manifest.txt yet in %s)", tv_dir);
+      end else begin
+        string line_s;
+        string v_name, v_iq, v_psdu;
+        int    v_nsmp, v_pbytes, v_pwords, v_mbps;
+        int    n_tested, poll_it;
+        logic [31:0] dyn_iq   [0:16383];
+        logic [31:0] dyn_psdu [0:511];
+        logic [31:0] wgot;
+
+        g_errs = total_errors;
+        n_tested = 0;
+        while (!$feof(fd_m)) begin
+          line_s = "";
+          void'($fgets(line_s, fd_m));
+          if (line_s.len() > 2 && line_s.getc(0) != "#") begin
+            if ($sscanf(line_s, "%s %s %s %d %d %d %d", v_name, v_iq, v_psdu, v_nsmp, v_pbytes, v_pwords, v_mbps) == 7) begin
+              if (v_nsmp > 16384 || v_pwords > 512) begin
+                fail_msg($sformatf("SIM-15 %s exceeds TB limits (nsmp=%0d pwords=%0d)", v_name, v_nsmp, v_pwords));
+              end else begin
+                logic [3:0] exp_rc;
+                case (v_mbps)
+                  6:  exp_rc = 4'hB;
+                  9:  exp_rc = 4'hF;
+                  12: exp_rc = 4'hA;
+                  18: exp_rc = 4'hE;
+                  24: exp_rc = 4'h9;
+                  36: exp_rc = 4'hD;
+                  48: exp_rc = 4'h8;
+                  54: exp_rc = 4'hC;
+                  default: exp_rc = 4'h0;
+                endcase
+                $readmemh({tv_dir, "/", v_iq}, dyn_iq, 0, v_nsmp - 1);
+                $readmemh({tv_dir, "/", v_psdu}, dyn_psdu, 0, v_pwords - 1);
+                axi_write(12'h058, 32'h00A00320, 4'hF, cyc);
+                axi_write(12'h050, 32'h00000101, 4'hF, cyc);
+                clear_stats();
+                dump_cnt = 0; early_vld = 0; late_vld = 0; first_tag_i = 16'd0;
+                for (int k = 0; k < v_nsmp; k++) begin
+                  push_rx_sample(dyn_iq[k][31:16], dyn_iq[k][15:0], 0, dump_cnt, first_tag_i, early_vld, late_vld, k, 0, v_nsmp);
+                end
+                for (poll_it = 0; poll_it < 24; poll_it++) begin
+                  drive_idle_tail(64, 0, dump_cnt, first_tag_i, late_vld, 64);
+                  axi_read(12'h078, rdata, cyc);
+                  if (rdata >= 32'd1) break;
+                end
+                axi_read(12'h078, rdata, cyc);
+                if (rdata !== 32'd1) begin
+                  fail_msg($sformatf("SIM-15 %s (%0d Mbps) FCS_OK_CNT=%0d expected 1", v_name, v_mbps, rdata));
+                end
+                axi_read(12'h07C, rdata, cyc);
+                if (rdata !== 32'd0) begin
+                  fail_msg($sformatf("SIM-15 %s (%0d Mbps) FCS_BAD_CNT=%0d expected 0", v_name, v_mbps, rdata));
+                end
+                axi_read(12'h084, rdata, cyc);
+                if (rdata[31] !== 1'b1 || rdata[27:24] !== exp_rc || rdata[22:20] !== 3'd1 || rdata[11:0] !== v_pbytes[11:0]) begin
+                  fail_msg($sformatf("SIM-15 %s status=0x%08x expected fcs_ok=1 rc=0x%x avail=1 len=%0d", v_name, rdata, exp_rc, v_pbytes));
+                end
+                for (int w = 0; w < v_pwords; w++) begin
+                  axi_read(12'h800 + (w * 4), wgot, cyc);
+                  if (wgot !== dyn_psdu[w]) begin
+                    fail_msg($sformatf("SIM-15 %s word[%0d]=0x%08x expected 0x%08x", v_name, w, wgot, dyn_psdu[w]));
+                  end
+                end
+                n_tested++;
+              end
+            end
+          end
+        end
+        $fclose(fd_m);
+        if (n_tested == 0) fail_msg("SIM-15 tv_manifest.txt parsed 0 vectors");
+        if (total_errors == g_errs) $display("PASS: TC-OFDM-SIM-15 Dynamic tv_manifest.txt (%0d vectors, all rates + openofdm)", n_tested);
+      end
+    end
+
+    // -----------------------------------------------------------------------
+    // TC-OFDM-SIM-16: Frequency-selective notch + CSI LLR erasure check
+    // -----------------------------------------------------------------------
+    begin
+      logic [23:0] lsig_bits;
+      logic [95:0] data_bits;
+      logic [47:0] enc_bits;
+      logic [7:0]  psdu8 [0:7];
+      logic [31:0] crc, wgot, wexp0, wexp1;
+      int          scram_sr, conv_sr, sym_i;
+      real         re_s, im_s, pi_v;
+      real         ch_gain [0:63];
+      real         lts_seq [0:63];
+      logic signed [11:0] xi, xq;
+      int          subc_map [0:47];
+      int          pilot_map [0:3];
+      int          pilot_pol [0:4];
+      int          sc_k, poll_it;
+      int          notch_zero_seen, healthy_ge8_seen;
+
+      g_errs = total_errors;
+      pi_v = 3.141592653589793;
+      sc_k = 0;
+      for (int c = -26; c <= 26; c++) begin
+        if (c != 0 && c != -21 && c != -7 && c != 7 && c != 21) begin
+          subc_map[sc_k] = (c > 0) ? c : (64 + c);
+          sc_k++;
+        end
+      end
+      pilot_map[0] = 64 - 21; pilot_map[1] = 64 - 7; pilot_map[2] = 7; pilot_map[3] = 21;
+      pilot_pol[0] = 1; pilot_pol[1] = 1; pilot_pol[2] = 1; pilot_pol[3] = 1; pilot_pol[4] = -1;
+
+      for (int bin = 0; bin < 64; bin++) begin
+        ch_gain[bin] = 1.0;
+        lts_seq[bin] = 0.0;
+      end
+      // Deep -24 dB voltage notch on 4 consecutive data subcarriers (sc 10..13)
+      for (int s = 10; s <= 13; s++) begin
+        ch_gain[subc_map[s]] = 0.0625;
+      end
+      // IEEE 802.11a L-LTF bins 1..26 and 38..63
+      lts_seq[1]=1;  lts_seq[2]=-1; lts_seq[3]=-1; lts_seq[4]=1;  lts_seq[5]=1;  lts_seq[6]=-1; lts_seq[7]=1;
+      lts_seq[8]=-1; lts_seq[9]=1;  lts_seq[10]=-1;lts_seq[11]=-1;lts_seq[12]=-1;lts_seq[13]=-1;lts_seq[14]=-1;
+      lts_seq[15]=1; lts_seq[16]=1; lts_seq[17]=-1;lts_seq[18]=-1;lts_seq[19]=1; lts_seq[20]=-1;lts_seq[21]=1;
+      lts_seq[22]=-1;lts_seq[23]=1; lts_seq[24]=1; lts_seq[25]=1; lts_seq[26]=1;
+      lts_seq[38]=1; lts_seq[39]=1; lts_seq[40]=-1;lts_seq[41]=-1;lts_seq[42]=1; lts_seq[43]=1; lts_seq[44]=-1;
+      lts_seq[45]=1; lts_seq[46]=-1;lts_seq[47]=1; lts_seq[48]=1; lts_seq[49]=1; lts_seq[50]=1; lts_seq[51]=1;
+      lts_seq[52]=1; lts_seq[53]=-1;lts_seq[54]=-1;lts_seq[55]=1; lts_seq[56]=1; lts_seq[57]=-1;lts_seq[58]=1;
+      lts_seq[59]=-1;lts_seq[60]=1; lts_seq[61]=1; lts_seq[62]=1; lts_seq[63]=1;
+
+      psdu8[0] = 8'h43; psdu8[1] = 8'h53; psdu8[2] = 8'h49; psdu8[3] = 8'h21; // "CSI!"
+      crc = 32'hFFFFFFFF;
+      for (int b = 0; b < 4; b++) begin
+        for (int bt = 0; bt < 8; bt++) begin
+          if ((crc[0] ^ psdu8[b][bt]) == 1'b1) crc = (crc >> 1) ^ 32'hEDB88320;
+          else crc = crc >> 1;
+        end
+      end
+      crc = ~crc;
+      psdu8[4] = crc[7:0]; psdu8[5] = crc[15:8]; psdu8[6] = crc[23:16]; psdu8[7] = crc[31:24];
+      wexp0 = {psdu8[3], psdu8[2], psdu8[1], psdu8[0]};
+      wexp1 = {psdu8[7], psdu8[6], psdu8[5], psdu8[4]};
+
+      lsig_bits = 24'd0;
+      lsig_bits[3:0]  = 4'b1011;
+      lsig_bits[16:5] = 12'd8;
+      lsig_bits[17]   = ^lsig_bits[16:0];
+
+      data_bits = 96'd0;
+      for (int b = 0; b < 8; b++) begin
+        for (int bt = 0; bt < 8; bt++) begin
+          data_bits[16 + b*8 + bt] = psdu8[b][bt];
+        end
+      end
+      scram_sr = 7'b1011101;
+      for (int i = 0; i < 96; i++) begin
+        int fb;
+        fb = ((scram_sr >> 6) ^ (scram_sr >> 3)) & 1;
+        scram_sr = ((scram_sr << 1) | fb) & 7'h7F;
+        if (i < 80 || i >= 86) data_bits[i] = data_bits[i] ^ fb[0];
+        else data_bits[i] = 1'b0;
+      end
+
+      axi_write(12'h058, 32'h00A00320, 4'hF, cyc);
+      axi_write(12'h050, 32'h00000101, 4'hF, cyc);
+      clear_stats();
+      notch_zero_seen = 0;
+      healthy_ge8_seen = 0;
+
+      // Monitor eq_csi_w while feeding and draining SIM-16
+      fork
+        begin : csi_mon
+          while (1) begin
+            @(posedge s_axi_aclk);
+            if (dut.u_rx_decoder.eq_valid_w) begin
+              if (dut.u_rx_decoder.eq_sc_idx_w >= 6'd10 && dut.u_rx_decoder.eq_sc_idx_w <= 6'd13) begin
+                if (dut.u_rx_decoder.eq_csi_w !== 4'd0)
+                  fail_msg($sformatf("SIM-16 notched sc=%0d eq_csi=%0d expected 0", dut.u_rx_decoder.eq_sc_idx_w, dut.u_rx_decoder.eq_csi_w));
+                notch_zero_seen++;
+              end else begin
+                if (dut.u_rx_decoder.eq_csi_w < 4'd8)
+                  fail_msg($sformatf("SIM-16 healthy sc=%0d eq_csi=%0d expected >=8", dut.u_rx_decoder.eq_sc_idx_w, dut.u_rx_decoder.eq_csi_w));
+                healthy_ge8_seen++;
+              end
+            end
+          end
+        end
+      join_none
+
+      // Feed L-STF (160 samples from stim5_mem[128..287])
+      for (int k = 128; k < 288; k++) begin
+        push_rx_sample(stim5_mem[k][31:16], stim5_mem[k][15:0], 0, dump_cnt, first_tag_i, early_vld, late_vld, k, 0, 288);
+      end
+      // Feed notched L-LTF (32 GI2 + 64 T1 + 64 T2 = 160 samples)
+      for (int s = 0; s < 160; s++) begin
+        int n;
+        n = (s < 32) ? (32 + s) : ((s - 32) % 64);
+        re_s = 0.0; im_s = 0.0;
+        for (int bin = 0; bin < 64; bin++) begin
+          real ang;
+          ang = 2.0 * pi_v * bin * n / 64.0;
+          re_s += (lts_seq[bin] * ch_gain[bin]) * $cos(ang);
+          im_s += (lts_seq[bin] * ch_gain[bin]) * $sin(ang);
+        end
+        xi = $rtoi((re_s / 64.0) * 3000.0);
+        xq = $rtoi((im_s / 64.0) * 3000.0);
+        push_rx_sample({{4{xi[11]}}, xi}, {{4{xq[11]}}, xq}, 0, dump_cnt, first_tag_i, early_vld, late_vld, s, 0, 160);
+      end
+      // Feed notched + interfered 5 symbols (L-SIG + 4 DATA)
+      for (sym_i = 0; sym_i < 5; sym_i++) begin
+        real freq_re [0:63];
+        real freq_im [0:63];
+        logic [23:0] sym_in_b;
+        int p_sign;
+        conv_sr = (sym_i == 0) ? 0 : conv_sr;
+        sym_in_b = (sym_i == 0) ? lsig_bits : data_bits[(sym_i-1)*24 +: 24];
+        for (int k = 0; k < 24; k++) begin
+          int reg7, g0, g1, k0, k1, j0, j1;
+          reg7 = ((conv_sr << 1) | sym_in_b[k]) & 7'h7F;
+          g0 = ^((reg7 & 7'o155));
+          g1 = ^((reg7 & 7'o117));
+          conv_sr = reg7 & 6'h3F;
+          k0 = 2*k; k1 = 2*k + 1;
+          j0 = 3*(k0 % 16) + (k0 / 16);
+          j1 = 3*(k1 % 16) + (k1 / 16);
+          enc_bits[j0] = g0[0];
+          enc_bits[j1] = g1[0];
+        end
+        for (int bin = 0; bin < 64; bin++) begin freq_re[bin] = 0.0; freq_im[bin] = 0.0; end
+        for (int sc = 0; sc < 48; sc++) begin
+          real sym_v;
+          sym_v = (enc_bits[sc] ? 1.0 : -1.0) * ch_gain[subc_map[sc]];
+          // Strong adversarial jammer on notched bins (flipped sign wrt bit!)
+          if (sc >= 10 && sc <= 13) sym_v += (enc_bits[sc] ? -0.35 : 0.35);
+          freq_re[subc_map[sc]] = sym_v;
+        end
+        p_sign = pilot_pol[sym_i];
+        freq_re[pilot_map[0]] = 1.0 * p_sign;
+        freq_re[pilot_map[1]] = 1.0 * p_sign;
+        freq_re[pilot_map[2]] = 1.0 * p_sign;
+        freq_re[pilot_map[3]] = -1.0 * p_sign;
+        for (int s = 0; s < 80; s++) begin
+          int n;
+          n = (s < 16) ? (48 + s) : (s - 16);
+          re_s = 0.0; im_s = 0.0;
+          for (int bin = 0; bin < 64; bin++) begin
+            real ang;
+            ang = 2.0 * pi_v * bin * n / 64.0;
+            re_s += freq_re[bin] * $cos(ang) - freq_im[bin] * $sin(ang);
+            im_s += freq_re[bin] * $sin(ang) + freq_im[bin] * $cos(ang);
+          end
+          xi = $rtoi((re_s / 64.0) * 3000.0);
+          xq = $rtoi((im_s / 64.0) * 3000.0);
+          push_rx_sample({{4{xi[11]}}, xi}, {{4{xq[11]}}, xq}, 0, dump_cnt, first_tag_i, early_vld, late_vld, s, 0, 80);
+        end
+      end
+
+      for (poll_it = 0; poll_it < 16; poll_it++) begin
+        drive_idle_tail(64, 0, dump_cnt, first_tag_i, late_vld, 64);
+        axi_read(12'h078, rdata, cyc);
+        if (rdata >= 32'd1) break;
+      end
+      disable csi_mon;
+
+      if (notch_zero_seen != 20) fail_msg($sformatf("SIM-16 notch_zero_seen=%0d expected 20 (5 syms x 4 sc)", notch_zero_seen));
+      if (healthy_ge8_seen != 220) fail_msg($sformatf("SIM-16 healthy_ge8_seen=%0d expected 220 (5 syms x 44 sc)", healthy_ge8_seen));
+      axi_read(12'h078, rdata, cyc);
+      if (rdata !== 32'd1) fail_msg($sformatf("SIM-16 FCS_OK_CNT=%0d expected 1", rdata));
+      axi_read(12'h07C, rdata, cyc);
+      if (rdata !== 32'd0) fail_msg($sformatf("SIM-16 FCS_BAD_CNT=%0d expected 0", rdata));
+      axi_read(12'h800, wgot, cyc);
+      if (wgot !== wexp0) fail_msg($sformatf("SIM-16 word[0]=0x%08x expected 0x%08x", wgot, wexp0));
+      axi_read(12'h804, wgot, cyc);
+      if (wgot !== wexp1) fail_msg($sformatf("SIM-16 word[1]=0x%08x expected 0x%08x", wgot, wexp1));
+
+      if (total_errors == g_errs) $display("PASS: TC-OFDM-SIM-16 Frequency-selective notch CSI LLR erasure");
+    end
+
     // Restore defaults before exit
     axi_write(12'h00C, 32'h00000083, 4'hF, cyc);
     axi_write(12'h050, 32'h00000101, 4'hF, cyc);
     wait_cdc();
 
     if (total_errors == 0) begin
-      $display("PASS: TC-OFDM-SIM-01..12 ALL GATES PASSED");
+      $display("PASS: TC-OFDM-SIM-01..16 ALL GATES PASSED");
       $finish;
     end else begin
       $display("FAIL: total_errors=%0d", total_errors);
