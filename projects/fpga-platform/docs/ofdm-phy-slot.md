@@ -79,7 +79,7 @@ flowchart TD
 
 Out of reset (`CTRL = 0x00000083`, `OFDM_CTRL = 0x00000101`), `RX_BYPASS = 1`, `TX_BYPASS = 1`,
 `ofdm_mon_en = 1`, `ofdm_gate_en = 0`, `dec_en = 1`, and `strm_mode = 2'b00`. In this state:
-- The RX and TX data planes remain 100% bit-exact with `bypass` (and inherit all `dfe_rf` v2.0
+- The RX and TX data planes remain 100% bit-exact with `bypass` (and inherit all `dfe_rf` v2.1
   DC-blocker, 2x2 IQ compensation, Polar CFR, burst ramp, and EWMA power telemetry features).
 - Meanwhile, `ofdm_stf_sync`, `u_coarse_cordic`, `ofdm_lts_corr`, and `u_fine_cordic` passively
   monitor the RX stream, populate `OFDM_STATUS`, `OFDM_STF_CNT`, `OFDM_LTS_CNT`, `OFDM_HE_CNT`,
@@ -140,15 +140,17 @@ samples before the drained packet samples (`OFDM_OUT_SMP_CNT` increments by `4 +
 
 ## Closed-loop CDC & AXI hang immunity
 
-`ofdm_phy_csr` preserves the `dfe_rf` v2.0 `s_axi_aclk` <-> `l_clk` closed-loop toggle
+`ofdm_phy_csr` preserves the `dfe_rf` v2.1 `s_axi_aclk` <-> `l_clk` closed-loop toggle
 handshake (`cfg_req_tog_reg`, `clr_req_tog_reg`, `snap_req_tog_reg`) with
 `(* KEEP = "TRUE", DONT_TOUCH = "TRUE" *)` on all `lclk_*` outputs, and adds dual-clock
 Gray-coded BRAM async FIFOs (`u_rx_to_dec_fifo`, `u_dec_to_rx_fifo` with pre-registered `+1`
 Gray pointers) plus 2-FF completion toggle synchronizers (`dec_burst_done_tog`, `dec_strm_done_tog`).
 `0x74..0x84` telemetry and `0x800..0xFFC` packet mailbox reads execute purely on `s_axi_aclk`,
-so stopping `l_clk` at `0 Hz` never stalls AXI4-Lite transactions. All `user_slot_0` CDC paths
-are constrained in [`rtl/user_slot/user_slot_cdc.xdc`](../rtl/user_slot/user_slot_cdc.xdc) with
-**0** `user_slot_0` Unsafe/Unknown CDC endpoints in `fpga_platform_cdc.rpt`.
+so stopping `l_clk` at `0 Hz` never stalls AXI4-Lite transactions. Shared `user_slot_0` CDC
+paths are constrained in [`rtl/user_slot/user_slot_cdc.xdc`](../rtl/user_slot/user_slot_cdc.xdc)
+and `ofdm_phy`-specific async-FIFO / decoder CDC constraints live in
+[`rtl/ofdm_phy/ofdm_phy_cdc.xdc`](../rtl/ofdm_phy/ofdm_phy_cdc.xdc) with **0** `user_slot_0`
+Critical/Unsafe/Unknown CDC endpoints in `fpga_platform_cdc.rpt`.
 
 ## Register map (`0x43C00000`, 4 KiB window)
 
@@ -179,12 +181,12 @@ Registers `0x00..0x4C` are identical to [`dfe-rf-slot.md`](dfe-rf-slot.md) (`STA
 
 ## Measured verification results
 
-- **Simulation (`TC-OFDM-SIM-01..16`, `projects/fpga-platform/tests/sim/run-sim-ofdm.sh`, v4.1 `2026-12-05`)**: **16/16 PASS** (including all-rate + openofdm `tv_manifest.txt` 17-vector consumer `TC-OFDM-SIM-15`, CSI LLR deep-notch test `TC-OFDM-SIM-16`, pop-during-dropped-decode `TC-OFDM-SIM-13`, `SERVICE!=0` valid-CRC rejection `TC-OFDM-SIM-14`, `OFDM_LAST_CFO = 0x00001062` / `79994.2 Hz`, Python `refdec/validate_frames.py` `fcs_ok=True` on gated dumps, `strm_mode=10`/`01`/`out_fft_en=1`, 4-slot ring overflow + `l_clk=0` mailbox + truncation/`STAT_CLEAR`/`dec_en` recovery, and `ofdm_fft_sdf` 64-pt EVM `-63.58 dB`). Regressions: `run-sim.sh` **8/8 PASS**, `ofdm-link sim` **12/12 PASS**.
+- **Simulation (`TC-OFDM-SIM-01..17`, `projects/fpga-platform/tests/sim/run-sim-ofdm.sh`, v4.1 `2026-12-05`)**: **17/17 PASS** (including all-rate + openofdm `tv_manifest.txt` 17-vector consumer `TC-OFDM-SIM-15`, CSI LLR deep-notch test `TC-OFDM-SIM-16`, `close_only=1` abort recovery `TC-OFDM-SIM-17`, pop-during-dropped-decode `TC-OFDM-SIM-13`, `SERVICE!=0` valid-CRC rejection `TC-OFDM-SIM-14`, `OFDM_LAST_CFO = 0x00001062` / `79994.2 Hz`, Python `refdec/validate_frames.py` `fcs_ok=True` on gated dumps, `strm_mode=10`/`01`/`out_fft_en=1`, 4-slot ring overflow + `l_clk=0` mailbox + truncation/`STAT_CLEAR`/`dec_en` recovery, and `ofdm_fft_sdf` 64-pt EVM `-63.58 dB`). Regressions: `run-sim.sh` **8/8 PASS**, `ofdm-link sim` **12/12 PASS**.
 - **Vivado 2026.1 implementation (`plutosky_7020 / ofdm_phy`, `VERSION=0x00040102`, `2026-12-05`)**:
-  - Timing (`timing_impl.log`): `no_clock=0`, `unconstrained_internal_endpoints=0`, **WNS = `+0.027 ns`**, **TNS = `0.000 ns`**, **WHS = `+0.032 ns`**, **THS = `0.000 ns`**, **WPWS = `+0.264 ns`** (`rx_clk` 250 MHz: WNS `+0.027 ns`; `clk_fpga_0` 100 MHz: WNS `+0.142 ns`; inter-clock `rx_clk->clk_fpga_0`: `+2.099 ns`, `clk_fpga_0->rx_clk`: `+0.489 ns`).
-  - Bus skew (`fpga_platform_bus_skew.rpt`, req `<= 4.000 ns`): `u_rx_to_dec_fifo` `wr_gray` `1.223 ns` / `rd_gray` `1.650 ns`; `u_dec_to_rx_fifo` `wr_gray` `2.771 ns` / `rd_gray` `1.477 ns` (all met).
-  - CDC (`system_top_routed.dcp` / `fpga_platform_cdc.rpt`): **612** `user_slot_0` CDC paths, **0** `user_slot_0` Critical/Unsafe/Unknown CDC endpoints (`12` Unsafe / `57` Unknown in chip report are exclusively inside ADI `axi_ad9361`). Zero `impl_1` XDC match warnings.
-  - Utilization: chip post-route **`40,376` LUT (`75.89%`)**, **`54,798` FF (`51.50%`)**, **`10` BRAM tiles (`7.14%`)**, **`140` DSP48E1 (`63.64%`)**; `system_user_slot_0_0` synth **`28,060` LUT (`52.74%`)**, **`32,776` FF (`30.80%`)**, **`8` BRAM tiles (`7 RAMB36E1 + 2 RAMB18E1`, `5.71%`)**, **`68` DSP48E1 (`30.91%`)**.
+  - Timing (`timing_impl.log`): `no_clock=0`, `unconstrained_internal_endpoints=0`, **WNS = `+0.011 ns`**, **TNS = `0.000 ns`**, **WHS = `+0.038 ns`**, **THS = `0.000 ns`**, **WPWS = `+0.264 ns`** (`rx_clk` 250 MHz: WNS `+0.011 ns`; `clk_fpga_0` 100 MHz: WNS `+0.054 ns`; inter-clock `rx_clk->clk_fpga_0`: `+2.024 ns`, `clk_fpga_0->rx_clk`: `+0.510 ns`).
+  - Bus skew (`fpga_platform_bus_skew.rpt`, req `<= 4.000 ns`): `u_rx_to_dec_fifo` `wr_gray` `0.977 ns` / `rd_gray` `1.226 ns`; `u_dec_to_rx_fifo` `wr_gray` `1.996 ns` / `rd_gray` `1.710 ns` (all met).
+  - CDC (`system_top_routed.dcp` / `fpga_platform_cdc.rpt`): **612** `user_slot_0` CDC lines, **0** `user_slot_0` Critical/Unsafe/Unknown CDC endpoints (`12` Unsafe / `57` Unknown in chip report are exclusively inside ADI `axi_ad9361`). Zero `impl_1` XDC match warnings.
+  - Utilization: chip post-route **`40,272` LUT (`75.70%`)**, **`54,932` FF (`51.63%`)**, **`10` BRAM tiles (`7.14%`)**, **`140` DSP48E1 (`63.64%`)**; `system_user_slot_0_0` synth **`27,968` LUT (`52.57%`)**, **`32,808` FF (`30.83%`)**, **`8` BRAM tiles (`7 RAMB36E1 + 2 RAMB18E1`, `5.71%`)**, **`68` DSP48E1 (`30.91%`)**.
 - **Live PlutoSky 7020 hardware baseline (`192.168.5.200` & `192.168.5.201`, v4.0 `0x00040002`, `2026-12-04`; v4.1 `0x00040102` HW retest pending)**:
   - **`.200` PASS**: `24 Mbps` gated `fcs_ok_cnt=1948/1962`, `psdu_match=true`, `pop_ok=true`, `gate_duty_ratio=0.0262`; passive `12 Mbps` (`OFDM_CTRL=0x00000101`) `out_smp_cnt=0`, `fcs_ok_cnt=982/986`, `psdu_match=true`; Wi-Fi 6 `RL-SIG` `he_cnt=976/994`.
   - **`.201` PASS**: `24 Mbps` gated `fcs_ok_cnt=1966`, `psdu_match=true`, `pop_ok=true`, `gate_duty_ratio=0.0262`; passive `12 Mbps` `out_smp_cnt=0`, `fcs_ok_cnt=1002`, `psdu_match=true`; Wi-Fi 6 `RL-SIG` `he_cnt=985`.
@@ -193,7 +195,7 @@ Registers `0x00..0x4C` are identical to [`dfe-rf-slot.md`](dfe-rf-slot.md) (`STA
 ## Build, simulation, and CLI / GUI usage
 
 ```bash
-# 1. Phase C2 RTL simulation (16/16) + Octave test vectors + Python 802.11 FCS decode
+# 1. Phase C2 RTL simulation (17/17) + Octave test vectors + Python 802.11 FCS decode
 projects/fpga-platform/tests/sim/run-sim-ofdm.sh
 
 # 2. Full Vivado 2026.1 synthesis + implementation + .bit.bin packaging

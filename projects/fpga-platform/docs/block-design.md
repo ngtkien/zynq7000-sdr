@@ -108,7 +108,7 @@ AD9361 control is still PS SPI0 EMIO). `axi_tdd_0` @ `0x7C440000`.
 | `sys_cpu_clk` | PS7 `FCLK_CLK0` (`system_sys_ps7_0.xdc`) | **100 MHz** (10.000 ns) | AXI-Lite interconnects, DMA MM side, `user_slot` CSR |
 | `sys_200m_clk` | PS7 `FCLK_CLK1` (`system_sys_ps7_0.xdc`) | **200 MHz** (5.000 ns) | `axi_ad9361/delay_clk` only |
 
-In 2R2T LVDS, `l_clk` is ~2× sample rate with `adc_valid` every other cycle (up to 61.44 MHz in 1R1T or 122.88 MHz in 2R2T; closed conservatively at **250 MHz / 4.000 ns**). `bypass`, `dfe_rf`, and `ofdm_phy` close with zero unclocked endpoints (`no_clock = 0`), zero TNS/THS, and positive WNS/WHS across all intra-clock and CDC paths (`user_slot_cdc.xdc`).
+In 2R2T LVDS, `l_clk` is ~2× sample rate with `adc_valid` every other cycle (up to 61.44 MHz in 1R1T or 122.88 MHz in 2R2T; closed conservatively at **250 MHz / 4.000 ns**). `bypass`, `dfe_rf`, and `ofdm_phy` close with zero unclocked endpoints (`no_clock = 0`), zero TNS/THS, and positive WNS/WHS across all intra-clock and CDC paths (`user_slot_cdc.xdc`, plus `ofdm_phy_cdc.xdc` for `ofdm_phy`).
 
 ## Address map (vendor-compatible)
 

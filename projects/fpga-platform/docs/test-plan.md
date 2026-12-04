@@ -66,11 +66,11 @@ not gate progress.
 | TC-OFDM-SIM-06 `[V]` | Packet length & `0x07A5` frame tag | `OFDM_OUT_SMP_CNT == pre + frame` (`960`), tag mode (`OFDM_CTRL[4]=1`) prepends `0x07A5` (`964`) | BLOCKS merge |
 | TC-OFDM-SIM-07 `[V]` | `ofdm_fft_sdf` 64-pt EVM | Streaming R2^2SDF 64-pt FFT achieves `< -32 dB` EVM vs Octave reference | BLOCKS merge |
 | TC-OFDM-SIM-08 `[V]` | Inherited `dfe_rf` DSP path | RX DC blocker + TX Polar CFR remain functional inside `user_slot_ofdm_phy` | BLOCKS merge |
-| TC-OFDM-SIM-09..16 `[V]` | Decoder, mailbox, `SERVICE`, `pre_ltf`, CSI & manifest | Full `6..54 Mbps` HW decode + mailbox, pop-during-dropped-decode (`13`), `SERVICE!=0` reject (`14`), 17-entry `tv_manifest.txt` (`15`), CSI LLR notch (`16`) | BLOCKS merge |
+| TC-OFDM-SIM-09..17 `[V]` | Decoder, mailbox, `SERVICE`, `pre_ltf`, CSI, manifest & abort | Full `6..54 Mbps` HW decode + mailbox, pop-during-dropped-decode (`13`), `SERVICE!=0` reject (`14`), 17-entry `tv_manifest.txt` (`15`), CSI LLR notch (`16`), `close_only=1` abort recovery (`17`) | BLOCKS merge |
 
 Rationale for ordering: 01–04 are the bugs that corrupt silicon behavior;
 05–06 are refinement. (`bypass` itself has no custom slot RTL; `dfe_rf` activates
-`TC-SIM-01..08` and `ofdm_phy` adds `TC-OFDM-SIM-01..16`.)
+`TC-SIM-01..08` and `ofdm_phy` adds `TC-OFDM-SIM-01..17`.)
 
 ### Tier 2 — implementation signoff (OFFLINE) — per released bitstream
 

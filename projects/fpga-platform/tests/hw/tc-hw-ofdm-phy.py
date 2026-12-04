@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """TC-HW-OFDM-PHY: Live hardware verification for user_slot_ofdm_phy (@0x43C00000).
 
-Verifies on a PlutoSky 7020 board loaded with the ofdm_phy v4.0 PL profile:
+Verifies on a PlutoSky 7020 board loaded with the ofdm_phy v4.1 PL profile:
   1. CSR identity: MAGIC_ID=0x44464531, VERSION=0x00040102, l_clk_alive=1.
   2. AD9361 internal digital loopback=1 at 20 MSPS (rx_fir_decimator bypassed).
   3. Idle-noise gating: OFDM_OUT_SMP_CNT, OFDM_LSIG_CNT, OFDM_FCS_OK_CNT stay 0.
