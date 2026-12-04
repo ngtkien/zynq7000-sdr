@@ -4,10 +4,10 @@ How one frame goes from the TX host to the RX display.
 
 | | |
 |---|---|
-| Code | `rf-demos/live-video/` |
+| Code | `rf-demos/qpsk-live-video/` |
 | Air format | Differential QPSK @ 2.45 GHz, **1.024 Mbit/s** (not Wi-Fi) |
 | DSP location | **Host PCs only** — board FPGA is AD9361 + DMA (vendor `v0.38`) |
-| Kit / flash | [`DEMO-KIT.md`](../rf-demos/live-video/DEMO-KIT.md) · [`live-video-streaming-demo.md`](live-video-streaming-demo.md) |
+| Kit / flash | [`DEMO-KIT.md`](../rf-demos/qpsk-live-video/DEMO-KIT.md) · [`live-video-streaming-demo.md`](live-video-streaming-demo.md) |
 
 ---
 

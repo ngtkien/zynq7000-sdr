@@ -31,4 +31,4 @@ sed -n '1,8p' /tmp/iio-tx-delivery.txt
 sed -n '1,8p' /tmp/iio-rx-delivery.txt
 
 echo "==> capture + package"
-exec "$ROOT/scripts/capture-and-package-video.sh"
+exec "$ROOT/scripts/capture-and-package-qpsk-video.sh"

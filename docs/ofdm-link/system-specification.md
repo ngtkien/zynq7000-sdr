@@ -587,12 +587,12 @@ The `IMG1`/`VID1` programs assume a network interface. The deployed software-PHY
 ```bash
 cd projects/ofdm-link/rf-demos
 
-# Real-time file transfer: start RX first, then TX
-python3 file-transfer/RX/file_rx.py
-python3 file-transfer/TX/file_tx.py
+# Real-time QPSK file transfer: start RX first, then TX
+python3 qpsk-file-transfer/RX/file_rx.py
+python3 qpsk-file-transfer/TX/file_tx.py
 
-# Live video with metrics
-python3 live-video/benchmark_video.py
+# QPSK live video with metrics
+python3 qpsk-live-video/benchmark_video.py
 
 # Waveform lab
 python3 waveform-lab/demo_analog_fsk.py               # OOK, AM, NBFM, FSK
@@ -749,7 +749,8 @@ Open points: the two boards boot from different media by default (PlutoSky: QSPI
 | `projects/ofdm-link/reports/` | one evidence report per milestone |
 | `projects/ofdm-link/sim/octave/` | 802.11a/g reference PHY + regression |
 | `projects/ofdm-link/sim/refdec/` | independent Python validation chain |
-| `projects/ofdm-link/rf-demos/file-transfer`, `live-video` | real-time QPSK link |
+| `projects/ofdm-link/rf-demos/qpsk-file-transfer`, `qpsk-live-video` | real-time QPSK link |
+| `projects/ofdm-link/rf-demos/ofdm-ota/` | two-board hybrid FPGA+Host 802.11a OFDM OTA link (`ofdm_phy` v3.2) |
 | `projects/ofdm-link/rf-demos/waveform-lab/` | IQ playback/capture, waveform generators and decoders |
 | `projects/ofdm-link/legacy/` | `app/` (`IMG1`/`VID1`), `openwifi-bench/`, `plutosky-factory-boot/` |
 | `projects/ofdm-link/refs/plutosky-hw/` | schematics, CLG400 pinout, vendor firmware patch, vendor demos |

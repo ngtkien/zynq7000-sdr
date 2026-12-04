@@ -24,7 +24,7 @@ if iio_info -u "$TX_URI" >/tmp/iio-tx.txt 2>&1 && iio_info -u "$RX_URI" >/tmp/ii
   export RX_URI TX_URI
   # Prefer one-host harness (shared CLOCK_MONOTONIC) when both URIs reachable
   # from this machine. Default URIs in the Python files may still need env.
-  cd "$ROOT/rf-demos/live-video"
+  cd "$ROOT/rf-demos/qpsk-live-video"
   # Patch harness uses hardcoded RX script URI via env in rx file — set RX_URI env
   # which video_rx.py already reads.
   python3 benchmark_video.py "$RUN_NAME" \
@@ -48,7 +48,7 @@ else
 fi
 
 echo "==> refresh metrics summary from accepted runs"
-cd "$ROOT/rf-demos/live-video"
+cd "$ROOT/rf-demos/qpsk-live-video"
 ANALYZE_NAMES=(bitrate1024-fps8-credit4 bitrate1024-fps8-credit4-rep2)
 if [[ "$CAPTURED" -eq 1 ]]; then
   ANALYZE_NAMES+=("$RUN_NAME")
@@ -58,7 +58,7 @@ python3 analyze_benchmark.py "${ANALYZE_NAMES[@]}" \
 
 echo "==> rebuild full output package (includes evidence)"
 INCLUDE_EVIDENCE=1 CAPTURED_RUN="$RUN_NAME" CAPTURED_FLAG="$CAPTURED" \
-  "$ROOT/scripts/package-live-video-bundle.sh"
+  "$ROOT/scripts/package-qpsk-live-video-bundle.sh"
 
 echo
 echo "Done. Sendable archive under:"

@@ -11,30 +11,30 @@ STAGE="$DIST/$NAME"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/TX" "$STAGE/RX" "$STAGE/scripts/lib"
 
-cp -a "$ROOT/rf-demos/file-transfer/TX/file_tx.py" "$STAGE/TX/"
-cp -a "$ROOT/rf-demos/file-transfer/TX/file_framer_block.py" "$STAGE/TX/"
-cp -a "$ROOT/rf-demos/file-transfer/TX/sample.jpg" "$STAGE/TX/"
-cp -a "$ROOT/rf-demos/file-transfer/RX/file_rx.py" "$STAGE/RX/"
-cp -a "$ROOT/rf-demos/file-transfer/RX/file_deframer_block.py" "$STAGE/RX/"
-cp -a "$ROOT/rf-demos/file-transfer/check-deps.sh" "$STAGE/"
-cp -a "$ROOT/rf-demos/file-transfer/README.md" "$STAGE/"
+cp -a "$ROOT/rf-demos/qpsk-file-transfer/TX/file_tx.py" "$STAGE/TX/"
+cp -a "$ROOT/rf-demos/qpsk-file-transfer/TX/file_framer_block.py" "$STAGE/TX/"
+cp -a "$ROOT/rf-demos/qpsk-file-transfer/TX/sample.jpg" "$STAGE/TX/"
+cp -a "$ROOT/rf-demos/qpsk-file-transfer/RX/file_rx.py" "$STAGE/RX/"
+cp -a "$ROOT/rf-demos/qpsk-file-transfer/RX/file_deframer_block.py" "$STAGE/RX/"
+cp -a "$ROOT/rf-demos/qpsk-file-transfer/check-deps.sh" "$STAGE/"
+cp -a "$ROOT/rf-demos/qpsk-file-transfer/README.md" "$STAGE/"
 cp -a "$ROOT/scripts/lib/linux-gui-env.sh" "$STAGE/scripts/lib/"
-cp -a "$ROOT/scripts/run-file-transfer.sh" "$STAGE/scripts/"
-cp -a "$ROOT/scripts/run-file-transfer-ws9.sh" "$STAGE/scripts/"
+cp -a "$ROOT/scripts/run-qpsk-file-transfer.sh" "$STAGE/scripts/"
+cp -a "$ROOT/scripts/run-qpsk-file-transfer-ws9.sh" "$STAGE/scripts/"
 
-# Packaged layout uses TX/ RX/ at package root (not rf-demos/file-transfer/).
+# Packaged layout uses TX/ RX/ at package root (not rf-demos/qpsk-file-transfer/).
 sed -i \
-  -e 's|rf-demos/file-transfer/TX|TX|g' \
-  -e 's|rf-demos/file-transfer/RX|RX|g' \
+  -e 's|rf-demos/qpsk-file-transfer/TX|TX|g' \
+  -e 's|rf-demos/qpsk-file-transfer/RX|RX|g' \
   -e 's|ROOT/../samples|ROOT/samples|g' \
-  "$STAGE/scripts/run-file-transfer.sh"
+  "$STAGE/scripts/run-qpsk-file-transfer.sh"
 
 cat > "$STAGE/run.sh" <<'EOF'
 #!/usr/bin/env bash
 # Portable entrypoint for another Linux PC.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-exec "$HERE/scripts/run-file-transfer.sh" "$@"
+exec "$HERE/scripts/run-qpsk-file-transfer.sh" "$@"
 EOF
 
 cat > "$STAGE/config.example.env" <<'EOF'
@@ -46,7 +46,7 @@ cat > "$STAGE/config.example.env" <<'EOF'
 EOF
 
 chmod +x "$STAGE/run.sh" "$STAGE/check-deps.sh" \
-  "$STAGE/scripts/run-file-transfer.sh" "$STAGE/scripts/run-file-transfer-ws9.sh"
+  "$STAGE/scripts/run-qpsk-file-transfer.sh" "$STAGE/scripts/run-qpsk-file-transfer-ws9.sh"
 
 mkdir -p "$DIST"
 TAR="$DIST/${NAME}.tar.gz"

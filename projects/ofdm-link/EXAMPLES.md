@@ -11,9 +11,10 @@ Most examples can be launched directly via [`./ofdm-link`](ofdm-link) or `make` 
 | Example | Hardware | Command | Expected Output |
 |---|---|---|---|
 | **Environment & Board Check** | Optional | `./ofdm-link doctor` | All required host deps `[OK]` + IIO `fw_version` |
-| **QPSK File Transfer (1 PC)** | 2× PlutoSky (`v0.38`) | `./ofdm-link file-demo` | Qt `receive done done` + `crc_ok: true` |
-| **QPSK Live Video (Split PC)** | 2× PlutoSky (`v0.38`) | `./ofdm-link video-rx` then `video-tx` | ~8 fps @ 640×360 JPEG, ~162 ms median latency |
-| **Live Video Benchmark** | 2× PlutoSky (`v0.38`) | `./ofdm-link video-bench myrun` | JSONL metrics + summary JSON + sampled JPEGs |
+| **QPSK File Transfer (1 PC)** | 2× PlutoSky (`v0.38`) | `./ofdm-link qpsk-file-demo` | Qt `receive done done` + `crc_ok: true` |
+| **QPSK Live Video (Split PC)** | 2× PlutoSky (`v0.38`) | `./ofdm-link qpsk-video-rx` then `qpsk-video-tx` | ~8 fps @ 640×360 JPEG, ~162 ms median latency |
+| **QPSK Live Video Benchmark** | 2× PlutoSky (`v0.38`) | `./ofdm-link qpsk-video-bench myrun` | JSONL metrics + summary JSON + sampled JPEGs |
+| **802.11a OFDM OTA Suite** | 2× PlutoSky (`ofdm_phy` v3.2) | `./ofdm-link ofdm-demo` (`ofdm-bench`, `ofdm-file`, `ofdm-video-rx`/`tx`) | Multi-rate 6..36 Mbps, >=256 KB SHA-256 file, 720p MJPEG |
 | **Basic Waveforms (OOK/AM/FM/FSK)** | 2× PlutoSky (or `--generate-only`) | `./ofdm-link waveform basic` | Decoded text/audio, WAVs, spectrograms |
 | **2-FSK Parameter Sweep** | 2× PlutoSky (`v0.38`) | `./ofdm-link waveform fsk-sweep` | Bitrate/deviation sweep plot + JSON summary |
 | **PSK/QAM Burst Benchmark** | 2× PlutoSky (or `--generate-only`) | `./ofdm-link waveform mod-bench` | BPSK/QPSK/8-PSK/16-QAM BER, EVM, constellations |
@@ -56,16 +57,16 @@ Explicit environment variables (`TX_URI=... ./ofdm-link ...`) and CLI flags over
 
 ## 1. Over-the-Air RF Demos (2× PlutoSky `v0.38` + GNU Radio)
 
-### 1.1 QPSK File Transfer (`rf-demos/file-transfer/`)
+### 1.1 QPSK File Transfer (`rf-demos/qpsk-file-transfer/`)
 
 Transfers any binary file over QPSK with 3× frame repetition and CRC-32 verification (no source editing required).
 
 **One Linux PC (both boards):**
 
 ```bash
-./ofdm-link file-demo
+./ofdm-link qpsk-file-demo
 # Custom file or URIs:
-./ofdm-link file-demo --file /path/to/photo.jpg --out received.jpg \
+./ofdm-link qpsk-file-demo --file /path/to/photo.jpg --out received.jpg \
   --tx-uri ip:192.168.5.201 --rx-uri ip:192.168.5.200
 ```
 
@@ -73,23 +74,23 @@ Transfers any binary file over QPSK with 3× frame repetition and CRC-32 verific
 
 ```bash
 # Terminal 1 (RX host):
-./ofdm-link file-rx --rx-uri ip:192.168.5.200 --out received.jpg
+./ofdm-link qpsk-file-rx --rx-uri ip:192.168.5.200 --out received.jpg
 
 # Terminal 2 (TX host):
-./ofdm-link file-tx --tx-uri ip:192.168.5.201 --file sample.jpg
+./ofdm-link qpsk-file-tx --tx-uri ip:192.168.5.201 --file sample.jpg
 ```
 
-Wait for the Qt alert `receive done done` (or `"event": "complete"` and `"crc_ok": true` in `rf-demos/file-transfer/RX/received.jpg.status.jsonl`), stop TX first (`Ctrl+C`), then verify:
+Wait for the Qt alert `receive done done` (or `"event": "complete"` and `"crc_ok": true` in `rf-demos/qpsk-file-transfer/RX/received.jpg.status.jsonl`), stop TX first (`Ctrl+C`), then verify:
 
 ```bash
-sha256sum rf-demos/file-transfer/TX/sample.jpg rf-demos/file-transfer/RX/received.jpg
+sha256sum rf-demos/qpsk-file-transfer/TX/sample.jpg rf-demos/qpsk-file-transfer/RX/received.jpg
 ```
 
-See [`rf-demos/file-transfer/README.md`](rf-demos/file-transfer/README.md) for environment knobs (`AUTO_TX_DELAY`, `AUTO_TX_STOP`, `QT_QPA_PLATFORM`).
+See [`rf-demos/qpsk-file-transfer/README.md`](rf-demos/qpsk-file-transfer/README.md) for environment knobs (`AUTO_TX_DELAY`, `AUTO_TX_STOP`, `QT_QPA_PLATFORM`).
 
 ---
 
-### 1.2 QPSK Live JPEG Video (`rf-demos/live-video/`)
+### 1.2 QPSK Live JPEG Video (`rf-demos/qpsk-live-video/`)
 
 Streams 640×360 @ 8 fps Motion JPEG over `1.024 Mbps` differential QPSK (`614 kHz` RF BW @ `2.45 GHz`, max frame `10 kB`, IIO buffer `32768`, credit `4096`).
 
@@ -97,25 +98,25 @@ Streams 640×360 @ 8 fps Motion JPEG over `1.024 Mbps` differential QPSK (`614 k
 
 ```bash
 # 1. RX host (Mac or Linux) — wait for the video window:
-./ofdm-link video-rx --rx-uri ip:192.168.5.200
+./ofdm-link qpsk-video-rx --rx-uri ip:192.168.5.200
 
 # 2. TX host (Linux) — streams projects/samples/sample.mp4 for 30 s (requires ffmpeg):
-./ofdm-link video-tx --duration 30
+./ofdm-link qpsk-video-tx --duration 30
 # Or use the software test pattern (no ffmpeg needed) or USB camera:
-./ofdm-link video-tx --duration 30 --source-mode test
-./ofdm-link video-tx --duration 30 --source-mode camera
+./ofdm-link qpsk-video-tx --duration 30 --source-mode test
+./ofdm-link qpsk-video-tx --duration 30 --source-mode camera
 ```
 
 **One Linux PC (both boards):**
 
 ```bash
-./ofdm-link video-demo --duration 30
+./ofdm-link qpsk-video-demo --duration 30
 ```
 
 **Automated benchmark + metrics analysis:**
 
 ```bash
-./ofdm-link video-bench bench-demo --duration 30
+./ofdm-link qpsk-video-bench bench-demo --duration 30
 ```
 
 Outputs are written under `results/gnuradio-live-video-2026-11-27/`. Operator details: [`docs/live-video-streaming-demo.md`](docs/live-video-streaming-demo.md) and [`docs/live-video-datapath.md`](docs/live-video-datapath.md).
@@ -147,6 +148,23 @@ Pass `--generate-only` to `basic`, `mod-bench`, or `ofdm` to run offline synthes
 ```
 
 Outputs land under `results/waveform-lab-2026-11-27/` (`.cf32` captures are gitignored).
+
+---
+
+### 1.4 802.11a OFDM OTA Link (`rf-demos/ofdm-ota/`)
+
+Requires `ofdm_phy` v3.2 loaded on both PlutoSky boards (`.200` TX -> `.201` RX).
+
+```bash
+./ofdm-link ofdm-demo              # full suite: benchmark + >=256 KB file + 720p video
+./ofdm-link ofdm-bench             # multi-rate 6..36 Mbps OFDM benchmark
+./ofdm-link ofdm-file              # >= 256 KB OTA file transfer with SHA-256 check
+./ofdm-link ofdm-video-rx          # start 720p OFDM video RX GUI
+./ofdm-link ofdm-video-tx          # start 720p OFDM video TX
+./ofdm-link ofdm-video-headless --duration 15
+```
+
+See [`rf-demos/ofdm-ota/README.md`](rf-demos/ofdm-ota/README.md) and [`reports/rf-demos/ofdm-ota-2board.md`](reports/rf-demos/ofdm-ota-2board.md).
 
 ---
 

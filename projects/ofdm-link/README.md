@@ -43,16 +43,17 @@ Every `./ofdm-link` command also has a `make` target (`make help`).
 | Check deps & probe boards | `./ofdm-link doctor` | `make doctor` |
 | Check deps offline | `./ofdm-link doctor --offline` | `make doctor-offline` |
 | Show active `bench.env` config | `./ofdm-link config` | `make config` |
-| File transfer (one PC, 2 boards) | `./ofdm-link file-demo` | `make file-demo` |
-| File transfer (split PC: RX / TX) | `./ofdm-link file-rx` / `file-tx` | `make file-rx` / `file-tx` |
-| Live video (split PC: Mac RX first) | `./ofdm-link video-rx` / `video-tx` | `make video-rx` / `video-tx` |
-| Live video (one PC, 2 boards) | `./ofdm-link video-demo` | `make video-demo` |
+| File transfer (QPSK, one PC, 2 boards) | `./ofdm-link qpsk-file-demo` (alias: `file-demo`) | `make file-demo` |
+| File transfer (QPSK, split PC: RX / TX) | `./ofdm-link qpsk-file-rx` / `qpsk-file-tx` | `make file-rx` / `file-tx` |
+| Live video (QPSK, split PC: Mac RX first) | `./ofdm-link qpsk-video-rx` / `qpsk-video-tx` | `make video-rx` / `video-tx` |
+| Live video (QPSK, one PC, 2 boards) | `./ofdm-link qpsk-video-demo` (alias: `video-demo`) | `make video-demo` |
+| **802.11a OFDM OTA suite** (`ofdm_phy` v3.2) | `./ofdm-link ofdm-demo` (`ofdm-bench`, `ofdm-file`, `ofdm-video-rx`, `ofdm-video-tx`) | — |
 | Waveform-lab RF campaigns | `./ofdm-link waveform <basic\|mod-bench\|ofdm>` | `make waveform-basic` |
 | Octave 12/12 PHY loopback | `./ofdm-link sim` | `make sim` |
 | Octave full suite + plots | `./ofdm-link sim all` | `make sim-all` |
 | Python 7/7 golden decode | `./ofdm-link refdec` | `make refdec` |
 | Legacy C99 `IMG1`/`VID1` test | `./ofdm-link app test-img` | `make app-test` |
-| Build portable tarball | `./ofdm-link package <file\|video\|full>` | `make package-file` |
+| Build portable QPSK tarball | `./ofdm-link package <file\|video\|full>` | `make package-file` |
 
 Runbook with parameters and expected outputs: [`EXAMPLES.md`](EXAMPLES.md).
 
@@ -63,7 +64,7 @@ Runbook with parameters and expected outputs: [`EXAMPLES.md`](EXAMPLES.md).
 | Path | Purpose |
 |---|---|
 | [`ofdm-link`](ofdm-link), [`Makefile`](Makefile), [`bench.env.example`](bench.env.example) | Unified CLI, `make` wrapper, and local bench config template |
-| [`rf-demos/`](rf-demos/) | Active GNU Radio RF flows: `file-transfer/`, `live-video/`, `waveform-lab/` |
+| [`rf-demos/`](rf-demos/) | Active RF flows: `qpsk-file-transfer/`, `qpsk-live-video/`, `ofdm-ota/`, `waveform-lab/` |
 | [`sim/`](sim/) | Host-only 802.11a/g PHY validation: [`sim/octave/`](sim/octave/README.md) and `sim/refdec/` |
 | [`docs/`](docs/README.md) | Operator guides and datapath notes for live video |
 | [`scripts/`](scripts/README.md) | Launchers, GUI/env helpers, and standalone tarball packagers |

@@ -13,7 +13,7 @@ This is not an 802.11/openwifi transport test and does not close the original op
 - Both boards remained on vendor firmware `v0.38`:
   - board 1 / TX: `ip:192.168.5.200`
   - board 2 / RX: `ip:192.168.5.201`
-- Working copies were created under `projects/ofdm-link/rf-demos/live-video/`:
+- Working copies were created under `projects/ofdm-link/rf-demos/qpsk-live-video/`:
   - `TX/video_tx.py`
   - `TX/video_source_block.py`
   - `RX/video_rx.py`
@@ -152,14 +152,14 @@ All rows are 30-second bench runs. `U` is the count of TX underrun characters in
 Start RX first:
 
 ```bash
-cd projects/ofdm-link/rf-demos/live-video/RX
+cd projects/ofdm-link/rf-demos/qpsk-live-video/RX
 PYTHONUNBUFFERED=1 python3 video_rx.py
 ```
 
 Start TX:
 
 ```bash
-cd projects/ofdm-link/rf-demos/live-video/TX
+cd projects/ofdm-link/rf-demos/qpsk-live-video/TX
 PYTHONUNBUFFERED=1 python3 video_tx.py --source-mode test
 ```
 

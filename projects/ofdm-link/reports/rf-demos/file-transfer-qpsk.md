@@ -14,8 +14,8 @@ This is not an 802.11/openwifi transport test. It is the vendor demo QPSK link r
   - board 1 / TX: `ip:192.168.5.200`
   - board 2 / RX: `ip:192.168.5.201`
 - Working copies of the vendor `03_Two-PC-File-Transfer` flowgraphs were created under:
-  - `projects/ofdm-link/rf-demos/file-transfer/TX/`
-  - `projects/ofdm-link/rf-demos/file-transfer/RX/`
+  - `projects/ofdm-link/rf-demos/qpsk-file-transfer/TX/`
+  - `projects/ofdm-link/rf-demos/qpsk-file-transfer/RX/`
 - The flowgraphs were adapted for the one-host/two-board bench:
   - TX URI `ip:192.168.5.200`
   - RX URI `ip:192.168.5.201`

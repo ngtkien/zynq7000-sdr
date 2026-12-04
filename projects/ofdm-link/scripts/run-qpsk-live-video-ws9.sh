@@ -11,8 +11,8 @@ source "$ROOT/scripts/lib/linux-gui-env.sh"
 ofdm_detect_linux_gui
 ofdm_hypr_goto_workspace "$OFDM_DEMO_WS"
 
-RX_DIR="$ROOT/rf-demos/live-video/RX"
-TX_DIR="$ROOT/rf-demos/live-video/TX"
+RX_DIR="$ROOT/rf-demos/qpsk-live-video/RX"
+TX_DIR="$ROOT/rf-demos/qpsk-live-video/TX"
 PROJECTS="$(cd "$ROOT/.." && pwd)"
 RX_URI="${RX_URI:-ip:192.168.5.200}"
 TX_URI="${TX_URI:-ip:192.168.5.201}"

@@ -6,6 +6,7 @@ Evidence reports and architecture notes for `projects/ofdm-link/`, grouped by to
 
 | Report | Milestone | Status | Summary |
 |---|---|---|---|
+| [ofdm-ota-2board.md](rf-demos/ofdm-ota-2board.md) | OFDM-OTA (`ofdm_phy` v3.2) | Done | Two-PlutoSky hybrid FPGA+Host 802.11a OFDM OTA link: multi-rate 6..36 Mbps, >=256 KB SHA-256 file transfer, and 720p MJPEG live video |
 | [live-video-qpsk-e2e-report.md](rf-demos/live-video-qpsk-e2e-report.md) | M-D1-GR / M-D1b | Done | End-to-end technical report: QPSK live JPEG video architecture, DSP, 13-run sweep, and accepted metrics (~8 fps, ~161–165 ms median latency, 98–100% delivery) |
 | [live-video-stages-capture.md](rf-demos/live-video-stages-capture.md) | M-D1b | Done | Real over-the-air stage capture & waveform/constellation/packet plots (`Stage D`, `F1-F5`, `G1-G3`) at 2.45 GHz |
 | [live-video-qpsk.md](rf-demos/live-video-qpsk.md) | M-D1-GR | Done | Live-video parameter sweep, credit-pacing analysis, and accepted RF baseline |

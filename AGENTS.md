@@ -67,7 +67,7 @@
   see `projects/ofdm-link/reports/rf-demos/file-transfer-qpsk.md` and
   `projects/ofdm-link/reports/rf-demos/live-video-qpsk.md`.
 - Live-video working copies and the experiment harness are in
-  `projects/ofdm-link/rf-demos/live-video/`. Accepted bench defaults:
+  `projects/ofdm-link/rf-demos/qpsk-live-video/`. Accepted bench defaults:
   2.45 GHz, 1.024 Mbps QPSK, 640x360 at 8 fps, JPEG max 10 kB,
   TX attenuation 10 dB, RX gain 35 dB, IIO buffer 32768 samples,
   video credit 4096 bytes.

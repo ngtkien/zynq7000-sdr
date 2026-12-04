@@ -26,14 +26,26 @@ Setup & Diagnostics:
   doctor [--offline] [--strict]   Check host deps, sample data, and IIO boards
   config                          Print active configuration and resolved paths
 
-RF Demos (2x PlutoSky 7020, vendor firmware v0.38):
-  file-demo [args...]             Run file-transfer RX + TX on this PC
-  file-rx [--rx-uri URI] [--out F]   Run file-transfer RX only (split-PC mode)
-  file-tx [--tx-uri URI] [--file F]  Run file-transfer TX only (split-PC mode)
-  video-rx [args...]              Run live-video RX only (start before TX)
-  video-tx [args...]              Run live-video TX only (default 30s MP4 loop)
-  video-demo [args...]            Run live-video RX + TX on one PC
-  video-bench <name> [args...]    Run automated live-video benchmark + analysis
+RF Demos — Single-Carrier QPSK (GNU Radio, vendor/bypass FPGA):
+  qpsk-file-demo [args...]        Run QPSK file-transfer RX + TX on this PC
+  qpsk-file-rx [--rx-uri URI] [--out F]   Run QPSK file-transfer RX only
+  qpsk-file-tx [--tx-uri URI] [--file F]  Run QPSK file-transfer TX only
+  qpsk-video-rx [args...]         Run QPSK 360p live-video RX only (start first)
+  qpsk-video-tx [args...]         Run QPSK 360p live-video TX only (default 30s MP4)
+  qpsk-video-demo [args...]       Run QPSK 360p live-video RX + TX on one PC
+  qpsk-video-bench <name> [args...]  Run automated QPSK live-video benchmark
+  (Legacy aliases: file-demo, file-rx, file-tx, video-rx, video-tx, video-demo, video-bench)
+
+RF Demos — IEEE 802.11a OFDM OTA (Hybrid ofdm_phy v3.2 FPGA + C99/libiio Host):
+  ofdm-demo [args...]             Run full 2-board OFDM OTA suite (bench+file+720p)
+  ofdm-bench [args...]            Run multi-rate (6..36 Mbps) OFDM OTA benchmark
+  ofdm-file [args...]             Run >=256 KB SHA-256 verified OFDM file transfer
+  ofdm-video-rx [args...]         Run 720p MJPEG OFDM RX GUI
+  ofdm-video-tx [args...]         Run 720p MJPEG OFDM TX
+  ofdm-video-headless [args...]   Run 720p MJPEG OFDM headless benchmark (JSON+PNG)
+  ofdm-video-record [args...]     Record dual TX/RX 720p OFDM GUI demo (MP4+WebP+PNGs)
+
+Waveform Lab (GNU Radio multi-mode RF tools):
   waveform <mode> [args...]       Run waveform-lab tool:
                                     basic | fsk-sweep | mod-bench | ofdm |
                                     tx-iq | rx-iq | capture
@@ -46,7 +58,7 @@ Host Simulation & Validation (no hardware needed):
   refdec [full|signal] [args...]  Run Python openofdm golden-capture decoder
 
 Packaging:
-  package <target>                Build portable bundle:
+  package <target>                Build portable QPSK bundle:
                                     file | video | full | capture-and-package
 
 Legacy / Reference (blocked openwifi path & standalone C99 IP apps):
@@ -56,9 +68,11 @@ Examples:
   ./ofdm-link doctor
   ./ofdm-link sim
   ./ofdm-link refdec
-  ./ofdm-link video-rx --rx-uri ip:192.168.5.200
-  ./ofdm-link video-tx --duration 30
-  ./ofdm-link file-demo --file sample.jpg
+  ./ofdm-link qpsk-video-rx --rx-uri ip:192.168.5.200
+  ./ofdm-link qpsk-video-tx --duration 30
+  ./ofdm-link qpsk-file-demo --file sample.jpg
+  ./ofdm-link ofdm-demo
+  ./ofdm-link ofdm-video-headless --duration 15
 EOF
 }
 
@@ -181,10 +195,10 @@ PY
   else
     printf "  [WARN] sample.mp4 missing (video-tx defaults to --source-mode test)\n"
   fi
-  if [[ -f "$ROOT/rf-demos/file-transfer/TX/sample.jpg" ]]; then
+  if [[ -f "$ROOT/rf-demos/qpsk-file-transfer/TX/sample.jpg" ]]; then
     printf "  [OK]   sample.jpg\n"
   else
-    printf "  [WARN] sample.jpg missing in rf-demos/file-transfer/TX/\n"
+    printf "  [WARN] sample.jpg missing in rf-demos/qpsk-file-transfer/TX/\n"
   fi
 
   if [[ "$offline" -eq 0 ]]; then
@@ -237,7 +251,7 @@ cmd_file_rx() {
       --rx-uri) rx_uri="$2"; shift 2 ;;
       --out) out_file="$2"; shift 2 ;;
       -h|--help)
-        echo "Usage: ./ofdm-link file-rx [--rx-uri URI] [--out FILE] [extra args...]"
+        echo "Usage: ./ofdm-link qpsk-file-rx [--rx-uri URI] [--out FILE] [extra args...]"
         return 0
         ;;
       *) extra+=("$1"); shift ;;
@@ -245,7 +259,7 @@ cmd_file_rx() {
   done
   ofdm_resolve_gnuradio_python
   export RX_URI="$rx_uri" RX_FILE="$out_file"
-  cd "$ROOT/rf-demos/file-transfer/RX"
+  cd "$ROOT/rf-demos/qpsk-file-transfer/RX"
   exec "$PYTHON" file_rx.py --rx-uri "$rx_uri" --out "$out_file" "${extra[@]}"
 }
 
@@ -261,7 +275,7 @@ cmd_file_tx() {
       --tx-uri) tx_uri="$2"; shift 2 ;;
       --file) tx_file="$2"; shift 2 ;;
       -h|--help)
-        echo "Usage: ./ofdm-link file-tx [--tx-uri URI] [--file PATH] [extra args...]"
+        echo "Usage: ./ofdm-link qpsk-file-tx [--tx-uri URI] [--file PATH] [extra args...]"
         return 0
         ;;
       *) extra+=("$1"); shift ;;
@@ -270,7 +284,7 @@ cmd_file_tx() {
   ofdm_resolve_gnuradio_python
   export TX_URI="$tx_uri" TX_FILE="$tx_file"
   export AUTO_TX_DELAY="${AUTO_TX_DELAY:-12}"
-  cd "$ROOT/rf-demos/file-transfer/TX"
+  cd "$ROOT/rf-demos/qpsk-file-transfer/TX"
   exec "$PYTHON" file_tx.py --tx-uri "$tx_uri" --file "$tx_file" "${extra[@]}"
 }
 
@@ -288,7 +302,7 @@ cmd_video_demo() {
       --tx-uri) tx_uri="$2"; shift 2 ;;
       --source-mode|--video-file) tx_args+=("$1" "$2"); shift 2 ;;
       -h|--help)
-        echo "Usage: ./ofdm-link video-demo [--workspace N] [--duration SEC] [--source-mode file|test|camera] [--video-file PATH] [--tx-uri URI] [--rx-uri URI]"
+        echo "Usage: ./ofdm-link qpsk-video-demo [--workspace N] [--duration SEC] [--source-mode file|test|camera] [--video-file PATH] [--tx-uri URI] [--rx-uri URI]"
         return 0
         ;;
       *) tx_args+=("$1"); shift ;;
@@ -301,9 +315,9 @@ cmd_video_demo() {
   ofdm_resolve_gnuradio_python
   [[ -n "$ws" ]] && ofdm_hypr_goto_workspace "$ws"
 
-  local rx_dir="$ROOT/rf-demos/live-video/RX"
+  local rx_dir="$ROOT/rf-demos/qpsk-live-video/RX"
   pkill -f "$rx_dir/video_rx.py" 2>/dev/null || true
-  pkill -f "$ROOT/rf-demos/live-video/TX/video_tx.py" 2>/dev/null || true
+  pkill -f "$ROOT/rf-demos/qpsk-live-video/TX/video_tx.py" 2>/dev/null || true
   sleep 0.4
 
   (
@@ -314,14 +328,14 @@ cmd_video_demo() {
   sleep 4
   (
     export TX_URI="$tx_uri"
-    exec "$ROOT/scripts/run-live-video-tx.sh" --tx-uri "$tx_uri" --duration "$duration" "${tx_args[@]}"
+    exec "$ROOT/scripts/run-qpsk-live-video-tx.sh" --tx-uri "$tx_uri" --duration "$duration" "${tx_args[@]}"
   ) &
   local tx_pid=$!
 
   if [[ -n "$ws" ]]; then
     ofdm_hypr_pin_titles "$ws" "Live Video Receiver B" "Live video player" "PlutoSky live video" &
   fi
-  echo "[ofdm-link] video-demo rx=$rx_pid ($rx_uri) tx=$tx_pid ($tx_uri) duration=${duration}s"
+  echo "[ofdm-link] qpsk-video-demo rx=$rx_pid ($rx_uri) tx=$tx_pid ($tx_uri) duration=${duration}s"
   wait "$tx_pid" || true
   echo "[ofdm-link] TX finished; RX still running (Ctrl-C or close RX window)"
   wait "$rx_pid" || true
@@ -330,12 +344,12 @@ cmd_video_demo() {
 cmd_video_bench() {
   local name="${1:-}"
   if [[ -z "$name" || "$name" == "-h" || "$name" == "--help" ]]; then
-    echo "Usage: ./ofdm-link video-bench <run-name> [benchmark_video.py args...]"
+    echo "Usage: ./ofdm-link qpsk-video-bench <run-name> [benchmark_video.py args...]"
     [[ -z "$name" ]] && return 1 || return 0
   fi
   shift
   ofdm_resolve_gnuradio_python
-  cd "$ROOT/rf-demos/live-video"
+  cd "$ROOT/rf-demos/qpsk-live-video"
   "$PYTHON" benchmark_video.py "$name" \
     --bit-rate 1024000 \
     --video-fps 8 \
@@ -443,10 +457,10 @@ cmd_package() {
   fi
   shift
   case "$target" in
-    file) exec "$ROOT/scripts/package-file-transfer.sh" "$@" ;;
-    video) exec "$ROOT/scripts/package-live-video-host.sh" "$@" ;;
-    full) exec "$ROOT/scripts/package-live-video-bundle.sh" "$@" ;;
-    capture-and-package) exec "$ROOT/scripts/capture-and-package-video.sh" "$@" ;;
+    file) exec "$ROOT/scripts/package-qpsk-file-transfer.sh" "$@" ;;
+    video) exec "$ROOT/scripts/package-qpsk-live-video-host.sh" "$@" ;;
+    full) exec "$ROOT/scripts/package-qpsk-live-video-bundle.sh" "$@" ;;
+    capture-and-package) exec "$ROOT/scripts/capture-and-package-qpsk-video.sh" "$@" ;;
     *) die "Unknown package target: $target" ;;
   esac
 }
@@ -501,13 +515,20 @@ main() {
     help|-h|--help) usage ;;
     config) cmd_config "$@" ;;
     doctor) cmd_doctor "$@" ;;
-    file-demo) exec "$ROOT/scripts/run-file-transfer.sh" "$@" ;;
-    file-rx) cmd_file_rx "$@" ;;
-    file-tx) cmd_file_tx "$@" ;;
-    video-rx) exec "$ROOT/scripts/run-live-video-rx.sh" "$@" ;;
-    video-tx) exec "$ROOT/scripts/run-live-video-tx.sh" "$@" ;;
-    video-demo) cmd_video_demo "$@" ;;
-    video-bench) cmd_video_bench "$@" ;;
+    qpsk-file-demo|file-demo) exec "$ROOT/scripts/run-qpsk-file-transfer.sh" "$@" ;;
+    qpsk-file-rx|file-rx) cmd_file_rx "$@" ;;
+    qpsk-file-tx|file-tx) cmd_file_tx "$@" ;;
+    qpsk-video-rx|video-rx) exec "$ROOT/scripts/run-qpsk-live-video-rx.sh" "$@" ;;
+    qpsk-video-tx|video-tx) exec "$ROOT/scripts/run-qpsk-live-video-tx.sh" "$@" ;;
+    qpsk-video-demo|video-demo) cmd_video_demo "$@" ;;
+    qpsk-video-bench|video-bench) cmd_video_bench "$@" ;;
+    ofdm-demo) exec "$ROOT/scripts/run-ofdm-ota-demo.sh" "$@" ;;
+    ofdm-bench) exec python3 "$ROOT/rf-demos/ofdm-ota/iio_burst_link.py" --benchmark "$@" ;;
+    ofdm-file) exec "$ROOT/scripts/run-ofdm-ota-file-transfer.sh" "$@" ;;
+    ofdm-video-rx) exec "$ROOT/scripts/run-ofdm-ota-live-video-rx.sh" "$@" ;;
+    ofdm-video-tx) exec "$ROOT/scripts/run-ofdm-ota-live-video-tx.sh" "$@" ;;
+    ofdm-video-headless) exec python3 "$ROOT/rf-demos/ofdm-ota/ofdm_live_video.py" --headless "$@" ;;
+    ofdm-video-record) exec python3 "$ROOT/rf-demos/ofdm-ota/record_ofdm_gui_demo.py" "$@" ;;
     waveform) cmd_waveform "$@" ;;
     sim) cmd_sim "$@" ;;
     refdec) cmd_refdec "$@" ;;

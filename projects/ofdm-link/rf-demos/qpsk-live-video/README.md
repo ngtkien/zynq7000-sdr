@@ -6,11 +6,11 @@ JPEG video over the vendor-firmware QPSK link (same RF path as file-transfer).
 **Full operator guide:** [`../../docs/live-video-streaming-demo.md`](../../docs/live-video-streaming-demo.md)  
 **Datapath (TX→RX):** [`../../docs/live-video-datapath.md`](../../docs/live-video-datapath.md)  
 **Milestone reports:** [live-video-qpsk.md](../../reports/rf-demos/live-video-qpsk.md), [live-video-mp4-split-pc.md](../../reports/rf-demos/live-video-mp4-split-pc.md)  
-**Package tarball:** `../../scripts/package-live-video-host.sh`
+**Package tarball:** `../../scripts/package-qpsk-live-video-host.sh`
 
 ## Bench split
 
-Both `run-live-video-rx.sh` and `run-live-video-tx.sh` are cross-platform (Linux + macOS) and can run on two separate PCs in either role.
+Both `run-qpsk-live-video-rx.sh` and `run-qpsk-live-video-tx.sh` are cross-platform (Linux + macOS) and can run on two separate PCs in either role.
 
 | Host | Role | Board URI |
 |---|---|---|
@@ -27,13 +27,13 @@ TX atten 20 dB (slider adjustable), RX gain 35 dB (`--gain-mode manual|slow_atta
 ```bash
 # Optional on macOS radioconda/conda if python3 is not the GNU Radio Python:
 # export PYTHON=/opt/homebrew/Caskroom/miniforge/base/envs/gnuradio/bin/python
-./projects/ofdm-link/scripts/run-live-video-rx.sh --rx-uri ip:192.168.5.200 --rx-gain 35
+./projects/ofdm-link/scripts/run-qpsk-live-video-rx.sh --rx-uri ip:192.168.5.200 --rx-gain 35
 
 # Or enable AD9361 slow-attack hardware AGC:
-./projects/ofdm-link/scripts/run-live-video-rx.sh --rx-uri ip:192.168.5.200 --gain-mode slow_attack
+./projects/ofdm-link/scripts/run-qpsk-live-video-rx.sh --rx-uri ip:192.168.5.200 --gain-mode slow_attack
 ```
 
-Wait until the **Live Video Receiver B** window opens. On macOS, `run-live-video-rx.sh` automatically leaves `QT_QPA_PLATFORM` unset (Cocoa). The RX display uses HiDPI-aware Lanczos scaling (`Fit to panel (HiDPI Lanczos)`) and subtle detail enhancement (`Crisp detail enhance`) enabled by default.
+Wait until the **Live Video Receiver B** window opens. On macOS, `run-qpsk-live-video-rx.sh` automatically leaves `QT_QPA_PLATFORM` unset (Cocoa). The RX display uses HiDPI-aware Lanczos scaling (`Fit to panel (HiDPI Lanczos)`) and subtle detail enhancement (`Crisp detail enhance`) enabled by default.
 
 ### 2. TX host (Linux or macOS) — stream video
 
@@ -41,21 +41,21 @@ Default source is `projects/samples/sample.mp4` (looped via `ffmpeg` Lanczos →
 
 ```bash
 # from repo root (2.048 Mbps HQ defaults: Q=82, max 22 kB/frame)
-./projects/ofdm-link/scripts/run-live-video-tx.sh --tx-uri ip:192.168.5.201 --duration 30
+./projects/ofdm-link/scripts/run-qpsk-live-video-tx.sh --tx-uri ip:192.168.5.201 --duration 30
 
 # custom bitrate / quality / frame budget:
-./projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 \
+./projects/ofdm-link/scripts/run-qpsk-live-video-tx.sh --duration 30 \
   --bit-rate 2048000 --jpeg-quality 82 --max-frame-bytes 22000
 
 # explicit MP4:
-./projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 \
+./projects/ofdm-link/scripts/run-qpsk-live-video-tx.sh --duration 30 \
   --video-file projects/samples/sample.mp4
 
 # software test pattern instead:
-./projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 --source-mode test
+./projects/ofdm-link/scripts/run-qpsk-live-video-tx.sh --duration 30 --source-mode test
 
 # camera (if /dev/video* / built-in camera exists):
-./projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 --source-mode camera
+./projects/ofdm-link/scripts/run-qpsk-live-video-tx.sh --duration 30 --source-mode camera
 ```
 
 When `--duration` finishes, TX stops RF transmission and **keeps the GUI window open** so you can inspect every stage or click **Start TX** again. Use `--auto-exit` if a script needs TX to quit when the timer ends. Both TX and RX stay open until stopped cleanly or closed.
@@ -69,7 +69,7 @@ The standalone Android app in [`../../android/live-video`](../../android/live-vi
 ## One-host / Hyprland
 
 ```bash
-projects/ofdm-link/scripts/run-live-video-ws9.sh
+projects/ofdm-link/scripts/run-qpsk-live-video-ws9.sh
 ```
 
 That starts RX then TX on workspace 9 (both boards on one Linux PC).
@@ -80,22 +80,22 @@ Both `video_tx.py` and `video_rx.py` accept `--metrics-log` (and record both `mo
 
 ```bash
 # On RX host (start first)
-projects/ofdm-link/scripts/run-live-video-rx.sh --metrics-log /tmp/rx-metrics.jsonl
+projects/ofdm-link/scripts/run-qpsk-live-video-rx.sh --metrics-log /tmp/rx-metrics.jsonl
 
 # On TX host
-projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 --metrics-log /tmp/tx-metrics.jsonl
+projects/ofdm-link/scripts/run-qpsk-live-video-tx.sh --duration 30 --metrics-log /tmp/tx-metrics.jsonl
 ```
 
 Copy the RX log to the analysis host (if TX and RX ran on two separate PCs) and analyze:
 
 ```bash
 # Single PC (shared monotonic clock)
-python3 projects/ofdm-link/rf-demos/live-video/analyze_benchmark.py \
+python3 projects/ofdm-link/rf-demos/qpsk-live-video/analyze_benchmark.py \
   --tx-log /tmp/tx-metrics.jsonl --rx-log /tmp/rx-metrics.jsonl \
   --clock mono --per-frame-csv /tmp/per-frame-latency.csv
 
 # Two separate distant PCs (ensure both hosts are NTP/Chrony-synced; optionally pass --clock-offset-ms)
-python3 projects/ofdm-link/rf-demos/live-video/analyze_benchmark.py \
+python3 projects/ofdm-link/rf-demos/qpsk-live-video/analyze_benchmark.py \
   --tx-log /tmp/tx-metrics.jsonl --rx-log /tmp/rx-metrics.jsonl \
   --clock wall --per-frame-csv /tmp/per-frame-latency.csv
 ```

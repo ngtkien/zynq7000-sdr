@@ -8,7 +8,7 @@ import kotlin.math.ceil
 
 /**
  * Version 1 live JPEG video wire protocol, matching
- * projects/ofdm-link/rf-demos/live-video/TX/video_source_block.py.
+ * projects/ofdm-link/rf-demos/qpsk-live-video/TX/video_source_block.py.
  */
 object WireProtocol {
     val SYNC: ByteArray = byteArrayOf(

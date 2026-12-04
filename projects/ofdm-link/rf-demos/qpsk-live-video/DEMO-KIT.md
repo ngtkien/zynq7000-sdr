@@ -119,13 +119,13 @@ ip addr add 192.168.5.200/24 dev eth0   # RX board
 
 ```bash
 # Mac / Linux RX
-cd RX   # or: projects/ofdm-link/rf-demos/live-video/RX inside the monorepo
+cd RX   # or: projects/ofdm-link/rf-demos/qpsk-live-video/RX inside the monorepo
 python3 video_rx.py --rx-uri ip:192.168.5.200
 ```
 
 ```bash
 # Linux TX (needs display + ffmpeg for MP4)
-./scripts/run-live-video-tx.sh --duration 30 --video-file samples/sample.mp4
+./scripts/run-qpsk-live-video-tx.sh --duration 30 --video-file samples/sample.mp4
 # packaged layout may use:  ./run-tx.sh --duration 30
 ```
 
@@ -151,8 +151,8 @@ live-video-demo/
     video_rx.py
     video_receiver_block.py
   scripts/
-    run-live-video-tx.sh
-    run-live-video-rx.sh
+    run-qpsk-live-video-tx.sh
+    run-qpsk-live-video-rx.sh
     lib/linux-gui-env.sh
   samples/
     sample.mp4                ← short clip for file mode
@@ -163,11 +163,11 @@ Build from the monorepo:
 
 ```bash
 # Host app only
-projects/ofdm-link/scripts/package-live-video-host.sh
+projects/ofdm-link/scripts/package-qpsk-live-video-host.sh
 # → projects/ofdm-link/dist/ofdm-link-live-video-YYYYMMDD.tar.gz
 
 # Full deliverable: SD/BOOT/FPGA-in-BOOT/kernel/rootfs + host + docs
-projects/ofdm-link/scripts/package-live-video-bundle.sh
+projects/ofdm-link/scripts/package-qpsk-live-video-bundle.sh
 # → output/plutosky-qpsk-live-video-demo-YYYYMMDD/
 # → output/plutosky-qpsk-live-video-demo-YYYYMMDD.tar.gz
 #    (gitignored under /output/)

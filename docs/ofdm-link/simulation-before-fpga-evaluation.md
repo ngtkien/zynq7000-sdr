@@ -301,7 +301,7 @@ BOARD_IP=192.168.5.200 projects/fpga-platform/tests/hw/tc-hw-01-boot.sh
 BOARD_IP=192.168.5.200 projects/fpga-platform/tests/hw/tc-hw-02-probe.sh
 
 # S4 (example)
-cd projects/ofdm-link/rf-demos/live-video
+cd projects/ofdm-link/rf-demos/qpsk-live-video
 python3 benchmark_video.py <name> --bit-rate 1024000 --video-fps 8 \
   --credit-bytes 4096 --rx-warmup 15 --duration 40
 python3 analyze_benchmark.py <name>

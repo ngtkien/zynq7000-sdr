@@ -11,7 +11,7 @@ PROJECTS="$(cd "$ROOT/.." && pwd)"
 source "$ROOT/scripts/lib/linux-gui-env.sh"
 ofdm_detect_linux_gui
 
-TX_DIR="$ROOT/rf-demos/live-video/TX"
+TX_DIR="$ROOT/rf-demos/qpsk-live-video/TX"
 TX_URI="${TX_URI:-ip:192.168.5.201}"
 DURATION="${VIDEO_TX_DURATION:-30}"
 DEFAULT_MP4="$PROJECTS/samples/sample.mp4"

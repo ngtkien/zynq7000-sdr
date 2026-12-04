@@ -33,7 +33,7 @@ mkdir -p \
 
 # --- Host app (reuse live-video kit packager into a temp tree, then move) ---
 echo "==> host GNU Radio app"
-"$ROOT/scripts/package-live-video-host.sh" >/tmp/pkg-live-video-host.log
+"$ROOT/scripts/package-qpsk-live-video-host.sh" >/tmp/pkg-live-video-host.log
 HOST_STAGE="$ROOT/dist/ofdm-link-live-video-${STAMP}"
 [[ -d "$HOST_STAGE" ]] || die "host stage missing: $HOST_STAGE"
 cp -a "$HOST_STAGE"/. "$OUT/host/"
@@ -87,7 +87,7 @@ cp -a "$BACKUP/SHA256SUMS" "$OUT/board/vendor-firmware-v0.38/qspi-factory-backup
 
 # --- Docs ---
 echo "==> docs"
-cp -a "$ROOT/rf-demos/live-video/DEMO-KIT.md" "$OUT/docs/00-DEMO-KIT.md"
+cp -a "$ROOT/rf-demos/qpsk-live-video/DEMO-KIT.md" "$OUT/docs/00-DEMO-KIT.md"
 cp -a "$ROOT/docs/live-video-streaming-demo.md" "$OUT/docs/01-OPERATOR.md"
 cp -a "$ROOT/docs/live-video-datapath.md" "$OUT/docs/02-DATAPATH.md"
 # 03-FLASH.md is generated below
@@ -147,7 +147,7 @@ cat >"$EVI/README.md" <<EOF
 |---|---|
 | \`rf-accepted-2026-11-27/\` | Closed M-D1-GR bench run @ 1.024 Mbit/s, 8 fps, credit 4096 — logs, JSONL, TX/RX JPEG dumps |
 | \`delivery-metrics-refresh.json\` (inside rf-accepted) | Re-analyzed fps/latency summary |
-| \`rf-fresh-*/\` | Optional new OTA capture from \`capture-and-package-video.sh\` |
+| \`rf-fresh-*/\` | Optional new OTA capture from \`capture-and-package-qpsk-video.sh\` |
 | \`offline-samples/\` | Synthetic test-pattern JPEGs + example Version-1 wire blob (no RF required) |
 
 Accepted-run headline numbers (re-analyzed):

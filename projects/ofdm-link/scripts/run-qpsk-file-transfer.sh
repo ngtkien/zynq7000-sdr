@@ -8,8 +8,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=lib/linux-gui-env.sh
 source "$ROOT/scripts/lib/linux-gui-env.sh"
 
-TX_DIR="$ROOT/rf-demos/file-transfer/TX"
-RX_DIR="$ROOT/rf-demos/file-transfer/RX"
+TX_DIR="$ROOT/rf-demos/qpsk-file-transfer/TX"
+RX_DIR="$ROOT/rf-demos/qpsk-file-transfer/RX"
 WS="${OFDM_DEMO_WS:-}"
 TX_URI="${TX_URI:-ip:192.168.5.201}"
 RX_URI="${RX_URI:-ip:192.168.5.200}"

@@ -85,7 +85,7 @@ Video traffic does **not** cross IP between the two boards: Ethernet carries onl
 
 Although the live-video demo uses single-carrier differential QPSK, the project maintains a validated IEEE 802.11a/g reference model (`sim/octave/params_80211a.m`, `ofdm_tx.m`, `ofdm_rx.m`) and an independent Python decoder (`sim/refdec/`):
 
-| Parameter / Property | Reference 802.11a/g OFDM (`sim/octave/`) | Live-Video Demo (`rf-demos/live-video/`) |
+| Parameter / Property | Reference 802.11a/g OFDM (`sim/octave/`) | Live-Video Demo (`rf-demos/qpsk-live-video/`) |
 |---|---|---|
 | Modulation & multiplexing | 64-pt IFFT/FFT, 48 data + 4 pilot subcarriers, BPSK–64-QAM | Single-carrier differential QPSK (`SPS=4`, RRC $\alpha=0.35$) |
 | Sample rate / RF bandwidth | 20 MSPS baseband (~16.6 MHz occupied) | 2.048 MSPS baseband (~691 kHz occupied, ~614 kHz IIO filter) |
@@ -125,7 +125,7 @@ Although the live-video demo uses single-carrier differential QPSK, the project 
 
 ### 4.1 TX application layer & link-budget gate
 
-`VideoSource` (`rf-demos/live-video/TX/video_source_block.py`) throttles capture/encoding to at least $1/f_{\mathrm{fps}}$ seconds per frame. If an encoded JPEG exceeds $B_{\max}$ (`10,000` bytes), quality is stepped down by 5 (floor ~40), then frame dimensions are scaled by $\times 0.85$; frames still exceeding $B_{\max}$ at $\le 160\times 90$ are counted as `oversize_frames` and dropped. Queue depth is 1: if a new frame arrives before the previous unit finishes transmission, the stale frame is replaced (`dropped_frames`).
+`VideoSource` (`rf-demos/qpsk-live-video/TX/video_source_block.py`) throttles capture/encoding to at least $1/f_{\mathrm{fps}}$ seconds per frame. If an encoded JPEG exceeds $B_{\max}$ (`10,000` bytes), quality is stepped down by 5 (floor ~40), then frame dimensions are scaled by $\times 0.85$; frames still exceeding $B_{\max}$ at $\le 160\times 90$ are counted as `oversize_frames` and dropped. Queue depth is 1: if a new frame arrives before the previous unit finishes transmission, the stale frame is replaced (`dropped_frames`).
 
 At startup, TX enforces a fail-fast capacity gate:
 
@@ -189,7 +189,7 @@ The ~161 ms measured latency includes JPEG encoding, credit queue wait, 74.6 ms 
 
 ## 5. Implementation & CLI Entrypoints
 
-Directory layout under `projects/ofdm-link/rf-demos/live-video/`:
+Directory layout under `projects/ofdm-link/rf-demos/qpsk-live-video/`:
 
 - `TX/video_tx.py` & `TX/video_source_block.py` — TX flowgraph, `ffmpeg` MP4 / test-pattern / UVC camera capture, JPEG sizing, Version-1 packetizer, credit pacing.
 - `RX/video_rx.py` & `RX/video_receiver_block.py` — RX flowgraph (`--rx-uri`, `--bit-rate`), `BitDeframer`, `UnitAssembler`, Qt video player + RF diagnostics.
@@ -267,7 +267,7 @@ Visual frame dumps (`tx-frame-0200.jpg` vs `rx-frame-0200.jpg` under `results/gn
 | Integrity | High CRC-OK delivery | `100%` / `98.1%` | PASS |
 | Visual parity | Matching TX/RX frame dumps | `tx-frame-*` == `rx-frame-*` | PASS |
 
-M-D1b extended the baseline with `ffmpeg`-looped MP4 input (`projects/samples/sample.mp4`), split-PC operation (Linux TX `.201` → Mac RX `.200` for $\ge 30\,\mathrm{s}$), and self-contained bundle packaging via `scripts/package-live-video-bundle.sh` ([live-video-mp4-split-pc.md](live-video-mp4-split-pc.md)).
+M-D1b extended the baseline with `ffmpeg`-looped MP4 input (`projects/samples/sample.mp4`), split-PC operation (Linux TX `.201` → Mac RX `.200` for $\ge 30\,\mathrm{s}$), and self-contained bundle packaging via `scripts/package-qpsk-live-video-bundle.sh` ([live-video-mp4-split-pc.md](live-video-mp4-split-pc.md)).
 
 ---
 
@@ -295,4 +295,4 @@ M-D1b extended the baseline with `ffmpeg`-looped MP4 input (`projects/samples/sa
 - [file-transfer-qpsk.md](file-transfer-qpsk.md) — M-D0-GR QPSK file transfer
 - [clg400-vs-clg484-rootcause.md](../hardware-openwifi/clg400-vs-clg484-rootcause.md) & [hybrid-fit-control-experiment.md](../hardware-openwifi/hybrid-fit-control-experiment.md) — `clg400` vs `clg484` proof
 - [../../docs/live-video-streaming-demo.md](../../docs/live-video-streaming-demo.md) & [../../docs/live-video-datapath.md](../../docs/live-video-datapath.md) — operator guide and byte-level datapath
-- [../../rf-demos/live-video/DEMO-KIT.md](../../rf-demos/live-video/DEMO-KIT.md) — standalone kit overview
+- [../../rf-demos/qpsk-live-video/DEMO-KIT.md](../../rf-demos/qpsk-live-video/DEMO-KIT.md) — standalone kit overview

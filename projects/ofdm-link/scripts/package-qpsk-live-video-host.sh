@@ -12,24 +12,24 @@ STAGE="$DIST/$NAME"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/TX" "$STAGE/RX" "$STAGE/scripts/lib" "$STAGE/samples"
 
-cp -a "$ROOT/rf-demos/live-video/stage_monitor.py" "$STAGE/"
-cp -a "$ROOT/rf-demos/live-video/TX/video_tx.py" "$STAGE/TX/"
-cp -a "$ROOT/rf-demos/live-video/TX/video_source_block.py" "$STAGE/TX/"
-cp -a "$ROOT/rf-demos/live-video/RX/video_rx.py" "$STAGE/RX/"
-cp -a "$ROOT/rf-demos/live-video/RX/video_receiver_block.py" "$STAGE/RX/"
-cp -a "$ROOT/rf-demos/live-video/DEMO-KIT.md" "$STAGE/README.md"
+cp -a "$ROOT/rf-demos/qpsk-live-video/stage_monitor.py" "$STAGE/"
+cp -a "$ROOT/rf-demos/qpsk-live-video/TX/video_tx.py" "$STAGE/TX/"
+cp -a "$ROOT/rf-demos/qpsk-live-video/TX/video_source_block.py" "$STAGE/TX/"
+cp -a "$ROOT/rf-demos/qpsk-live-video/RX/video_rx.py" "$STAGE/RX/"
+cp -a "$ROOT/rf-demos/qpsk-live-video/RX/video_receiver_block.py" "$STAGE/RX/"
+cp -a "$ROOT/rf-demos/qpsk-live-video/DEMO-KIT.md" "$STAGE/README.md"
 cp -a "$ROOT/docs/live-video-datapath.md" "$STAGE/DATAPATH.md"
 cp -a "$ROOT/docs/live-video-streaming-demo.md" "$STAGE/OPERATOR.md"
 cp -a "$ROOT/scripts/lib/linux-gui-env.sh" "$STAGE/scripts/lib/"
-cp -a "$ROOT/scripts/run-live-video-tx.sh" "$STAGE/scripts/"
-cp -a "$ROOT/scripts/run-live-video-rx.sh" "$STAGE/scripts/"
+cp -a "$ROOT/scripts/run-qpsk-live-video-tx.sh" "$STAGE/scripts/"
+cp -a "$ROOT/scripts/run-qpsk-live-video-rx.sh" "$STAGE/scripts/"
 
 # Sample clip: prefer projects/samples, else existing TX symlink target.
 SAMPLE_SRC=""
 for cand in \
   "$REPO/projects/samples/sample.mp4" \
   "$ROOT/../samples/sample.mp4" \
-  "$ROOT/rf-demos/live-video/TX/sample.mp4"
+  "$ROOT/rf-demos/qpsk-live-video/TX/sample.mp4"
 do
   if [[ -f "$cand" ]]; then
     SAMPLE_SRC="$cand"
@@ -45,14 +45,14 @@ fi
 # Rewrite launcher paths for packaged layout (TX/ RX/ samples/ at package root).
 # Packaged ROOT == package top (scripts live in scripts/).
 sed -i \
-  -e 's|TX_DIR="$ROOT/rf-demos/live-video/TX"|TX_DIR="$ROOT/TX"|' \
+  -e 's|TX_DIR="$ROOT/rf-demos/qpsk-live-video/TX"|TX_DIR="$ROOT/TX"|' \
   -e 's|PROJECTS="$(cd "$ROOT/.." && pwd)"|PROJECTS="$ROOT"|' \
   -e 's|DEFAULT_MP4="$PROJECTS/samples/sample.mp4"|DEFAULT_MP4="$ROOT/samples/sample.mp4"|' \
   -e 's|"$PROJECTS/samples/|"$ROOT/samples/|g' \
-  "$STAGE/scripts/run-live-video-tx.sh"
+  "$STAGE/scripts/run-qpsk-live-video-tx.sh"
 sed -i \
-  -e 's|RX_DIR="$ROOT/rf-demos/live-video/RX"|RX_DIR="$ROOT/RX"|' \
-  "$STAGE/scripts/run-live-video-rx.sh"
+  -e 's|RX_DIR="$ROOT/rf-demos/qpsk-live-video/RX"|RX_DIR="$ROOT/RX"|' \
+  "$STAGE/scripts/run-qpsk-live-video-rx.sh"
 
 # Soften monorepo-only links inside shipped docs.
 sed -i \
@@ -62,7 +62,7 @@ sed -i \
   -e 's|](\.\./docs/live-video-streaming-demo\.md)|](OPERATOR.md)|g' \
   -e 's|projects/ofdm-link/scripts/|scripts/|g' \
   -e 's|projects/samples/|samples/|g' \
-  -e 's|projects/ofdm-link/rf-demos/live-video/||g' \
+  -e 's|projects/ofdm-link/rf-demos/qpsk-live-video/||g' \
   "$STAGE/README.md" "$STAGE/DATAPATH.md" "$STAGE/OPERATOR.md"
 
 cat > "$STAGE/run-tx.sh" <<'EOF'
@@ -70,14 +70,14 @@ cat > "$STAGE/run-tx.sh" <<'EOF'
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 export VIDEO_FILE="${VIDEO_FILE:-$HERE/samples/sample.mp4}"
-exec "$HERE/scripts/run-live-video-tx.sh" "$@"
+exec "$HERE/scripts/run-qpsk-live-video-tx.sh" "$@"
 EOF
 
 cat > "$STAGE/run-rx.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-exec "$HERE/scripts/run-live-video-rx.sh" "$@"
+exec "$HERE/scripts/run-qpsk-live-video-rx.sh" "$@"
 EOF
 
 cat > "$STAGE/config.example.env" <<'EOF'
@@ -123,7 +123,7 @@ fi
 EOF
 
 chmod +x "$STAGE/run-tx.sh" "$STAGE/run-rx.sh" "$STAGE/check-deps.sh" \
-  "$STAGE/scripts/run-live-video-tx.sh" "$STAGE/scripts/run-live-video-rx.sh"
+  "$STAGE/scripts/run-qpsk-live-video-tx.sh" "$STAGE/scripts/run-qpsk-live-video-rx.sh"
 
 mkdir -p "$DIST"
 TAR="$DIST/${NAME}.tar.gz"

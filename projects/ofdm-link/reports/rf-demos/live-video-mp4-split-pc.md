@@ -10,17 +10,17 @@ bench (Linux TX / Mac RX), with a timed 30 s stream and clear operator docs.
 ## What was done
 
 - Default TX source mode: looped MP4 via `ffmpeg` → RGB → JPEG (`--source-mode file`).
-- Shared clip: `projects/samples/sample.mp4` (symlink under `rf-demos/live-video/TX/`).
-- Launchers: `scripts/run-live-video-rx.sh`, `run-live-video-tx.sh` (default
-  duration 30 s), `run-live-video-ws9.sh` for one-host Hyprland.
+- Shared clip: `projects/samples/sample.mp4` (symlink under `rf-demos/qpsk-live-video/TX/`).
+- Launchers: `scripts/run-qpsk-live-video-rx.sh`, `run-qpsk-live-video-tx.sh` (default
+  duration 30 s), `run-qpsk-live-video-ws9.sh` for one-host Hyprland.
 - Absolute path handling for `--video-file` after `cd` into `TX/`.
 - Bench role swap documented: TX `192.168.5.201` (Linux), RX `192.168.5.200` (Mac).
 - Operator guide: [`docs/live-video-streaming-demo.md`](../../docs/live-video-streaming-demo.md).
 
 ## Evidence
 
-- Code: `rf-demos/live-video/TX/video_tx.py` (`file` / `test` / `camera`).
-- Scripts under `projects/ofdm-link/scripts/run-live-video-*.sh`.
+- Code: `rf-demos/qpsk-live-video/TX/video_tx.py` (`file` / `test` / `camera`).
+- Scripts under `projects/ofdm-link/scripts/run-qpsk-live-video-*.sh`.
 - Prior metrics still valid from M-D1-GR (~8 fps, ~160 ms median) at the same
   RF defaults; this milestone is operator packaging, not a new RF campaign.
 
@@ -42,5 +42,5 @@ bench (Linux TX / Mac RX), with a timed 30 s stream and clear operator docs.
 
 ## Next
 
-- Optional: portable tarball for live-video (mirror of `package-file-transfer-demo.sh`).
+- Optional: portable tarball for live-video (mirror of `package-qpsk-file-transfer.sh`).
 - Optional: close openwifi M-D1 only after clg400 retarget.

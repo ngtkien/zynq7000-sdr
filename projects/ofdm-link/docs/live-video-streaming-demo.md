@@ -6,8 +6,8 @@ Operator guide for streaming JPEG video over the vendor-firmware PlutoSky RF
 link. This is **not** 802.11/openwifi; it uses the same QPSK transport as the
 file-transfer demo.
 
-Companion code: [`../rf-demos/live-video/`](../rf-demos/live-video/)  
-**Standalone kit (OS / FPGA / package):** [`../rf-demos/live-video/DEMO-KIT.md`](../rf-demos/live-video/DEMO-KIT.md)  
+Companion code: [`../rf-demos/qpsk-live-video/`](../rf-demos/qpsk-live-video/)  
+**Standalone kit (OS / FPGA / package):** [`../rf-demos/qpsk-live-video/DEMO-KIT.md`](../rf-demos/qpsk-live-video/DEMO-KIT.md)  
 **Datapath (TX → RF → RX in detail):** [`live-video-datapath.md`](live-video-datapath.md)  
 Earlier acceptance evidence: [`../reports/rf-demos/live-video-qpsk.md`](../reports/rf-demos/live-video-qpsk.md)
 
@@ -65,7 +65,7 @@ ip addr add 192.168.5.200/24 dev eth0    # RX board
 ### Shared media
 
 Default clip: [`../../samples/sample.mp4`](../../samples/sample.mp4)  
-Symlink for convenience: `rf-demos/live-video/TX/sample.mp4`
+Symlink for convenience: `rf-demos/qpsk-live-video/TX/sample.mp4`
 
 ---
 
@@ -80,7 +80,7 @@ Mac RX window up  →  Linux TX streams ≥30 s  →  TX alert "send video done 
 ### Step 1 — Mac RX (screen)
 
 ```bash
-cd projects/ofdm-link/rf-demos/live-video/RX
+cd projects/ofdm-link/rf-demos/qpsk-live-video/RX
 iio_info -u ip:192.168.5.200 | head
 python3 video_rx.py --rx-uri ip:192.168.5.200
 ```
@@ -88,7 +88,7 @@ python3 video_rx.py --rx-uri ip:192.168.5.200
 Or:
 
 ```bash
-projects/ofdm-link/scripts/run-live-video-rx.sh --rx-uri ip:192.168.5.200
+projects/ofdm-link/scripts/run-qpsk-live-video-rx.sh --rx-uri ip:192.168.5.200
 ```
 
 Wait for the “Live video” / player window. Leave it running.
@@ -108,21 +108,21 @@ Then:
 
 ```bash
 # default: loop projects/samples/sample.mp4 for 30 s
-projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30
+projects/ofdm-link/scripts/run-qpsk-live-video-tx.sh --duration 30
 
 # explicit file
-projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 \
+projects/ofdm-link/scripts/run-qpsk-live-video-tx.sh --duration 30 \
   --video-file projects/samples/sample.mp4
 
 # any other clip
-projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 \
+projects/ofdm-link/scripts/run-qpsk-live-video-tx.sh --duration 30 \
   --video-file /path/to/your.mp4
 ```
 
 Manual equivalent:
 
 ```bash
-cd projects/ofdm-link/rf-demos/live-video/TX
+cd projects/ofdm-link/rf-demos/qpsk-live-video/TX
 python3 video_tx.py \
   --tx-uri ip:192.168.5.201 \
   --source-mode file \
@@ -147,8 +147,8 @@ Stop Mac RX with Ctrl-C (or close the window) when finished watching.
 | `camera` | USB UVC camera | `/dev/video*` |
 
 ```bash
-projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 --source-mode test
-projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 --source-mode camera
+projects/ofdm-link/scripts/run-qpsk-live-video-tx.sh --duration 30 --source-mode test
+projects/ofdm-link/scripts/run-qpsk-live-video-tx.sh --duration 30 --source-mode camera
 ```
 
 ---
@@ -178,9 +178,9 @@ encode-to-reassembly latency on a one-host bench.
 
 | Script | Purpose |
 |---|---|
-| [`scripts/run-live-video-rx.sh`](../scripts/run-live-video-rx.sh) | RX only (Mac or Linux); start first |
-| [`scripts/run-live-video-tx.sh`](../scripts/run-live-video-tx.sh) | TX only on this PC; default 30 s + MP4 |
-| [`scripts/run-live-video-ws9.sh`](../scripts/run-live-video-ws9.sh) | One Linux host, both boards, Hyprland workspace 9 |
+| [`scripts/run-qpsk-live-video-rx.sh`](../scripts/run-qpsk-live-video-rx.sh) | RX only (Mac or Linux); start first |
+| [`scripts/run-qpsk-live-video-tx.sh`](../scripts/run-qpsk-live-video-tx.sh) | TX only on this PC; default 30 s + MP4 |
+| [`scripts/run-qpsk-live-video-ws9.sh`](../scripts/run-qpsk-live-video-ws9.sh) | One Linux host, both boards, Hyprland workspace 9 |
 
 Environment overrides: `TX_URI`, `RX_URI`, `VIDEO_TX_DURATION`, `VIDEO_SOURCE_MODE`,
 `VIDEO_FILE`, `OFDM_DEMO_WS`.
@@ -228,7 +228,7 @@ Full stage-by-stage write-up: [`live-video-datapath.md`](live-video-datapath.md)
 ## 11. Related docs
 
 - **Datapath detail:** [`live-video-datapath.md`](live-video-datapath.md)
-- File-transfer demo (same RF link, different host framing): [`../rf-demos/file-transfer/README.md`](../rf-demos/file-transfer/README.md)
+- File-transfer demo (same RF link, different host framing): [`../rf-demos/qpsk-file-transfer/README.md`](../rf-demos/qpsk-file-transfer/README.md)
 - All examples index: [`../EXAMPLES.md`](../EXAMPLES.md)
 - Original M-D1-GR metrics report: [`../reports/rf-demos/live-video-qpsk.md`](../reports/rf-demos/live-video-qpsk.md)
-- Package portable file-transfer tarball: [`../scripts/package-file-transfer.sh`](../scripts/package-file-transfer.sh)
+- Package portable file-transfer tarball: [`../scripts/package-qpsk-file-transfer.sh`](../scripts/package-qpsk-file-transfer.sh)

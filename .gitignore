@@ -64,8 +64,10 @@ projects/*/refs/**/*.pdf
 # ofdm-link local/runtime artifacts (regenerate with package-*.sh / RF demo)
 /projects/ofdm-link/bench.env
 /projects/ofdm-link/dist/
-/projects/ofdm-link/rf-demos/file-transfer/RX/received.*
-/projects/ofdm-link/rf-demos/file-transfer/RX/*.status.jsonl
+/projects/ofdm-link/rf-demos/qpsk-file-transfer/RX/received.*
+/projects/ofdm-link/rf-demos/qpsk-file-transfer/RX/*.status.jsonl
+/projects/ofdm-link/rf-demos/ofdm-ota/.cache/
+/projects/ofdm-link/rf-demos/ofdm-ota/*.so
 
 projects/ofdm-link/results/*
 projects/ofdm-link/results/waveform-lab-2026-11-27/*

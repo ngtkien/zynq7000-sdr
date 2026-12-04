@@ -27,17 +27,17 @@ export TX_URI=ip:192.168.5.201
 export RX_URI=ip:192.168.5.200
 ```
 
-3. From a **desktop terminal** (so Qt has a display), or use `../../ofdm-link file-demo`:
+3. From a **desktop terminal** (so Qt has a display), or use `../../ofdm-link qpsk-file-demo`:
 
 ```bash
 # Portable launcher (auto-detects Hyprland / Wayland / X11)
-../../scripts/run-file-transfer.sh
+../../scripts/run-qpsk-file-transfer.sh
 
 # Or Hyprland workspace 9
-../../scripts/run-file-transfer-ws9.sh
+../../scripts/run-qpsk-file-transfer-ws9.sh
 
 # Custom URIs / file
-../../scripts/run-file-transfer.sh \
+../../scripts/run-qpsk-file-transfer.sh \
   --tx-uri ip:192.168.2.1 \
   --rx-uri ip:192.168.2.2 \
   --file sample.jpg
@@ -114,7 +114,7 @@ python3 file_rx.py --rx-uri ip:192.168.5.200 --out received.jpg
 From the repo:
 
 ```bash
-projects/ofdm-link/scripts/package-file-transfer.sh
+projects/ofdm-link/scripts/package-qpsk-file-transfer.sh
 ```
 
 That writes a tarball under `projects/ofdm-link/dist/`. Copy it to the other

@@ -3,4 +3,4 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export OFDM_DEMO_WS="${OFDM_DEMO_WS:-9}"
-exec "$ROOT/scripts/run-file-transfer.sh" --workspace "$OFDM_DEMO_WS" "$@"
+exec "$ROOT/scripts/run-qpsk-file-transfer.sh" --workspace "$OFDM_DEMO_WS" "$@"

@@ -10,7 +10,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/lib/linux-gui-env.sh"
 ofdm_detect_linux_gui
 
-RX_DIR="$ROOT/rf-demos/live-video/RX"
+RX_DIR="$ROOT/rf-demos/qpsk-live-video/RX"
 RX_URI="${RX_URI:-ip:192.168.5.200}"
 RX_GAIN="${VIDEO_RX_GAIN:-35}"
 BIT_RATE="${VIDEO_BIT_RATE:-2048000}"

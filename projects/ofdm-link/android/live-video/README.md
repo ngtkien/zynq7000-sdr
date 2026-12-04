@@ -26,7 +26,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 1. Start the RX receiver on your Mac or Linux PC first:
    ```bash
-   ./projects/ofdm-link/scripts/run-live-video-rx.sh --rx-uri ip:192.168.5.200 --rx-gain 35
+   ./projects/ofdm-link/scripts/run-qpsk-live-video-rx.sh --rx-uri ip:192.168.5.200 --rx-gain 35
    ```
 2. On the S23 Ultra, open **PlutoSky Live Video TX**:
    - Choose **USB-C OTG** (plug PlutoSky USB OTG/DATA port into the phone) or **IP / Wi-Fi** (enter `192.168.5.201`).
