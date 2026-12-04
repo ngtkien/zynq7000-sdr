@@ -104,14 +104,17 @@ Same `.m` files. `cd` to this folder and run `test_loopback` (no extension) or
 | 4 | `… test_ofdm_tx.m` | TX gates vs `../../results/ref_*_openofdm.csv` |
 | 5 | `… test_multipath.m` | multipath + timing-offset trials |
 | 6 | `… test_e2e_image.m` | `RESULT: PASS … byte-identical=1`, writes `rximg.png` |
-| 7 | `… plot_evidence.m` | PNGs under `../../results/mc0b_*.png` |
+| 7 | `… test_dfe_rf.m` | `== dfe_rf_model: 5/5 gates passed ==` (v2.0 bit-accurate DFE + 54 Mbps A/B) |
+| 8 | `… test_golden_11a_fcs.m` | `== 7/7 openofdm golden captures passed ==` |
+| 9 | `… test_phase_c_sync_fxp.m` | `== Phase-C Fixed-Point Sync/FFT Signoff: 20/20 gates passed ==` |
+| 10 | `… plot_evidence.m` | PNGs under `../../results/mc0b_*.png` |
 
 Full one-liner sequence (or run `../../ofdm-link sim all`):
 
 ```bash
 cd projects/ofdm-link/sim/octave
 OCT='flatpak run org.octave.Octave --no-gui --quiet'
-for t in test_loopback test_mapper test_viterbi test_ofdm_tx test_multipath test_e2e_image plot_evidence; do
+for t in test_loopback test_mapper test_viterbi test_ofdm_tx test_multipath test_e2e_image test_dfe_rf test_golden_11a_fcs test_phase_c_sync_fxp plot_evidence; do
   echo "======== $t ========"
   $OCT ${t}.m || exit 1
 done
@@ -131,10 +134,13 @@ done
 | `test_ofdm_tx.m` | TX self-checks / STF·LTF correlation vs openofdm CSV refs | `../../results/ref_stf16_openofdm.csv`, `ref_ltf_openofdm.csv` |
 | `test_multipath.m` | 2-ray multipath + random timing pad @20 dB SNR | none |
 | `test_e2e_image.m` | PNG (`testimg.png`) → `xfr_image_tx` → CFO+echo+AWGN → `xfr_image_rx` → `rximg.png` | `testimg.png` |
+| `test_dfe_rf.m` | Phase B `dfe_rf` v2.0 integer reference gates (bypass, RX DC+IQ `IRR`, TX Polar CFR, Mute Ramp, 54 Mbps A/B) | none |
+| `test_golden_11a_fcs.m` | Decode + IEEE 802.11 FCS (`crc32_80211`) across all 7 `dot11a_*.dat` golden captures | openofdm conducted dir |
+| `test_phase_c_sync_fxp.m` | Pre-Phase-C fixed-point RX sync/CORDIC/FFT signoff (8 rates, ±120 kHz CFO, multipath, 7/7 golden captures) | openofdm conducted dir |
 | `plot_evidence.m` | Offline plots: `|w(t)|`, spectrum, 16-QAM constellation → `../../results/` | none |
 | `test_golden_11a_scan.m` | Scan / decode all `dot11a_*.dat` golden files | openofdm conducted dir |
 | `test_golden_all_captures.m` | Same for all `*.dat` in conducted | openofdm conducted dir |
-| `test_golden_rates_matrix.m` | Fixed start indices per rate 6–48 Mbps | openofdm + hardcoded starts |
+| `test_golden_rates_matrix.m` | Wrapper calling `test_golden_11a_fcs` across all 7 rates | openofdm conducted dir |
 | `test_golden_spotcheck.m` | Spot-check 9/24/48 Mbps with ±3 sample scan | openofdm |
 | `test_golden_12mbps.m` | Single 12 Mbps capture + MAC byte search | openofdm |
 
@@ -151,18 +157,20 @@ referred to in project docs / `AGENTS.md`.
 | File | Function |
 |---|---|
 | `params_80211a.m` | Rates, subcarrier maps, puncturing tables |
-| `ofdm_tx.m` | `[waveform, info] = ofdm_tx(payload_bytes, mbps)` — 20 MSPS complex row |
-| `ofdm_rx.m` | `[psdu, info] = ofdm_rx(rx)` — detect, sync, EQ, Viterbi, descramble |
+| `ofdm_tx.m` | `[waveform, info] = ofdm_tx(payload_bytes, mbps)` — 20 MSPS complex row (with post-scramble tail zeroing) |
+| `ofdm_rx.m` | `[psdu, info] = ofdm_rx(rx)` — vectorized bounded sync, CFO, EQ, Viterbi, descramble, SNR & EVM |
+| `ofdm_rx_sync_fxp.m` | Pre-Phase-C hardware-accurate fixed-point RX front-end (12-bit ADC, shift-add SC, 20-bit BAM CORDIC, 64-pt radix-2 FFT) |
+| `dfe_rf_model.m` | Bit-accurate integer model of `fpga-platform` `dfe_rf` v2.0 (DC blocker, Q2.14 2×2 IQ comp, Polar CFR, Burst Ramp, EWMA power) |
 | `ofdm_symbol_mod.m` | One OFDM symbol (CP+FFT) from 48 data subcarriers |
 | `preamble80211.m` / `preamble80211_ltf_freq.m` | STF / LTF |
 | `pilot_polarity127.m` | 127-entry pilot polarity sequence |
 | `scrambler80211.m` / `descramble80211.m` | x⁷+x⁴+1 |
-| `convenc80211.m` / `viterbi80211.m` | Convolutional code / soft Viterbi |
+| `convenc80211.m` / `viterbi80211.m` | Convolutional code / vectorized terminated & untruncated Viterbi |
 | `interleave80211.m` / `deinterleave80211.m` | 802.11 interleaver |
 | `mapper80211.m` / `demapper80211.m` | BPSK…64-QAM Gray map |
 | `load_capture.m` | `iq = load_capture(path)` — openofdm `.dat` → complex double |
 | `xfr_image_tx.m` / `xfr_image_rx.m` | Fragment PNG into OFDM frames / reassemble |
-| `crc16_ccitt.m` | Frame CRC for image transfer |
+| `crc16_ccitt.m` / `crc32_80211.m` | Frame CRC-16 (`xfr_image`) and IEEE 802.11 FCS CRC-32 |
 | `tern.m` | Tiny helper for PASS/FAIL strings in TX tests |
 
 ### 4.3 Data files in this folder

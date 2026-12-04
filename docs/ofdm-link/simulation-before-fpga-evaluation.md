@@ -92,6 +92,9 @@ No PASS/FAIL numeric here — incomplete S0 **BLOCKS** S5 claims and weakens S4.
 | S1-05 | `sim/octave/test_multipath.m` | Correct packets | ≥ **8/10** multipath trials @20 dB; timing-pad trials all noted | log |
 | S1-06 | `sim/octave/test_e2e_image.m` | Image identity | `byte-identical=1`, all chunk `crc_ok=1` | `sim/octave/rximg.png` + log |
 | S1-07 | `sim/refdec/validate_frames.py` on openofdm conducted | Per-capture flags | **7/7** with `service_ok`, `fcs_ok`, `rate_match` | script stdout |
+| S1-08 | `sim/octave/test_dfe_rf.m` | Phase B DFE v2.0 math | **5/5** gates pass (IRR +61 dB, Polar CFR `<3%` / `<0.05°`, 54 Mbps A/B pass) | script stdout |
+| S1-09 | `sim/octave/test_golden_11a_fcs.m` | Octave golden FCS | **7/7** `service_ok=1`, `fcs_ok=1`, `mbps==expect` | script stdout |
+| S1-10 | `sim/octave/test_phase_c_sync_fxp.m` | Pre-Phase-C fxp RX | **20/20** gates pass (8 rates, ±120 kHz CFO, multipath, 7/7 golden, EVM ≤ −34 dB) | script stdout |
 
 How to run: `projects/ofdm-link/sim/octave/README.md`.
 
@@ -257,16 +260,16 @@ on disk (or linked report).
 
 ---
 
-## 11. Current baseline snapshot (2026-12-01)
+## 11. Current baseline snapshot (2026-12-04)
 
 | Stage | Status | Notes |
 |---|---|---|
-| S1 | **PASS** (historical + maintained) | `test_loopback` 12/12; E2E image; refdec 7/7 when openofdm synced |
+| S1 | **PASS** (upgraded & verified 2026-12-04) | `test_loopback` 12/12; `test_dfe_rf` 5/5 (IRR +61.4 dB, 54 Mbps OFF FAIL → ON PASS −35.7 dB EVM); `test_golden_11a_fcs` 7/7; `test_phase_c_sync_fxp` 20/20 (worst noiseless EVM −54.5 dB, 7/7 golden FCS); `refdec` 7/7 |
 | S2 | **PASS** (campaign 2026-11-27) | AM PARTIAL; rest PASS — see waveform-lab report |
-| S3 | **PASS** (bypass) | Both boards FPGA-manager load; HW-01/02; DDS 9.02.b |
+| S3 | **PASS** (bypass + `dfe_rf`) | Both boards FPGA-manager load; HW-01/02/04/07; DDS 9.02.b |
 | S4 | **PASS (partial set)** | Live-video on bypass both boards: delivery ≈ **99%**, ≈ **7.7 fps**, median latency ≈ **165 ms** (`e2e-bypass-metrics.json`). Full S4-03 waveform matrix on bypass still open |
-| S5 | **N/A** | `dfe_rf` not validated |
-| S6 | **PASS** on vendor path; bypass video meets S2-08 | File/video GR demos complete on vendor; bypass video evidenced |
+| S5 | **SIMULATED + HW DIGITAL PASS; RF SESSION B NEXT** | Phase B `dfe_rf` v2.0 passed S1-08 + Tier-1 `xsim` 8/8; over-the-air Session B RF A/B curve next |
+| S6 | **PASS** on vendor path & bypass/dfe_rf video | File/video GR demos complete on vendor; bypass & `dfe_rf` video evidenced |
 
 **Allowed next work under this standard**
 

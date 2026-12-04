@@ -47,6 +47,9 @@ data_uncoded = [data_uncoded, zeros(1,npad)];
 nsym = numel(data_uncoded)/ndbps;
 
 data_scr = scrambler80211(data_uncoded);
+% IEEE 802.11-2020 sec. 17.3.5.5: overwrite the 6 scrambled tail bits with
+% zeros so the convolutional encoder returns to state 0 before pad bits.
+data_scr(16 + nbytes*8 + (1:6)) = 0;
 coded = convenc80211(data_scr, crate);
 % punctured stream length must align to symbol boundary
 if mod(numel(coded), ncbps) ~= 0

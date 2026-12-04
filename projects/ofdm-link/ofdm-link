@@ -39,9 +39,10 @@ RF Demos (2x PlutoSky 7020, vendor firmware v0.38):
                                     tx-iq | rx-iq | capture
 
 Host Simulation & Validation (no hardware needed):
-  sim [target]                    Run Octave 802.11a/g PHY models:
-                                    loopback (default) | all | e2e | tx |
-                                    mapper | viterbi | multipath | plots | gui | <file.m>
+  sim [target]                    Run Octave 802.11a/g PHY & DFE models:
+                                    loopback (default) | all | dfe | golden | fxp |
+                                    e2e | tx | mapper | viterbi | multipath | plots |
+                                    gui | <file.m>
   refdec [full|signal] [args...]  Run Python openofdm golden-capture decoder
 
 Packaging:
@@ -387,10 +388,13 @@ cmd_sim() {
   local oct=(flatpak run org.octave.Octave --no-gui --quiet)
   case "$target" in
     -h|--help|help)
-      echo "Usage: ./ofdm-link sim [loopback|all|e2e|tx|mapper|viterbi|multipath|plots|gui|<script.m>]"
+      echo "Usage: ./ofdm-link sim [loopback|all|dfe|golden|fxp|e2e|tx|mapper|viterbi|multipath|plots|gui|<script.m>]"
       return 0
       ;;
     loopback) exec "${oct[@]}" test_loopback.m ;;
+    dfe) exec "${oct[@]}" test_dfe_rf.m ;;
+    golden) exec "${oct[@]}" test_golden_11a_fcs.m ;;
+    fxp) exec "${oct[@]}" test_phase_c_sync_fxp.m ;;
     e2e) exec "${oct[@]}" test_e2e_image.m ;;
     tx) exec "${oct[@]}" test_ofdm_tx.m ;;
     mapper) exec "${oct[@]}" test_mapper.m ;;
@@ -400,7 +404,7 @@ cmd_sim() {
     gui) exec flatpak run org.octave.Octave ;;
     all)
       local t
-      for t in test_loopback test_mapper test_viterbi test_ofdm_tx test_multipath test_e2e_image plot_evidence; do
+      for t in test_loopback test_mapper test_viterbi test_ofdm_tx test_multipath test_e2e_image test_dfe_rf test_golden_11a_fcs test_phase_c_sync_fxp plot_evidence; do
         echo "======== $t ========"
         "${oct[@]}" "${t}.m"
       done
