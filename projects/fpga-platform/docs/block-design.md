@@ -90,12 +90,11 @@ AD9361 control is still PS SPI0 EMIO). `axi_tdd_0` @ `0x7C440000`.
 
 | Clock | Source | Constraint / rate | Drives |
 |---|---|---|---|
-| `l_clk` / `rx_clk` | AD9361 via `axi_ad9361` | XDC period **4.000 ns** (250 MHz) | Datapath, packers, DMA fabric ports |
-| `sys_cpu_clk` | FCLK0 | 100 MHz | AXI-Lite, DMA MM side |
-| `sys_200m_clk` | FCLK1 | 200 MHz | `axi_ad9361/delay_clk` only |
+| `l_clk` / `rx_clk` | AD9361 via `axi_ad9361` | XDC period **4.000 ns** (250 MHz) | Datapath, packers, `user_slot`, DMA fabric ports |
+| `sys_cpu_clk` | PS7 `FCLK_CLK0` (`system_sys_ps7_0.xdc`) | **100 MHz** (10.000 ns) | AXI-Lite interconnects, DMA MM side, `user_slot` CSR |
+| `sys_200m_clk` | PS7 `FCLK_CLK1` (`system_sys_ps7_0.xdc`) | **200 MHz** (5.000 ns) | `axi_ad9361/delay_clk` only |
 
-In 2R2T LVDS, `l_clk` is ~2× sample rate with `adc_valid` every other cycle.
-First bypass impl (2026-11-29): WNS **+0.043 ns** at that constraint.
+In 2R2T LVDS, `l_clk` is ~2× sample rate with `adc_valid` every other cycle (up to 61.44 MHz in 1R1T or 122.88 MHz in 2R2T; closed conservatively at **250 MHz / 4.000 ns**). Both `bypass` and `dfe_rf` v2.0 close with zero unclocked endpoints (`no_clock = 0`), zero TNS/THS, and positive WNS/WHS across all intra-clock and CDC paths (`user_slot_cdc.xdc`).
 
 ## Address map (vendor-compatible)
 
@@ -106,8 +105,8 @@ First bypass impl (2026-11-29): WNS **+0.043 ns** at that constraint.
 | `0x7C400000` | RX DMA | `7c400000.dma` |
 | `0x7C420000` | TX DMA | `7c420000.dma` |
 | `0x7C430000` | `axi_spi` | PL QSPI master |
-| `0x7C440000` | `axi_tdd_0` | TDD (optional) |
-| `0x43C00000` | user slot (planned) | future CSR |
+| `0x7C440000` | `axi_tdd_0` | TDD (24-bit `TDD_SYNC` counter) |
+| `0x43C00000` | `user_slot_0` | Profile-dependent slot (`bypass` stub or `dfe_rf` v2.0, `docs/dfe-rf-slot.md`) |
 
 Moving a base without a matching device-tree change breaks the vendor rootfs
 path — bypass profile must keep these addresses.

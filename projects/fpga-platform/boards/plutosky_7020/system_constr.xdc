@@ -82,9 +82,12 @@ set_property  -dict {PACKAGE_PIN  N15  IOSTANDARD LVCMOS25} [get_ports pl_spi_mi
 set_property  -dict {PACKAGE_PIN  N16  IOSTANDARD LVCMOS25} [get_ports pl_spi_mosi]
 
 # clocks — rx_clk worst case 245.76 MHz (61.44 MSPS LVDS DDR);
-# constrained at 250 MHz for margin (vendor value)
+# constrained at 250 MHz for margin (vendor value).
+# PS7 FCLK_CLK0 (clk_fpga_0 = 100 MHz) and FCLK_CLK1 (clk_fpga_1 = 200 MHz)
+# and their input jitter are defined in system_sys_ps7_0.xdc.
 
 create_clock -period 4.000 -name rx_clk [get_ports rx_clk_in_p]
 
-set_input_jitter clk_fpga_0 0.3
-set_input_jitter clk_fpga_1 0.15
+# Quasi-static FIR bypass control bits crossing from clk_fpga_0 (100 MHz) into rx_clk
+set_false_path -quiet -from [get_cells -quiet {i_system_wrapper/system_i/axi_ad9361/inst/i_rx/i_up_adc_common/up_adc_gpio_out_int_reg[0]}]
+set_false_path -quiet -from [get_cells -quiet {i_system_wrapper/system_i/axi_ad9361/inst/i_tx/i_up_dac_common/up_dac_gpio_out_int_reg[0]}]

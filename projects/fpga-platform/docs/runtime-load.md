@@ -40,8 +40,8 @@ Validated on vendor kernel 5.15 (2026-12-01):
 3. Only then unbind **`dma-axi-dmac`** if still bound.
 4. `echo 0 > …/fpga0/flags` then write the firmware name to
    `…/fpga0/firmware`.
-5. Rebind spi → dds → adc → dma (retry adc/dds on `EAGAIN`).
-6. Restart `iiod`.
+5. Rebind `dma-axi-dmac` (`7c400000.dma`, `7c420000.dma`) → `ad9361` (`spi0.0`) → `cf_axi_dds` + `cf_axi_adc` (retrying on `EAGAIN`), and verify `cf-ad9361-lpc` appears under `/sys/bus/iio/devices/` before starting `iiod`.
+6. Restart `iiod` detached (`start-stop-daemon` / `>/dev/null 2>&1 </dev/null`).
 
 **Trap:** Unbinding DMA **before** ADC while the IIO dmaengine buffer is
 still held oopses the kernel (`dma_release_channel` in

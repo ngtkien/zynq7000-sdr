@@ -18,6 +18,9 @@ cd "$WORK_DIR"
 echo "== TC-SIM-01: compiling Verilog/SystemVerilog with xvlog =="
 xvlog --sv \
   "$RTL_DIR/dfe_dc_blocker.v" \
+  "$RTL_DIR/dfe_iq_comp.v" \
+  "$RTL_DIR/dfe_tx_cfr_ramp.v" \
+  "$RTL_DIR/dfe_pwr_meter.v" \
   "$RTL_DIR/user_slot_axi_csr.v" \
   "$RTL_DIR/user_slot_dfe_rf.v" \
   "$SIM_DIR/tb_user_slot_dfe_rf.sv"
@@ -28,5 +31,5 @@ xelab --debug off --timescale 1ns/1ps tb_user_slot_dfe_rf -s tb_user_slot_dfe_rf
 echo "== Running xsim =="
 xsim tb_user_slot_dfe_rf_snap -runall | tee "$WORK_DIR/xsim.log"
 
-grep -q "PASS: TC-SIM-01..05 ALL GATES PASSED" "$WORK_DIR/xsim.log"
+grep -q "PASS: TC-SIM-01..08 ALL GATES PASSED" "$WORK_DIR/xsim.log"
 echo "== PASS: Tier-1 RTL simulation complete =="

@@ -9,6 +9,9 @@ slot, built purely from TCL/RTL sources in this repository. See
 | [`docs/block-design.md`](docs/block-design.md) | Datapath, clocks, addresses, Fishball-aligned traps |
 | [`docs/runtime-load.md`](docs/runtime-load.md) | Load bypass onto vendor `v0.38` via FPGA manager |
 | [`docs/test-plan.md`](docs/test-plan.md) | Tiered tests + execution log |
+| [`docs/dfe-rf-slot.md`](docs/dfe-rf-slot.md) | User DSP slot `dfe_rf` v2.0 (`0x00020001`) |
+| [`docs/ofdm-phy-slot.md`](docs/ofdm-phy-slot.md) | User DSP slot `ofdm_phy` v3.2 (`0x00030002`) |
+| [`../../docs/ofdm-link/fpga-platform-plan.md`](../../docs/ofdm-link/fpga-platform-plan.md) | Full phase plan and exit gates |
 | [`../../docs/ofdm-link/simulation-before-fpga-evaluation.md`](../../docs/ofdm-link/simulation-before-fpga-evaluation.md) | Normative S0–S6 metrics before FPGA/RF claims |
 
 ## Hardware truth table (PlutoSky 7020 — verified, do not guess)
@@ -112,13 +115,16 @@ build manifest recording the exact source commits and tool versions.
 3. Never commit `*.xpr`, `*.bit`, `*.xsa`, or anything under a Vivado
    generated directory — regenerate with `scripts/build.sh`.
 
-## Status (2026-12-01)
+## Status (2026-12-04)
 
 | Gate | Result |
 |---|---|
-| P1 impl (2026-11-29) | PASS — WNS +0.043 ns, 23.75% LUT, `system_top.bit` + `.xsa` |
-| Runtime load `.200` / `.201` | PASS — FPGA manager + vendor `v0.38`; DDS 9.01.b→**9.02.b** on both |
-| TC-HW-01 / 02 / 04 | PASS on `.200`; HW-01/02 on `.201` after ADC rebind; RX DMA smoke 128 KiB |
+| `bypass` impl (Vivado 2026.1, `2026-12-04`) | PASS — `no_clock=0`, WNS **+0.139 ns**, WHS **+0.040 ns**, TNS/THS `0.000 ns`, `12,581` LUT (23.65%), `21,908` FF (20.59%), `2` BRAM (1.43%), `72` DSP (32.73%) |
+| `dfe_rf` v2.0 impl (Vivado 2026.1, `2026-12-04`) | PASS — `no_clock=0`, WNS **+0.132 ns**, WHS **+0.044 ns**, TNS/THS `0.000 ns`, `14,014` LUT (26.34%), `25,762` FF (24.21%), `2.5` BRAM (1.79%), `84` DSP (38.18%) |
+| `dfe_rf` v2.0 RTL sim (`TC-SIM-01..08`) | PASS `8/8` (`IRR +61.9 dB`, Polar CFR `mag_err=2.51%`, `ph_err=0.003 deg`, `RX_PWR`/`TX_PWR` EWMA) |
+| Live HW `.200` & `.201` (`dfe_rf` v2.0, `2026-12-04`) | PASS — `load-bypass-fpga.sh` (DMA-first rebind, 0 oops), `TC-HW-01` 5/5, `TC-HW-02` 4/4, `TC-HW-07` 8/8 (`MAGIC=0x44464531`, `VER=0x00020001`), `TC-HW-04` 0 bit errors / 101.6 Mbits on both, `tc-hw-dfe-dsp.py` PASS on both (`DC 0.0`, `TX Polar CFR 0.062 deg`, `RX IQ IRR +80.82 / +80.56 dB`) |
+| `ofdm_phy` v3.2 impl (Vivado 2026.1, `2026-12-04`) | PASS — `no_clock=0`, WNS **+0.014 ns**, WHS **+0.040 ns**, TNS/THS `0.000 ns` @ 250 MHz `rx_clk`, `31,527` LUT (59.26%), `50,322` FF (47.30%), `3.5` BRAM (2.50%), `121` DSP (55.00%) |
+| `ofdm_phy` v3.2 RTL sim (`TC-OFDM-SIM-01..08`) | PASS `8/8` (`+80 kHz` CFO tracked to `79,994.2 Hz`, golden & CFO 24 Mbps `refdec` FCS PASS, Wi-Fi 6 `RL-SIG` `OFDM_HE_CNT=1`, 64-pt `ofdm_fft_sdf` EVM `-63.58 dB`) |
+| Live HW `.200` (`ofdm_phy` v3.2, `2026-12-04`) | PASS — `load-bypass-fpga.sh` (`9.02.b`, 0 oops), `TC-HW-01` 5/5, `TC-HW-02` 4/4, `devmem` CSR `VER=0x00030002`, `TC-HW-04` 0 bit errors / `101,606,784` bits, `tc-hw-ofdm-phy.py` PASS @ 20 MSPS (`idle_gate out_smp_cnt=0`, 24 Mbps `fcs_ok=True` `payload_match=True`, Wi-Fi 6 `RL-SIG` `he_cnt=991`) |
 
-Next: tier-4 RF parity (vendor↔bypass interleaved), then `dfe_rf` slot. See
-`docs/test-plan.md`, `docs/block-design.md`, `docs/runtime-load.md`.
+See `docs/test-plan.md`, `docs/block-design.md`, `docs/runtime-load.md`, `docs/dfe-rf-slot.md`, and `docs/ofdm-phy-slot.md`.

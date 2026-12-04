@@ -297,11 +297,49 @@ if {$fpga_profile eq "dfe_rf"} {
   set _slot_dir [file normalize [file join $::env(FPGA_PLATFORM_DIR) rtl user_slot]]
   add_files -norecurse [list \
     [file join $_slot_dir dfe_dc_blocker.v] \
+    [file join $_slot_dir dfe_iq_comp.v] \
+    [file join $_slot_dir dfe_tx_cfr_ramp.v] \
+    [file join $_slot_dir dfe_pwr_meter.v] \
     [file join $_slot_dir user_slot_axi_csr.v] \
     [file join $_slot_dir user_slot_dfe_rf.v]]
   update_compile_order -fileset sources_1
 
   create_bd_cell -type module -reference user_slot_dfe_rf user_slot_0
+  ad_connect axi_ad9361/l_clk user_slot_0/l_clk
+  ad_connect axi_ad9361/rst   user_slot_0/l_rst
+
+  # RX ch0 splice: axi_ad9361 -> user_slot_0 -> rx_fir_decimator
+  ad_connect axi_ad9361/adc_valid_i0  user_slot_0/rx_in_valid_i0
+  ad_connect axi_ad9361/adc_enable_i0 user_slot_0/rx_in_enable_i0
+  ad_connect axi_ad9361/adc_data_i0   user_slot_0/rx_in_data_i0
+  ad_connect axi_ad9361/adc_valid_q0  user_slot_0/rx_in_valid_q0
+  ad_connect axi_ad9361/adc_enable_q0 user_slot_0/rx_in_enable_q0
+  ad_connect axi_ad9361/adc_data_q0   user_slot_0/rx_in_data_q0
+
+  ad_connect user_slot_0/rx_out_valid_i0  rx_fir_decimator/valid_in_0
+  ad_connect user_slot_0/rx_out_enable_i0 rx_fir_decimator/enable_in_0
+  ad_connect user_slot_0/rx_out_data_i0   rx_fir_decimator/data_in_0
+  ad_connect user_slot_0/rx_out_valid_q0  rx_fir_decimator/valid_in_1
+  ad_connect user_slot_0/rx_out_enable_q0 rx_fir_decimator/enable_in_1
+  ad_connect user_slot_0/rx_out_data_q0   rx_fir_decimator/data_in_1
+} elseif {$fpga_profile eq "ofdm_phy"} {
+  set _slot_dir [file normalize [file join $::env(FPGA_PLATFORM_DIR) rtl user_slot]]
+  set _ofdm_dir [file normalize [file join $::env(FPGA_PLATFORM_DIR) rtl ofdm_phy]]
+  add_files -norecurse [list \
+    [file join $_slot_dir dfe_dc_blocker.v] \
+    [file join $_slot_dir dfe_iq_comp.v] \
+    [file join $_slot_dir dfe_tx_cfr_ramp.v] \
+    [file join $_slot_dir dfe_pwr_meter.v] \
+    [file join $_ofdm_dir ofdm_stf_sync.v] \
+    [file join $_ofdm_dir ofdm_cordic20.v] \
+    [file join $_ofdm_dir ofdm_lts_corr.v] \
+    [file join $_ofdm_dir ofdm_fft_sdf.v] \
+    [file join $_ofdm_dir ofdm_frame_gate.v] \
+    [file join $_ofdm_dir ofdm_phy_csr.v] \
+    [file join $_ofdm_dir user_slot_ofdm_phy.v]]
+  update_compile_order -fileset sources_1
+
+  create_bd_cell -type module -reference user_slot_ofdm_phy user_slot_0
   ad_connect axi_ad9361/l_clk user_slot_0/l_clk
   ad_connect axi_ad9361/rst   user_slot_0/l_rst
 
@@ -363,6 +401,21 @@ if {$fpga_profile eq "dfe_rf"} {
   ad_connect axi_ad9361/dac_valid_q0  user_slot_0/tx_valid_q0
   ad_connect tx_fir_interpolator/data_out_1 user_slot_0/tx_in_data_q0
   ad_connect user_slot_0/tx_out_data_q0 axi_ad9361/dac_data_q0
+} elseif {$fpga_profile eq "ofdm_phy"} {
+  # TX ch0 splice: tx_fir_interpolator -> user_slot_0 -> axi_ad9361
+  ad_connect axi_ad9361/dac_enable_i0 tx_fir_interpolator/dac_enable_0
+  ad_connect axi_ad9361/dac_valid_i0  tx_fir_interpolator/dac_valid_0
+  ad_connect axi_ad9361/dac_enable_i0 user_slot_0/tx_enable_i0
+  ad_connect axi_ad9361/dac_valid_i0  user_slot_0/tx_valid_i0
+  ad_connect tx_fir_interpolator/data_out_0 user_slot_0/tx_in_data_i0
+  ad_connect user_slot_0/tx_out_data_i0 axi_ad9361/dac_data_i0
+
+  ad_connect axi_ad9361/dac_enable_q0 tx_fir_interpolator/dac_enable_1
+  ad_connect axi_ad9361/dac_valid_q0  tx_fir_interpolator/dac_valid_1
+  ad_connect axi_ad9361/dac_enable_q0 user_slot_0/tx_enable_q0
+  ad_connect axi_ad9361/dac_valid_q0  user_slot_0/tx_valid_q0
+  ad_connect tx_fir_interpolator/data_out_1 user_slot_0/tx_in_data_q0
+  ad_connect user_slot_0/tx_out_data_q0 axi_ad9361/dac_data_q0
 } else {
   ad_connect axi_ad9361/dac_enable_i0 tx_fir_interpolator/dac_enable_0
   ad_connect axi_ad9361/dac_valid_i0 tx_fir_interpolator/dac_valid_0
@@ -408,8 +461,8 @@ ad_connect  cpack/fifo_wr_overflow axi_ad9361/adc_dovf
 
 set TDD_CHANNEL_CNT 3
 set TDD_DEFAULT_POL 0b110
-set TDD_REG_WIDTH 32
-set TDD_BURST_WIDTH 32
+set TDD_REG_WIDTH 24
+set TDD_BURST_WIDTH 24
 set TDD_SYNC_WIDTH 0
 set TDD_SYNC_INT 0
 set TDD_SYNC_EXT 1
@@ -444,6 +497,8 @@ ad_cpu_interconnect 0x7C420000 axi_ad9361_dac_dma
 ad_cpu_interconnect 0x7C430000 axi_spi
 ad_cpu_interconnect 0x7C440000 axi_tdd_0
 if {$fpga_profile eq "dfe_rf"} {
+  ad_cpu_interconnect 0x43C00000 user_slot_0 s_axi
+} elseif {$fpga_profile eq "ofdm_phy"} {
   ad_cpu_interconnect 0x43C00000 user_slot_0 s_axi
 }
 

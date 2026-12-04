@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Status | Approved direction, execution not started (2026-11-27) |
-| Owner project | `projects/fpga-platform/` (to be created) |
-| Companion | `docs/ofdm-link/system-specification.md` §13; evaluation gates in `docs/ofdm-link/simulation-before-fpga-evaluation.md`; hardware matrix in `projects/fpga-platform/docs/test-plan.md` |
-| Scope | FPGA only. Linux/userspace is already proven on vendor firmware and will be reused as-is until the platform is stable |
+| Status | Phase A (`bypass`/`dfe_rf` timing & CDC hardening) + Phase B (`dfe_rf` v2.0 + `stage_monitor.py`) + Pre-Phase-C Fixed-Point Simulation Signoff + Phase C1 (`ofdm_phy` v3.2 RTL, Vivado 2026.1 250 MHz closure, live `.200` verification) complete (2026-12-04) |
+| Owner project | `projects/fpga-platform/` |
+| Companion | `docs/ofdm-link/system-specification.md` §13; evaluation gates in `docs/ofdm-link/simulation-before-fpga-evaluation.md`; hardware matrix in `projects/fpga-platform/docs/test-plan.md`; `dfe_rf` v2.0 in `projects/fpga-platform/docs/dfe-rf-slot.md`; `ofdm_phy` v3.2 in `projects/fpga-platform/docs/ofdm-phy-slot.md` |
+| Scope | Base FPGA shell (`bypass`) + `dfe_rf` v2.0 DSP slot + `ofdm_phy` v3.2 OFDM RX sync/gate/FFT slot on `xc7z020clg400-2` |
 
 ## 1. Goals
 
@@ -78,12 +78,11 @@ Linux stays on vendor firmware throughout phases 0–3: the custom bitstream is 
 | Phase | Content | Exit gate |
 |---|---|---|
 | **P0 — Toolchain smoke** (~0.5 day) | Build the five library IPs (`axi_ad9361`, `axi_dmac`, `axi_tdd`, `util_cpack2`, `util_upack2`) of `hdl_2026_r1` with Vivado 2026.1, `ADI_IGNORE_VERSION_CHECK=1` | all IPs package cleanly; any incompatibilities recorded as patches |
-| **P1 — Base shell, bypass profile** (days 1–3) | plutosky_7020 target: TCL overlay, XDC, synthesis+implementation, timing/CDC reports | `WNS ≥ 0`, `THS ≥ 0`, no critical CDC warnings at `rx_clk` 245.76 MHz constraint; bitstream + XSA produced |
-| **P2 — On-bench digital validation** (days 3–5) | Boot vendor SD with custom PL; SPI probe; AD9361 BIST PRBS eye scan (TC-HW-03); digital loopback bit-exactness (TC-HW-04); AXI-survives-clock-loss (TC-HW-02) | all pass on both boards |
-| **P3 — RF parity with vendor** (days 5–7) | Replay `waveform-lab` key demos through the custom PL: single tone purity, FSK CRC sweep, one OFDM packet | metrics ≥ vendor baseline; no TX underrun regression |
-| **P4 — ZedBoard second target** (days 7–9) | Same RTL, `boards/zedboard_fmcomms2/` only | same gates as P1–P3 on ZedBoard |
-| **P5 — First RF optimization slot `dfe_rf`** (weeks 2–4) | DC blocker, clip/peak detector + telemetry, TX burst/ENSM controller, then DDC/DUC and CFR — each block individually bypass-able, cocotb-verified, A/B measured on coax | test matrix tier 4 (RF) entries pass |
-| **P6 — OFDM PHY in fabric** (later) | fixed-point port of `projects/ofdm-link/sim/octave/` validated against golden captures | decode of 7/7 golden captures in RTL sim, then over RF |
+| **P1 — Base shell, bypass profile** | Done (`2026-11-29` / hardened `2026-12-04`) | `system_sys_ps7_0.xdc` enabled, flat XDC/CDC rules, `axi_tdd_0` 24-bit width; clean `no_clock = 0`, positive WNS/WHS at `rx_clk` 250 MHz |
+| **P2–P4 — Bench bring-up & RF parity** | Done (`2026-12-01`) | Runtime FPGA manager reload + vendor QPSK `stage_monitor.py` parity verified on `.200`/`.201` (ZedBoard deferred) |
+| **P5 — RF DSP slot `dfe_rf` v2.0** | Done (`2026-12-04`) | Closed-loop CDC, RX DC blocker, 2×2 Q2.14 IQ comp, TX Polar CFR + smooth ramp, EWMA power meters, `xsim` 8/8, `dfe_rf` Vivado WNS `+0.132 ns`, `stage_monitor.py` HW tab |
+| **Pre-P6 — Octave fixed-point sim signoff** | Done (`2026-12-04`) | Audited/fixed `ofdm_tx`/`ofdm_rx`/`viterbi80211`; added `dfe_rf_model.m` (5/5), `test_golden_11a_fcs.m` (7/7), `ofdm_rx_sync_fxp.m` (20/20, worst noiseless EVM `-54.5 dB`, 7/7 golden decode) |
+| **P6 / Phase C1 — OFDM PHY in fabric (`ofdm_phy` v3.2)** | Done (`2026-12-04`) | `user_slot_ofdm_phy` (`VERSION=0x00030002`): `ofdm_stf_sync` (STF + Wi-Fi 6 `RL-SIG`), 20-bit BAM `ofdm_cordic20`, 64-tap `ofdm_lts_corr`, 1024-deep `ofdm_frame_gate`, parameterized `ofdm_fft_sdf` (64-pt active, 256-pt verified); `TC-OFDM-SIM-01..08` `8/8` (`-63.58 dB` EVM, golden + CFO FCS decode); Vivado 2026.1 **WNS `+0.014 ns` / WHS `+0.040 ns`** @ `250 MHz rx_clk` (`59.26%` LUT, `55.00%` DSP); live `.200` `TC-HW-04` 0 err / 101.6 Mb & `tc-hw-ofdm-phy.py` PASS @ 20 MSPS (`24 Mbps` FCS + Wi-Fi 6 `RL-SIG`) |
 
 ## 7. Risks and pre-emptive answers
 

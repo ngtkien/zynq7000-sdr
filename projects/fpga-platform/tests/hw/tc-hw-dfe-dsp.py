@@ -9,6 +9,7 @@ Tests on live hardware (@0x43C0_0000):
      at +/-512 (0x2000 >> 4) and TX_CLIP_CNT (0x2C) increments.
 """
 import argparse
+import gc
 import json
 import os
 import stat
@@ -95,6 +96,29 @@ def s16(val):
     return val - 0x10000 if val & 0x8000 else val
 
 
+def _aligned_phase_rms_deg(rx_iq, tx_z):
+    """Circularly align *rx_iq* against *tx_z* and return RMS phase distortion in degrees."""
+    n_len = len(tx_z)
+    seg = rx_iq[:n_len, 0].astype(np.float64) + 1j * rx_iq[:n_len, 1].astype(np.float64)
+    u_rx = seg / np.maximum(np.abs(seg), 1.0)
+    u_tx = tx_z / np.maximum(np.abs(tx_z), 1.0)
+    xc = np.real(np.fft.ifft(np.fft.fft(u_rx) * np.conj(np.fft.fft(u_tx))))
+    k_peak = int(np.argmax(xc))
+    best_s = 0
+    best_corr = -1e18
+    for base in (k_peak, (n_len - k_peak) % n_len):
+        for d in (-1, 0, 1):
+            s = (base + d) % n_len
+            c = float(np.real(np.vdot(np.roll(u_tx, s), u_rx)))
+            if c > best_corr:
+                best_corr = c
+                best_s = s
+    tx_al = np.roll(tx_z, best_s)
+    mask = np.abs(tx_al) >= 256.0
+    ph_err = np.angle(seg[mask] * np.conj(tx_al[mask]))
+    return float(np.degrees(np.sqrt(np.mean(ph_err ** 2))))
+
+
 def run_test(ip, user, password, sample_rate, freq_hz, dc_i, dc_q, clip_thresh_12b):
     """Run live A/B DSP checks and return structured result dict."""
     env, tmp_ask = ensure_askpass(password)
@@ -155,6 +179,7 @@ def run_test(ip, user, password, sample_rate, freq_hz, dc_i, dc_q, clip_thresh_1
         time.sleep(0.15)
         rx_dc = capture_rx(ip)
         dc_est_raw = devmem_r(ip, user, env, 0x30)
+        rx_pwr_byp_on = devmem_r(ip, user, env, 0x3C)
         dc_est_i = s16(dc_est_raw & 0xFFFF)
         dc_est_q = s16((dc_est_raw >> 16) & 0xFFFF)
         dc_res = {
@@ -163,6 +188,7 @@ def run_test(ip, user, password, sample_rate, freq_hz, dc_i, dc_q, clip_thresh_1
             'mean_q': round(float(np.mean(rx_dc[:, 1])), 3),
             'csr_dc_est_i': dc_est_i,
             'csr_dc_est_q': dc_est_q,
+            'csr_rx_pwr_avg': int(rx_pwr_byp_on),
         }
 
         # 3) TX symmetric clipper ON (RX_BYPASS=1, TX_BYPASS=0, TX_CLIP_EN=1 -> 0x89)
@@ -175,15 +201,104 @@ def run_test(ip, user, password, sample_rate, freq_hz, dc_i, dc_q, clip_thresh_1
         rx_clip = capture_rx(ip)
         tx_clip_cnt = devmem_r(ip, user, env, 0x2C)
         tx_peak_raw = devmem_r(ip, user, env, 0x28)
+        tx_z = iq12_i.astype(np.float64) + 1j * iq12_q.astype(np.float64)
+        clip_ph_rms_deg = _aligned_phase_rms_deg(rx_clip, tx_z)
         clip_res = {
             'ctrl': '0x00000089',
             'tx_clip_thresh_hex': f'0x{tx_thresh_16b:08X}',
             'expected_12b_ceiling': int(clip_thresh_12b),
             'rx_max_abs_i': int(np.max(np.abs(rx_clip[:, 0]))),
             'rx_max_abs_q': int(np.max(np.abs(rx_clip[:, 1]))),
+            'phase_rms_deg': round(clip_ph_rms_deg, 3),
             'csr_tx_clip_cnt': int(tx_clip_cnt),
             'csr_tx_peak_i': tx_peak_raw & 0xFFFF,
             'csr_tx_peak_q': (tx_peak_raw >> 16) & 0xFFFF,
+        }
+
+        # 4) TX Polar Vector CFR ON (CTRL=0x289, thresh=512 -> 0x2000)
+        # Check circular magnitude clamp & low instantaneous phase distortion vs aligned TX
+        devmem_w(ip, user, env, 0x10, tx_thresh_16b)
+        devmem_w(ip, user, env, 0x0C, 0x00000289)
+        time.sleep(0.20)
+        devmem_w(ip, user, env, 0x18, 0x1)
+        time.sleep(0.15)
+        rx_cfr = capture_rx(ip)
+        cfr_mag = np.hypot(rx_cfr[:, 0].astype(np.float64), rx_cfr[:, 1].astype(np.float64))
+        cfr_clip_cnt = devmem_r(ip, user, env, 0x2C)
+        tx_pwr_cfr = devmem_r(ip, user, env, 0x40)
+        cfr_ph_rms_deg = _aligned_phase_rms_deg(rx_cfr, tx_z)
+        cfr_res = {
+            'ctrl': '0x00000289',
+            'rx_mag_max': round(float(np.max(cfr_mag)), 2),
+            'expected_12b_ceiling': int(clip_thresh_12b),
+            'phase_rms_deg': round(cfr_ph_rms_deg, 3),
+            'csr_tx_clip_cnt': int(cfr_clip_cnt),
+            'csr_tx_pwr_avg': int(tx_pwr_cfr),
+        }
+
+        # 5) TX Smooth Burst Ramp (CTRL=0xC81 mute -> CTRL=0x481 unmute)
+        devmem_w(ip, user, env, 0x4C, 0x00000100)
+        devmem_w(ip, user, env, 0x0C, 0x00000C81)
+        time.sleep(0.15)
+        rx_muted = capture_rx(ip)
+        muted_max = int(np.max(np.abs(rx_muted)))
+        devmem_w(ip, user, env, 0x0C, 0x00000481)
+        time.sleep(0.15)
+        rx_unmuted = capture_rx(ip)
+        unmuted_max = int(np.max(np.abs(rx_unmuted)))
+        ramp_res = {
+            'muted_max_abs': muted_max,
+            'unmuted_max_abs': unmuted_max,
+        }
+
+        # 6) RX 2x2 IQ Imbalance Compensator (inject imbalanced tone, apply inverse Q2.14)
+        tb.stop()
+        tb.wait()
+        tb.disconnect_all()
+        del src, sink, tb
+        tb = None
+        gc.collect()
+        time.sleep(0.4)
+        phi = np.radians(7.0)
+        iq_imb = 1.15 * 800.0 * np.cos(2.0 * np.pi * cycles * n / buf_len) + \
+                 1j * (0.88 * 800.0 * np.sin(2.0 * np.pi * cycles * n / buf_len + phi))
+        tx_imb_c = (iq_imb / 2048.0).astype(np.complex64)
+        tb = gr.top_block()
+        src2 = blocks.vector_source_c(tx_imb_c.tolist(), True)
+        sink2 = iio.fmcomms2_sink_fc32(f'ip:{ip}', [True, True], buf_len * 2, True)
+        sink2.set_samplerate(int(sample_rate))
+        sink2.set_bandwidth(int(sample_rate * 0.8))
+        sink2.set_frequency(int(freq_hz))
+        sink2.set_attenuation(0, 10.0)
+        sink2.set_filter_params('Auto', '', 0, 0)
+        tb.connect(src2, sink2)
+        devmem_w(ip, user, env, 0x0C, 0x00000083)
+        tb.start()
+        time.sleep(0.35)
+
+        def measure_irr(ctrl_val):
+            devmem_w(ip, user, env, 0x0C, ctrl_val)
+            time.sleep(0.15)
+            cap = capture_rx(ip)[:4096]
+            z = cap[:, 0].astype(np.float64) + 1j * cap[:, 1].astype(np.float64)
+            sp = np.abs(np.fft.fft(z * np.hanning(len(z)))) ** 2
+            p_sig = float(np.max(sp[1:len(z) // 2]))
+            k_sig = int(np.argmax(sp[1:len(z) // 2]) + 1)
+            k_img = len(z) - k_sig
+            p_img = float(np.max(sp[max(1, k_img - 2):min(len(z), k_img + 3)]))
+            return 10.0 * np.log10(p_sig / max(p_img, 1e-12))
+
+        irr_off = measure_irr(0x00000083)
+        inv_gi = int(round(16384.0 / 1.15)) & 0xFFFF
+        inv_gq = int(round(16384.0 / (0.88 * np.cos(phi)))) & 0xFFFF
+        inv_pc = int(round(-16384.0 * np.tan(phi) / 1.15)) & 0xFFFF
+        devmem_w(ip, user, env, 0x44, (inv_pc << 16) | inv_gi)
+        devmem_w(ip, user, env, 0x48, inv_gq)
+        irr_on = measure_irr(0x00000182)
+        iq_res = {
+            'irr_off_db': round(float(irr_off), 2),
+            'irr_on_db': round(float(irr_on), 2),
+            'irr_gain_db': round(float(irr_on - irr_off), 2),
         }
 
         passed = (
@@ -196,6 +311,12 @@ def run_test(ip, user, password, sample_rate, freq_hz, dc_i, dc_q, clip_thresh_1
             and clip_res['rx_max_abs_i'] <= clip_thresh_12b
             and clip_res['rx_max_abs_q'] <= clip_thresh_12b
             and clip_res['csr_tx_clip_cnt'] > 0
+            and cfr_res['rx_mag_max'] <= clip_thresh_12b * 1.04
+            and cfr_res['phase_rms_deg'] < 0.8
+            and cfr_res['phase_rms_deg'] < clip_res['phase_rms_deg'] * 0.25
+            and ramp_res['muted_max_abs'] <= 2
+            and ramp_res['unmuted_max_abs'] >= 500
+            and iq_res['irr_gain_db'] >= 20.0
         )
 
         return {
@@ -205,6 +326,9 @@ def run_test(ip, user, password, sample_rate, freq_hz, dc_i, dc_q, clip_thresh_1
             'bypass': bypass_res,
             'rx_dc_blocker': dc_res,
             'tx_clipper': clip_res,
+            'tx_polar_cfr': cfr_res,
+            'tx_burst_ramp': ramp_res,
+            'rx_iq_comp': iq_res,
             'passed': bool(passed),
         }
     finally:

@@ -8,15 +8,19 @@ proc fpga_platform_clear_board_part {} {
   return
 }
 
-# Light implementation margin on top of the stock ADI flow (+43 ps WNS baseline).
+# Implementation timing margin on top of the stock ADI flow (250 MHz rx_clk closure).
 proc fpga_platform_impl_tune {} {
   if {[get_runs impl_1 -quiet] eq ""} {
     return
   }
   catch {
+    set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE Explore [get_runs impl_1]
     set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
+    set_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE Explore [get_runs impl_1]
+    set_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE Explore [get_runs impl_1]
     set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
-    puts "INFO: fpga-platform enabled phys_opt + post_route_phys_opt on impl_1"
+    set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE Explore [get_runs impl_1]
+    puts "INFO: fpga-platform enabled Explore directives + phys_opt + post_route_phys_opt on impl_1"
   }
 }
 

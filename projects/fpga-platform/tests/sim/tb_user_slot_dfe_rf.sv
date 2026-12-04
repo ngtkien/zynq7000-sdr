@@ -24,6 +24,7 @@ module tb_user_slot_dfe_rf;
 
   reg         l_clk = 1'b0;
   reg         l_clk_enable = 1'b1;
+  reg         l_clk_slow = 1'b0;
   reg         l_rst = 1'b1;
 
   reg         rx_in_valid_i0 = 1'b0;
@@ -50,8 +51,10 @@ module tb_user_slot_dfe_rf;
 
   // 100 MHz AXI clock (10 ns period)
   always #5 s_axi_aclk = ~s_axi_aclk;
-  // ~245.76 MHz l_clk (4.07 ns period) with freeze gate
-  always #2.035 begin
+  // ~245.76 MHz fast l_clk (4.07 ns period) or 4 MHz slow l_clk (250 ns period)
+  always begin
+    if (l_clk_slow) #125;
+    else #2.035;
     if (l_clk_enable) l_clk = ~l_clk;
   end
 
@@ -166,7 +169,7 @@ module tb_user_slot_dfe_rf;
     axi_read(12'h000, rdata, cyc);
     if (rdata !== 32'h44464531) fail_msg($sformatf("TC-SIM-05 MAGIC_ID=0x%08x", rdata));
     axi_read(12'h004, rdata, cyc);
-    if (rdata !== 32'h00010001) fail_msg($sformatf("TC-SIM-05 VERSION=0x%08x", rdata));
+    if (rdata !== 32'h00020001) fail_msg($sformatf("TC-SIM-05 VERSION=0x%08x", rdata));
     axi_read(12'h00C, rdata, cyc);
     if (rdata !== 32'h00000083) fail_msg($sformatf("TC-SIM-05 CTRL default=0x%08x", rdata));
     axi_write(12'h000, 32'hDEADBEEF, 4'hF, cyc);
@@ -174,7 +177,7 @@ module tb_user_slot_dfe_rf;
     axi_read(12'h000, rdata, cyc);
     if (rdata !== 32'h44464531) fail_msg("TC-SIM-05 RO MAGIC_ID overwritten");
     axi_read(12'h004, rdata, cyc);
-    if (rdata !== 32'h00010001) fail_msg("TC-SIM-05 RO VERSION overwritten");
+    if (rdata !== 32'h00020001) fail_msg("TC-SIM-05 RO VERSION overwritten");
     axi_write(12'h008, 32'h12345678, 4'hF, cyc);
     axi_write(12'h008, 32'hAABB0000, 4'b1100, cyc);
     axi_read(12'h008, rdata, cyc);
@@ -184,8 +187,8 @@ module tb_user_slot_dfe_rf;
     if (total_errors == sim05_errs) $display("PASS: TC-SIM-05 CSR register defaults, RO immunity, WSTRB");
 
     // -----------------------------------------------------------------------
-    // TC-SIM-02: Bypass bit-exactness @ 4-cycle sample interval (2R2T LVDS)
-    // RX bypass has 4 l_clk cycles pipeline latency; TX bypass has 2 l_clk cycles.
+    // TC-SIM-02: Bypass bit-exactness @ sample interval
+    // RX bypass has 7 l_clk cycles pipeline latency; TX bypass has 17 l_clk cycles.
     // -----------------------------------------------------------------------
     sim02_errs = total_errors;
     prng = 32'hA55A1337;
@@ -208,25 +211,24 @@ module tb_user_slot_dfe_rf;
       tx_enable_q0  <= 1'b1;
       tx_in_data_q0 <= {prng[7:0], prng[31:24]};
 
-      @(posedge l_clk); // +1: rx_s1, tx_s1 latched
+      @(posedge l_clk); // +1
       rx_in_valid_i0 <= 1'b0;
       rx_in_valid_q0 <= 1'b0;
       tx_valid_i0    <= 1'b0;
       tx_valid_q0    <= 1'b0;
 
-      @(posedge l_clk); // +2: rx_s2 latched, tx_out updated
-      #0.2;
-      if (tx_out_data_i0 !== prng[15:0] || tx_out_data_q0 !== {prng[7:0], prng[31:24]}) begin
-        fail_msg($sformatf("TC-SIM-02 TX bypass mismatch sample %0d", k));
-      end
-
-      @(posedge l_clk); // +3: rx_s3 latched
-      @(posedge l_clk); // +4: rx_out updated
+      repeat (6) @(posedge l_clk); // +7: rx_out updated
       #0.2;
       if (!rx_out_valid_i0 || !rx_out_valid_q0 ||
           rx_out_data_i0 !== {{4{rx_i12[11]}}, rx_i12} ||
           rx_out_data_q0 !== {{4{rx_q12[11]}}, rx_q12}) begin
         fail_msg($sformatf("TC-SIM-02 RX bypass mismatch sample %0d", k));
+      end
+
+      repeat (10) @(posedge l_clk); // +17: tx_out updated
+      #0.2;
+      if (tx_out_data_i0 !== prng[15:0] || tx_out_data_q0 !== {prng[7:0], prng[31:24]}) begin
+        fail_msg($sformatf("TC-SIM-02 TX bypass mismatch sample %0d got=(%04x,%04x)", k, tx_out_data_i0, tx_out_data_q0));
       end
     end
     @(posedge l_clk);
@@ -271,18 +273,17 @@ module tb_user_slot_dfe_rf;
       rx_in_valid_i0 <= 1'b0; rx_in_valid_q0 <= 1'b0;
       tx_valid_i0    <= 1'b0; tx_valid_q0    <= 1'b0;
 
-      @(posedge l_clk); // +2: tx_out updated, dc_est pipeline advances
-      #0.2;
-      if ($signed(tx_out_data_i0) !== exp_tx_i || $signed(tx_out_data_q0) !== exp_tx_q) begin
-        clip_errs++;
-      end
-
-      @(posedge l_clk); // +3: rx_s3 / dc_out latched
-      @(posedge l_clk); // +4: rx_out updated
+      repeat (6) @(posedge l_clk); // +7: rx_out updated
       #0.2;
       if (k >= 1024) begin
         sum_out_i += $signed(rx_out_data_i0[11:0]);
         sum_out_q += $signed(rx_out_data_q0[11:0]);
+      end
+
+      repeat (10) @(posedge l_clk); // +17: tx_out updated
+      #0.2;
+      if ($signed(tx_out_data_i0) !== exp_tx_i || $signed(tx_out_data_q0) !== exp_tx_q) begin
+        clip_errs++;
       end
     end
 
@@ -339,12 +340,271 @@ module tb_user_slot_dfe_rf;
     end
     if (total_errors == sim04_errs) $display("PASS: TC-SIM-04 CDC clock-loss immunity and clean recovery");
 
+    // -----------------------------------------------------------------------
+    // TC-SIM-04b: Slow l_clk (4 MHz) vs 100 MHz AXI closed-loop CDC stress
+    // Rapid back-to-back writes must coalesce and deliver cleanly without drops.
+    // -----------------------------------------------------------------------
+    begin
+      int sim04b_errs;
+      sim04b_errs = total_errors;
+      l_clk_slow <= 1'b1;
+      repeat (4) @(posedge l_clk);
+
+      // Issue 8 back-to-back AXI writes while l_clk is 25x slower than s_axi_aclk
+      axi_write(12'h010, 32'h00001234, 4'hF, cyc);
+      axi_write(12'h010, 32'h00002468, 4'hF, cyc);
+      axi_write(12'h010, 32'h0000369C, 4'hF, cyc);
+      axi_write(12'h044, 32'h01004200, 4'hF, cyc);
+      axi_write(12'h048, 32'h00003E00, 4'hF, cyc);
+      axi_write(12'h04C, 32'h00000200, 4'hF, cyc);
+      axi_write(12'h00C, 32'h00000089, 4'hF, cyc); // TX clipper ON @ 0x369C
+      axi_write(12'h018, 32'h00000001, 4'hF, cyc); // STAT_CTRL clear
+
+      // Wait up to 40 slow l_clk edges for closed-loop handshake to drain
+      repeat (20) @(posedge l_clk);
+      axi_read(12'h01C, rdata, cyc);
+      if (rdata[6] !== 1'b0) fail_msg($sformatf("TC-SIM-04b cfg_busy stayed high STATUS=0x%08x", rdata));
+
+      // Drive > 0x369C TX sample on slow clock and verify clamp occurred at 0x369C
+      @(posedge l_clk);
+      tx_valid_i0 <= 1'b1; tx_in_data_i0 <= 16'sd25000;
+      tx_valid_q0 <= 1'b1; tx_in_data_q0 <= -16'sd25000;
+      @(posedge l_clk);
+      tx_valid_i0 <= 1'b0; tx_valid_q0 <= 1'b0;
+      repeat (16) @(posedge l_clk); // +17: tx_out updated
+      #1.0;
+      if ($signed(tx_out_data_i0) !== 16'sd13980 || $signed(tx_out_data_q0) !== -16'sd13980) begin
+        fail_msg($sformatf("TC-SIM-04b slow-lclk lost TX_CLIP_THRESH/CTRL out=(%0d,%0d)",
+                           $signed(tx_out_data_i0), $signed(tx_out_data_q0)));
+      end
+
+      l_clk_slow <= 1'b0;
+      repeat (10) @(posedge l_clk);
+      if (total_errors == sim04b_errs) $display("PASS: TC-SIM-04b Slow-lclk (4 MHz) closed-loop AXI CDC");
+    end
+
+    // -----------------------------------------------------------------------
+    // TC-SIM-06: TX Burst Envelope Ramp (TX_GATE_EN=1, TX_RAMP_STEP=512)
+    // -----------------------------------------------------------------------
+    begin
+      int sim06_errs;
+      int prev_abs, cur_abs;
+      sim06_errs = total_errors;
+      axi_write(12'h04C, 32'h00000200, 4'hF, cyc); // step = 512 (32 samples ramp)
+      axi_write(12'h00C, 32'h00000C81, 4'hF, cyc); // TX_BYPASS=0, TX_GATE_EN=1, TX_BURST_MUTE=1, RX_BYPASS=1
+      wait_cdc();
+
+      prev_abs = 32767;
+      for (int k = 0; k < 48; k++) begin
+        @(posedge l_clk);
+        tx_valid_i0 <= 1'b1; tx_in_data_i0 <= 16'sd16000;
+        tx_valid_q0 <= 1'b1; tx_in_data_q0 <= 16'sd0;
+        @(posedge l_clk);
+        tx_valid_i0 <= 1'b0; tx_valid_q0 <= 1'b0;
+        repeat (16) @(posedge l_clk); // +17: tx_out updated
+        #0.2;
+        cur_abs = $signed(tx_out_data_i0);
+        if (cur_abs > prev_abs || cur_abs < 0) begin
+          fail_msg($sformatf("TC-SIM-06 non-monotonic ramp down k=%0d prev=%0d cur=%0d", k, prev_abs, cur_abs));
+        end
+        if (k >= 35 && (tx_out_data_i0 !== 16'sd0 || tx_out_data_q0 !== 16'sd0)) begin
+          fail_msg($sformatf("TC-SIM-06 mute leakage k=%0d out=(%0d,%0d)", k, $signed(tx_out_data_i0), $signed(tx_out_data_q0)));
+        end
+        prev_abs = cur_abs;
+      end
+
+      // Unmute and confirm monotonic ramp back up to 16000
+      axi_write(12'h00C, 32'h00000481, 4'hF, cyc); // TX_BURST_MUTE=0
+      wait_cdc();
+      prev_abs = 0;
+      for (int k = 0; k < 48; k++) begin
+        @(posedge l_clk);
+        tx_valid_i0 <= 1'b1; tx_in_data_i0 <= 16'sd16000;
+        tx_valid_q0 <= 1'b1; tx_in_data_q0 <= 16'sd0;
+        @(posedge l_clk);
+        tx_valid_i0 <= 1'b0; tx_valid_q0 <= 1'b0;
+        repeat (16) @(posedge l_clk); // +17: tx_out updated
+        #0.2;
+        cur_abs = $signed(tx_out_data_i0);
+        if (cur_abs < prev_abs) begin
+          fail_msg($sformatf("TC-SIM-06 non-monotonic ramp up k=%0d prev=%0d cur=%0d", k, prev_abs, cur_abs));
+        end
+        if (k >= 35 && cur_abs !== 16000) begin
+          fail_msg($sformatf("TC-SIM-06 unmute did not return to 16000 (k=%0d got=%0d)", k, cur_abs));
+        end
+        prev_abs = cur_abs;
+      end
+      if (total_errors == sim06_errs) $display("PASS: TC-SIM-06 TX Burst Envelope Ramp (zero mute leakage + monotonic)");
+    end
+
+    // -----------------------------------------------------------------------
+    // TC-SIM-07: RX 2x2 IQ Imbalance Compensator (DFT image suppression)
+    // Inject signal with gain_i=1.15, gain_q=0.88, phi=7 deg; apply inverse Q2.14.
+    // -----------------------------------------------------------------------
+    begin
+      int sim07_errs;
+      real theta, rx_i_f, rx_q_f;
+      real pos_re, pos_im, neg_re, neg_im, p_sig, p_img_off, p_img_on, irr_off_db, irr_on_db;
+      int inv_gi, inv_gq, inv_pc;
+      sim07_errs = total_errors;
+
+      // Mode A: RX_IQ_EN=0 (bypass IQ comp)
+      axi_write(12'h00C, 32'h00000083, 4'hF, cyc);
+      wait_cdc();
+      pos_re = 0.0; pos_im = 0.0; neg_re = 0.0; neg_im = 0.0;
+      for (int k = 0; k < 256; k++) begin
+        theta = 2.0 * 3.141592653589793 * 13.0 * k / 256.0;
+        // Imbalanced RX tone: I = 800*1.15*cos(w), Q = 800*0.88*sin(w + 7 deg)
+        rx_i_f = 800.0 * 1.15 * $cos(theta);
+        rx_q_f = 800.0 * 0.88 * $sin(theta + 0.122173);
+        rx_i12 = $rtoi(rx_i_f);
+        rx_q12 = $rtoi(rx_q_f);
+        @(posedge l_clk);
+        rx_in_valid_i0 <= 1'b1; rx_in_data_i0 <= {{4{rx_i12[11]}}, rx_i12};
+        rx_in_valid_q0 <= 1'b1; rx_in_data_q0 <= {{4{rx_q12[11]}}, rx_q12};
+        @(posedge l_clk);
+        rx_in_valid_i0 <= 1'b0; rx_in_valid_q0 <= 1'b0;
+        repeat (6) @(posedge l_clk);
+        #0.2;
+        if (k >= 0) begin
+          real oi, oq, c, s_v;
+          oi = $itor($signed(rx_out_data_i0[11:0]));
+          oq = $itor($signed(rx_out_data_q0[11:0]));
+          c = $cos(theta); s_v = $sin(theta);
+          pos_re += oi * c + oq * s_v;
+          pos_im += oq * c - oi * s_v;
+          neg_re += oi * c - oq * s_v;
+          neg_im += oq * c + oi * s_v;
+        end
+      end
+      p_sig = pos_re * pos_re + pos_im * pos_im;
+      p_img_off = neg_re * neg_re + neg_im * neg_im;
+      irr_off_db = 10.0 * $log10(p_sig / (p_img_off + 1e-12));
+
+      // Mode B: RX_IQ_EN=1 with analytical inverse Q2.14 matrix
+      // I_in = g_i * cos(w), Q_in = g_q * (sin(w)*cos(p) + cos(w)*sin(p))
+      // Out_i = I_in / g_i -> gain_i = round(16384 / 1.15) = 14247 (0x37A7)
+      // Out_q = (Q_in / (g_q*cos(p))) - (I_in * tan(p) / g_i)
+      //   gain_q = round(16384 / (0.88 * cos(7 deg))) = 18758 (0x4946)
+      //   phase_c = round(-16384 * tan(7 deg) / 1.15) = -1749 (0xF92B)
+      inv_gi = 14247;
+      inv_gq = 18758;
+      inv_pc = -1749;
+      axi_write(12'h044, {inv_pc[15:0], inv_gi[15:0]}, 4'hF, cyc);
+      axi_write(12'h048, {16'd0, inv_gq[15:0]}, 4'hF, cyc);
+      axi_write(12'h00C, 32'h00000182, 4'hF, cyc); // RX_BYPASS=0, RX_IQ_EN=1, TX_BYPASS=1
+      wait_cdc();
+
+      pos_re = 0.0; pos_im = 0.0; neg_re = 0.0; neg_im = 0.0;
+      for (int k = 0; k < 256; k++) begin
+        theta = 2.0 * 3.141592653589793 * 13.0 * k / 256.0;
+        rx_i_f = 800.0 * 1.15 * $cos(theta);
+        rx_q_f = 800.0 * 0.88 * $sin(theta + 0.122173);
+        rx_i12 = $rtoi(rx_i_f);
+        rx_q12 = $rtoi(rx_q_f);
+        @(posedge l_clk);
+        rx_in_valid_i0 <= 1'b1; rx_in_data_i0 <= {{4{rx_i12[11]}}, rx_i12};
+        rx_in_valid_q0 <= 1'b1; rx_in_data_q0 <= {{4{rx_q12[11]}}, rx_q12};
+        @(posedge l_clk);
+        rx_in_valid_i0 <= 1'b0; rx_in_valid_q0 <= 1'b0;
+        repeat (6) @(posedge l_clk);
+        #0.2;
+        begin
+          real oi, oq, c, s_v;
+          oi = $itor($signed(rx_out_data_i0[11:0]));
+          oq = $itor($signed(rx_out_data_q0[11:0]));
+          c = $cos(theta); s_v = $sin(theta);
+          pos_re += oi * c + oq * s_v;
+          pos_im += oq * c - oi * s_v;
+          neg_re += oi * c - oq * s_v;
+          neg_im += oq * c + oi * s_v;
+        end
+      end
+      p_sig = pos_re * pos_re + pos_im * pos_im;
+      p_img_on = neg_re * neg_re + neg_im * neg_im;
+      irr_on_db = 10.0 * $log10(p_sig / (p_img_on + 1e-12));
+      $display("INFO: TC-SIM-07 IRR OFF=%.1f dB -> ON=%.1f dB (gain=+%.1f dB)",
+               irr_off_db, irr_on_db, irr_on_db - irr_off_db);
+      if ((irr_on_db - irr_off_db) < 25.0) begin
+        fail_msg($sformatf("TC-SIM-07 insufficient IQ image rejection delta=%.1f dB", irr_on_db - irr_off_db));
+      end
+      if (total_errors == sim07_errs) $display("PASS: TC-SIM-07 RX 2x2 IQ Imbalance Compensator");
+    end
+
+    // -----------------------------------------------------------------------
+    // TC-SIM-08: TX Polar Vector CFR + RX_PWR_AVG / TX_PWR_AVG Telemetry
+    // Drive 20000-mag rotating phasor with thresh=8192 (0x2000) & RX 600+j800
+    // -----------------------------------------------------------------------
+    begin
+      int sim08_errs;
+      real th, mag_out, ph_in, ph_out, ph_err, max_ph_err, max_mag_err;
+      real exp_rx_pwr, exp_tx_pwr, rel_rx, rel_tx;
+      sim08_errs = total_errors;
+      clear_stats();
+      axi_write(12'h010, 32'h00002000, 4'hF, cyc); // TX_CLIP_THRESH = 8192
+      axi_write(12'h00C, 32'h00000289, 4'hF, cyc); // TX_BYPASS=0, TX_CLIP_EN=1, TX_CFR_MODE=1, RX_BYPASS=1
+      wait_cdc();
+
+      max_ph_err = 0.0;
+      max_mag_err = 0.0;
+      for (int k = 0; k < 1024; k++) begin
+        th = 2.0 * 3.141592653589793 * k / 128.0;
+        tx_s_i = $rtoi(20000.0 * $cos(th));
+        tx_s_q = $rtoi(20000.0 * $sin(th));
+        @(posedge l_clk);
+        rx_in_valid_i0 <= 1'b1; rx_in_data_i0 <= 16'sd600;
+        rx_in_valid_q0 <= 1'b1; rx_in_data_q0 <= 16'sd800;
+        tx_valid_i0    <= 1'b1; tx_in_data_i0 <= tx_s_i;
+        tx_valid_q0    <= 1'b1; tx_in_data_q0 <= tx_s_q;
+        @(posedge l_clk);
+        rx_in_valid_i0 <= 1'b0; rx_in_valid_q0 <= 1'b0;
+        tx_valid_i0    <= 1'b0; tx_valid_q0    <= 1'b0;
+        repeat (16) @(posedge l_clk); // +17: tx_out updated (RX+PWR also settled)
+        #0.2;
+        mag_out = $sqrt($itor($signed(tx_out_data_i0)) * $itor($signed(tx_out_data_i0)) +
+                        $itor($signed(tx_out_data_q0)) * $itor($signed(tx_out_data_q0)));
+        ph_in = $atan2($itor(tx_s_q), $itor(tx_s_i));
+        ph_out = $atan2($itor($signed(tx_out_data_q0)), $itor($signed(tx_out_data_i0)));
+        ph_err = ph_out - ph_in;
+        if (ph_err > 3.14159265) ph_err -= 2.0 * 3.14159265;
+        if (ph_err < -3.14159265) ph_err += 2.0 * 3.14159265;
+        if (ph_err < 0.0) ph_err = -ph_err;
+        ph_err = ph_err * 180.0 / 3.14159265;
+        if (ph_err > max_ph_err) max_ph_err = ph_err;
+        begin
+          real me;
+          me = (mag_out - 8192.0) / 8192.0;
+          if (me < 0.0) me = -me;
+          if (me > max_mag_err) max_mag_err = me;
+        end
+      end
+
+      wait_cdc();
+      exp_rx_pwr = 600.0 * 600.0 + 800.0 * 800.0; // 1,000,000
+      exp_tx_pwr = (8192.0 / 16.0) * (8192.0 / 16.0); // 512^2 = 262,144
+      axi_read(12'h03C, rdata, cyc); // RX_PWR_AVG
+      rel_rx = ($itor(rdata) - exp_rx_pwr) / exp_rx_pwr;
+      if (rel_rx < 0.0) rel_rx = -rel_rx;
+      if (rel_rx > 0.03) fail_msg($sformatf("TC-SIM-08 RX_PWR_AVG=%0d expected=%0d", rdata, $rtoi(exp_rx_pwr)));
+
+      axi_read(12'h040, rdata, cyc); // TX_PWR_AVG
+      rel_tx = ($itor(rdata) - exp_tx_pwr) / exp_tx_pwr;
+      if (rel_tx < 0.0) rel_tx = -rel_tx;
+      if (rel_tx > 0.05) fail_msg($sformatf("TC-SIM-08 TX_PWR_AVG=%0d expected~%0d", rdata, $rtoi(exp_tx_pwr)));
+
+      $display("INFO: TC-SIM-08 Polar CFR max_mag_err=%.2f%% max_ph_err=%.3f deg RX_PWR=%0d TX_PWR=%0d",
+               max_mag_err * 100.0, max_ph_err, $rtoi(exp_rx_pwr * (1.0 - rel_rx)), rdata);
+      if (max_mag_err > 0.04) fail_msg($sformatf("TC-SIM-08 Polar CFR mag err %.2f%% > 4%%", max_mag_err * 100.0));
+      if (max_ph_err > 0.20)  fail_msg($sformatf("TC-SIM-08 Polar CFR phase err %.3f deg > 0.2 deg", max_ph_err));
+      if (total_errors == sim08_errs) $display("PASS: TC-SIM-08 TX Polar Vector CFR & Power Telemetry");
+    end
+
     // Restore CTRL default before exit
     axi_write(12'h00C, 32'h00000083, 4'hF, cyc);
     wait_cdc();
 
     if (total_errors == 0) begin
-      $display("PASS: TC-SIM-01..05 ALL GATES PASSED");
+      $display("PASS: TC-SIM-01..08 ALL GATES PASSED");
       $finish;
     end else begin
       $display("FAIL: total_errors=%0d", total_errors);

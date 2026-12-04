@@ -29,10 +29,10 @@ else
 fi
 
 ver=$(rd32 0x04)
-if [[ "${ver^^}" == "0X00010001" ]]; then
-  pass "VERSION == 0x00010001 ($ver)"
+if [[ "${ver^^}" == "0X00020001" ]]; then
+  pass "VERSION == 0x00020001 ($ver)"
 else
-  fail "VERSION == 0x00010001 (got $ver)"
+  fail "VERSION == 0x00020001 (got $ver)"
 fi
 
 # RO immunity test
@@ -40,7 +40,7 @@ wr32 0x00 0xDEADBEEF
 wr32 0x04 0xCAFEBABE
 magic_after=$(rd32 0x00)
 ver_after=$(rd32 0x04)
-if [[ "${magic_after^^}" == "0X44464531" && "${ver_after^^}" == "0X00010001" ]]; then
+if [[ "${magic_after^^}" == "0X44464531" && "${ver_after^^}" == "0X00020001" ]]; then
   pass "RO registers immune to writes"
 else
   fail "RO register mutated ($magic_after / $ver_after)"
@@ -79,6 +79,20 @@ if (( rx2 != rx1 && tx2 != tx1 )); then
 else
   fail "sample counters static (RX $rx1->$rx2, TX $tx1->$tx2)"
 fi
+
+# RX_IQ_GAIN_PHS (0x44) RW test & power telemetry reads (0x3C, 0x40)
+orig_iq=$(rd32 0x44)
+wr32 0x44 0x12345678
+iq_rd=$(rd32 0x44)
+wr32 0x44 "$orig_iq"
+if [[ "${iq_rd^^}" == "0X12345678" ]]; then
+  pass "RX_IQ_GAIN_PHS RW readback == 0x12345678"
+else
+  fail "RX_IQ_GAIN_PHS RW readback (got $iq_rd)"
+fi
+rx_pwr=$(rd32 0x3C)
+tx_pwr=$(rd32 0x40)
+echo "info: RX_PWR_AVG=$rx_pwr TX_PWR_AVG=$tx_pwr"
 
 # STAT_CTRL clear pulse (clears clip/peak registers cleanly)
 wr32 0x18 0x00000001

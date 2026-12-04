@@ -55,23 +55,36 @@ done
 echo 0 > /sys/class/fpga_manager/fpga0/flags
 echo $REMOTE_NAME > /sys/class/fpga_manager/fpga0/firmware
 echo load_state=\$(cat /sys/class/fpga_manager/fpga0/state)
-# Rebind; ADC/DDS often return EAGAIN until the phy settles — retry with backoff.
-echo spi0.0 > /sys/bus/spi/drivers/ad9361/bind
+# Rebind in dependency order: DMAs first so cf_axi_adc/dds do not -EPROBE_DEFER,
+# then ad9361 phy, then DDS + ADC, verify cf-ad9361-lpc exists, and start iiod last.
+for d in 7c400000.dma 7c420000.dma; do
+  [ -e /sys/bus/platform/drivers/dma-axi-dmac/\$d ] || echo \$d > /sys/bus/platform/drivers/dma-axi-dmac/bind
+done
+[ -e /sys/bus/spi/drivers/ad9361/spi0.0 ] || echo spi0.0 > /sys/bus/spi/drivers/ad9361/bind
 sleep 2
 for i in 1 2 3 4 5 6; do
   [ -e /sys/bus/platform/drivers/cf_axi_dds/79024000.cf-ad9361-dds-core-lpc ] || \\
     echo 79024000.cf-ad9361-dds-core-lpc > /sys/bus/platform/drivers/cf_axi_dds/bind
   [ -e /sys/bus/platform/drivers/cf_axi_adc/79020000.cf-ad9361-lpc ] || \\
     echo 79020000.cf-ad9361-lpc > /sys/bus/platform/drivers/cf_axi_adc/bind
+  if [ -e /sys/bus/platform/drivers/cf_axi_dds/79024000.cf-ad9361-dds-core-lpc ] && \\
+     [ -e /sys/bus/platform/drivers/cf_axi_adc/79020000.cf-ad9361-lpc ]; then
+    break
+  fi
   sleep 1
 done
-for d in 7c400000.dma 7c420000.dma; do
-  [ -e /sys/bus/platform/drivers/dma-axi-dmac/\$d ] || echo \$d > /sys/bus/platform/drivers/dma-axi-dmac/bind
-done
+if ! grep -q cf-ad9361-lpc /sys/bus/iio/devices/iio:device*/name; then
+  echo 'ERROR: cf-ad9361-lpc not present before iiod restart — aborting before starting iiod' >&2
+  exit 1
+fi
 sleep 1
 killall iiod 2>/dev/null
 sleep 0.5
-iiod &
+if command -v start-stop-daemon >/dev/null 2>&1; then
+  start-stop-daemon -S -b -q -m -p /var/run/iiod.pid -x /usr/sbin/iiod -- -D >/dev/null 2>&1 </dev/null
+else
+  iiod -D >/dev/null 2>&1 </dev/null &
+fi
 sleep 1
 echo '== iio names =='
 for d in /sys/bus/iio/devices/iio:device*; do

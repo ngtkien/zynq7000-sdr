@@ -1,29 +1,37 @@
-# User DSP slot — `dfe_rf` profile (`@0x43C00000`)
+# User DSP slot — `dfe_rf` profile v2.0 (`@0x43C00000`)
 
-Reference for the `dfe_rf` profile implemented in `projects/fpga-platform/rtl/user_slot/`.
-It extends the PlutoSky 7020 `bypass` shell with a runtime-controllable RF front-end
-DSP slot spliced into AD9361 channel 0 on `l_clk`, controlled over AXI4-Lite at `0x43C00000`.
+Reference for the `dfe_rf` v2.0 profile (`VERSION = 0x00020001`) implemented in
+`projects/fpga-platform/rtl/user_slot/`. It extends the PlutoSky 7020 `bypass` shell with
+a runtime-controllable RF front-end DSP slot spliced into AD9361 channel 0 on `l_clk`,
+controlled over AXI4-Lite at `0x43C00000`.
 
 ## Architecture
 
 ```
-RX ch0: axi_ad9361/adc_{data,valid,enable}_{i0,q0}
+RX ch0: axi_ad9361/adc_{data,valid,enable}_{i0,q0} (12-bit signed @ l_clk)
           │
-          ▼
-     [ user_slot_0 ] ──> (bypass_d1 OR 1st-order shift IIR DC blocker) ──> rx_fir_decimator
-                         + peak / clip / DC-est / sample-count telemetry
+          ▼  (7 l_clk cycles latency when active, 1 cycle in bypass)
+     [ user_slot_0 ] ──> 1st-order shift IIR DC blocker (dfe_dc_blocker)
+                         ──> 2×2 Q2.14 RX IQ imbalance comp (dfe_iq_comp)
+                         ──> EWMA power meter (dfe_pwr_meter) + peak / clip telemetry
+                         ──> rx_fir_decimator
 
-TX ch0: tx_fir_interpolator/data_out_{0,1}
+TX ch0: tx_fir_interpolator/data_out_{0,1} (16-bit signed @ l_clk)
           │
-          ▼
-     [ user_slot_0 ] ──> (bypass_d1 OR symmetric 16-bit signed clipper) ──> axi_ad9361/dac_data_{i0,q0}
-                         + TX peak / clip / sample-count telemetry
+          ▼  (17 l_clk cycles latency when active, 1 cycle in bypass)
+     [ user_slot_0 ] ──> Polar vector CFR / hard clipper + smooth ramp/mute (dfe_tx_cfr_ramp)
+                         ──> EWMA power meter (dfe_pwr_meter) + TX peak / clip telemetry
+                         ──> axi_ad9361/dac_data_{i0,q0}
 
 Control: sys_ps7 M_AXI_GP0 @ 0x43C00000 (100 MHz, 4 KiB) <── closed-loop CDC ──> l_clk (up to 250 MHz)
 ```
 
-Out of reset (`CTRL = 0x00000083`), both `RX_BYPASS` and `TX_BYPASS` are enabled so the
-data plane is bit-exact with `bypass` until userspace explicitly turns DSP blocks on.
+Out of reset (`CTRL = 0x00000083`), both `RX_BYPASS` (`bit 0`) and `TX_BYPASS` (`bit 1`) are
+enabled so the data plane is bit-exact with `bypass` until userspace explicitly enables
+individual DSP blocks. Note: `dfe_rx_iq` uses `adc_valid_i0` as its pipeline advance strobe
+while `dfe_tx_cfr_ramp` and TX telemetry advance on `dac_valid_i0` (under `TX_BYPASS=0`,
+all TX sub-stages — Polar CFR or hard clip, smooth burst ramp/gate, and TX mute — run in
+series with constant 17-cycle pipeline latency).
 
 ## Closed-loop CDC & AXI hang immunity
 
@@ -42,13 +50,13 @@ data plane is bit-exact with `bypass` until userspace explicitly turns DSP block
 | Offset | Name | Access | Reset | Description |
 |---|---|---|---|---|
 | `0x00` | `MAGIC_ID` | RO | `0x44464531` | ASCII `"DFE1"` |
-| `0x04` | `VERSION` | RO | `0x00010001` | Major `0x0001`, profile `0x0001` (`dfe_rf`) |
+| `0x04` | `VERSION` | RO | `0x00020001` | Major `0x0002`, profile `0x0001` (`dfe_rf` v2.0) |
 | `0x08` | `SCRATCH` | RW | `0x00000000` | General-purpose 32-bit scratch register |
-| `0x0C` | `CTRL` | RW | `0x00000083` | `[0]` `RX_BYPASS`, `[1]` `TX_BYPASS`, `[2]` `RX_DC_EN`, `[3]` `TX_CLIP_EN`, `[7:4]` `RX_DC_SHIFT` (clamped `4..14`) |
-| `0x10` | `TX_CLIP_THRESH` | RW | `0x00007FF0` | `[14:0]` signed 16-bit symmetric TX clamp magnitude (`0..32767`) |
+| `0x0C` | `CTRL` | RW | `0x00000083` | `[0]` `RX_BYPASS`, `[1]` `TX_BYPASS`, `[2]` `RX_DC_EN`, `[3]` `TX_CLIP_EN`, `[7:4]` `RX_DC_SHIFT` (clamped `4..14`), `[8]` `RX_IQ_EN`, `[9]` `TX_CFR_MODE` (`1`=Polar vector CFR, `0`=hard component clip), `[10]` `TX_GATE_EN` (enable smooth TX ramp), `[11]` `TX_BURST_MUTE` (`1`=ramp down/mute when `TX_GATE_EN=1`) |
+| `0x10` | `TX_CLIP_THRESH` | RW | `0x00007FF0` | `[14:0]` signed 16-bit symmetric TX clamp / Polar magnitude limit (`0..32767`) |
 | `0x14` | `RX_CLIP_THRESH` | RW | `0x000007E0` | `[10:0]` 12-bit RX magnitude clip threshold (default `2016`) |
-| `0x18` | `STAT_CTRL` | WO | `0x00000000` | Write `[0]=1` to clear RX/TX peak and clip counters |
-| `0x1C` | `STATUS` | RO | `0x00000000` | `[0]` `l_clk_alive`, `[4:1]` `{tx_clip_en, rx_dc_en, tx_bypass, rx_bypass}`, `[5]` snapshot toggle |
+| `0x18` | `STAT_CTRL` | WO | `0x00000000` | Write `[0]=1` to clear RX/TX peak, clip, and EWMA power accumulators |
+| `0x1C` | `STATUS` | RO | `0x00000000` | `[0]` `l_clk_alive`, `[4:1]` `CTRL[3:0]`, `[5]` snapshot toggle, `[6]` `cfg_busy`, `[10:7]` `CTRL[11:8]` |
 | `0x20` | `RX_PEAK` | RO | `0x00000000` | `{rx_peak_q[15:0], rx_peak_i[15:0]}` |
 | `0x24` | `RX_CLIP_CNT` | RO | `0x00000000` | Saturating RX clip event counter |
 | `0x28` | `TX_PEAK` | RO | `0x00000000` | `{tx_peak_q[15:0], tx_peak_i[15:0]}` |
@@ -56,24 +64,40 @@ data plane is bit-exact with `bypass` until userspace explicitly turns DSP block
 | `0x30` | `RX_DC_EST` | RO | `0x00000000` | `{rx_dc_q[15:0], rx_dc_i[15:0]}` (sign-extended 12-bit DC estimate) |
 | `0x34` | `RX_SAMPLE_CNT` | RO | `0x00000000` | Free-running RX valid sample counter |
 | `0x38` | `TX_SAMPLE_CNT` | RO | `0x00000000` | Free-running TX valid sample counter |
+| `0x3C` | `RX_PWR_AVG` | RO | `0x00000000` | `[31:0]` unsigned EWMA of `I^2 + Q^2` at RX output (12-bit ADC scale, full-scale `~2 * 2047^2`) |
+| `0x40` | `TX_PWR_AVG` | RO | `0x00000000` | `[31:0]` unsigned EWMA of `I^2 + Q^2` at TX input/output `(I>>>4)^2 + (Q>>>4)^2` |
+| `0x44` | `RX_IQ_GAIN_PHS` | RW | `0x00004000` | `{rx_iq_phase_c[15:0], rx_iq_gain_i[15:0]}` signed Q2.14 (`0x4000` = `1.0`) |
+| `0x48` | `RX_IQ_GAIN_Q` | RW | `0x00004000` | `[15:0]` signed Q2.14 `rx_iq_gain_q` (`0x4000` = `1.0`) |
+| `0x4C` | `TX_RAMP_STEP` | RW | `0x00000100` | `[15:0]` Q0.14 envelope ramp step per `dac_valid` (`256` = 64-sample ramp) |
 
-## Build and quick CLI usage
+## Build and quick CLI / GUI usage
 
 ```bash
-# 1. Tier-1 RTL simulation (TC-SIM-01..05)
+# 1. Tier-1 RTL simulation (TC-SIM-01..08)
 projects/fpga-platform/tests/sim/run-sim.sh
 
-# 2. Full Vivado 2026.1 synthesis + implementation for dfe_rf
-projects/fpga-platform/scripts/build.sh plutosky_7020 dfe_rf
+# 2. Full Vivado 2026.1 synthesis + implementation + boot.bin for dfe_rf
+projects/fpga-platform/scripts/build.sh plutosky_7020 dfe_rf && \
+  projects/fpga-platform/scripts/package-boot.sh \
+    output/fpga-platform/plutosky_7020-dfe_rf \
+    output/fpga-platform/plutosky_7020-dfe_rf/release
 
 # 3. Runtime-load onto board via FPGA manager
 BOARD_IP=192.168.5.200 projects/fpga-platform/scripts/load-bypass-fpga.sh \
   output/fpga-platform/plutosky_7020-dfe_rf/release/system_top.bit.bin
 
-# 4. Run CSR selftest and read/control via devmem on the board
+# 4. Run CSR selftest and A/B DSP hardware test on the board
 BOARD_IP=192.168.5.200 projects/fpga-platform/tests/hw/tc-hw-07-csr-selftest.sh
-# Enable RX DC blocker (shift=6, RX_BYPASS=0, TX_BYPASS=1):
-#   devmem 0x43C0000C 32 0x00000066
-# Return to bit-exact bypass:
-#   devmem 0x43C0000C 32 0x00000083
+python3 projects/fpga-platform/tests/hw/tc-hw-dfe-dsp.py --board-ip 192.168.5.200
+
+# 5. Live telemetry & control in stage_monitor.py
+#    Open the "FPGA & RF HW" tab in projects/ofdm-link/rf-demos/live-video/stage_monitor.py
+#
+# Quick devmem examples:
+#   Enable RX DC blocker + RX IQ comp (shift=6, RX_BYPASS=0, TX_BYPASS=1):
+#     devmem 0x43C0000C 32 0x00000166
+#   Enable TX Polar CFR + Smooth Ramp (TX_BYPASS=0, TX_CLIP_EN=1, TX_CFR_MODE=1, TX_GATE_EN=1):
+#     devmem 0x43C0000C 32 0x00000689
+#   Return to bit-exact bypass:
+#     devmem 0x43C0000C 32 0x00000083
 ```
