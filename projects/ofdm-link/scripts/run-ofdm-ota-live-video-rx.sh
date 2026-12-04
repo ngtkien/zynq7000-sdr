@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Launch 2-board hybrid FPGA+Host OFDM 720p MJPEG RX GUI on PlutoSky (.201 default).
+# Launch 2-board hybrid FPGA+Host OFDM 720p MJPEG RX GUI on PlutoSky (.200 default via bench-env.sh).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OTA_DIR="$ROOT/rf-demos/ofdm-ota"
-[[ -f "$ROOT/scripts/lib/bench-env.sh" ]] && { source "$ROOT/scripts/lib/bench-env.sh"; ofdm_load_bench_env "$ROOT"; }
+source "$ROOT/scripts/lib/bench-env.sh"
+ofdm_load_bench_env "$ROOT"
 if [[ -f "$ROOT/scripts/lib/linux-gui-env.sh" ]]; then
   source "$ROOT/scripts/lib/linux-gui-env.sh"
   ofdm_detect_linux_gui
 fi
 
-RX_IP="${RX_IP:-192.168.5.201}"
+RX_IP="${RX_IP:-${RX_URI#ip:}}"
 SAMPLE_RATE="${OFDM_SAMPLE_RATE:-20000000}"
 FREQ_HZ="${OFDM_FREQ_HZ:-2495000000}"
 RATE_MBPS="${OFDM_RATE_MBPS:-24}"

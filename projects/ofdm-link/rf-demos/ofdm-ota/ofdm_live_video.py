@@ -70,6 +70,9 @@ OVID_FEC = 2
 OVID_HDR = struct.Struct('!4sBBHIIHH')  # 20 bytes
 VIDEO_CHUNK_BYTES = 1176  # 20 + 1176 + 4 FCS = 1200B PSDU
 FIXED_VIDEO_PAYLOAD = 20 + VIDEO_CHUNK_BYTES  # 1196B
+MAX_OVID_CHUNKS = 128
+MAX_OVID_FRAMED_BYTES = MAX_OVID_CHUNKS * VIDEO_CHUNK_BYTES  # 150,528B
+MAX_OVID_JPEG_BYTES = MAX_OVID_FRAMED_BYTES - 4  # 150,524B
 DEFAULT_FEC_RATIO = 0.16
 
 _SAMPLES_MP4 = Path(__file__).resolve().parents[3] / 'samples' / 'sample.mp4'
@@ -81,6 +84,8 @@ def packetize_jpeg(jpeg_bytes: bytes, session_id: int, frame_seq: int, use_fec: 
     """Split a JPEG frame into fixed-length OVID payloads + GF(256) Cauchy MDS FEC."""
     frame_crc = zlib.crc32(jpeg_bytes) & 0xFFFFFFFF
     k_chunks = max(1, (len(jpeg_bytes) + VIDEO_CHUNK_BYTES - 1) // VIDEO_CHUNK_BYTES)
+    if k_chunks > MAX_OVID_CHUNKS:
+        raise ValueError(f'OVID payload too large: {len(jpeg_bytes)} B requires k={k_chunks} > {MAX_OVID_CHUNKS}')
     m_parity = max(4, int(math.ceil(k_chunks * fec_ratio))) if use_fec else 0
     if k_chunks + m_parity > 255:
         m_parity = max(0, 255 - k_chunks)
@@ -112,6 +117,55 @@ def encode_jpeg_frame_payload(jpeg_bytes: bytes) -> bytes:
     return struct.pack('!I', len(jpeg_bytes)) + jpeg_bytes
 
 
+def encode_capped_jpeg(
+    im: Image.Image,
+    target_quality: int = 80,
+    max_bytes: int = MAX_OVID_JPEG_BYTES,
+) -> bytes:
+    """JPEG-encode *im*, adapting quality/scale so OVID k <= 128 always holds."""
+    def _encode(img: Image.Image, q: int) -> bytes:
+        buf = io.BytesIO()
+        img.save(buf, format='JPEG', quality=int(q), optimize=True)
+        return buf.getvalue()
+
+    q_init = max(1, min(98, int(target_quality)))
+    data = _encode(im, q_init)
+    if len(data) <= max_bytes:
+        return data
+
+    # Binary search JPEG quality down to 1 before considering downscaling
+    lo, hi = 1, q_init - 1
+    best = None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        cand = _encode(im, mid)
+        if len(cand) <= max_bytes:
+            best = cand
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    if best is not None:
+        return best
+
+    # Fallback for incompressible frames: downscale progressively until size <= max_bytes
+    w, h = im.size
+    for scale in (0.75, 0.5, 0.35, 0.25, 0.15):
+        nw, nh = max(64, int(round(w * scale))), max(36, int(round(h * scale)))
+        scaled = im.resize((nw, nh), _PIL_LANCZOS)
+        lo, hi = 1, min(60, q_init)
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            cand = _encode(scaled, mid)
+            if len(cand) <= max_bytes:
+                best = cand
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        if best is not None:
+            return best
+    return _encode(im.resize((64, 36), _PIL_LANCZOS), 1)
+
+
 class VideoFrameAssembler:
     """Reassembles OVID video + GF(256) Cauchy MDS erasure chunks into verified JPEGs."""
 
@@ -131,7 +185,7 @@ class VideoFrameAssembler:
         if len(payload) < OVID_HDR.size + VIDEO_CHUNK_BYTES:
             return None
         magic, ptype, m_parity, sess, fseq, fcrc, cidx, k_cnt = OVID_HDR.unpack_from(payload, 0)
-        if magic != OVID_MAGIC or k_cnt == 0 or k_cnt > 128:
+        if magic != OVID_MAGIC or k_cnt == 0 or k_cnt > MAX_OVID_CHUNKS:
             return None
 
         if self.session is None:
@@ -263,9 +317,7 @@ class MjpegVideoSource:
             arr[260:460, bx:bx + 160] = [255, 220, 40]
             im = Image.fromarray(arr, mode='RGB')
         self._frame_idx += 1
-        buf = io.BytesIO()
-        im.save(buf, format='JPEG', quality=int(self.quality), optimize=True)
-        return buf.getvalue()
+        return encode_capped_jpeg(im, self.quality)
 
     def close(self):
         proc = self._proc
@@ -293,8 +345,8 @@ class OfdmVideoEngine:
     def __init__(
         self,
         role: str = 'both',
-        tx_ip: str = '192.168.5.200',
-        rx_ip: str = '192.168.5.201',
+        tx_ip: str = link.DEFAULT_TX_IP,
+        rx_ip: str = link.DEFAULT_RX_IP,
         sample_rate: int = 10_000_000,
         freq_hz: float = 2.45e9,
         rate_mbps: int = 24,
@@ -397,43 +449,47 @@ class OfdmVideoEngine:
 
     def start(self):
         self.stop_ev.clear()
-
-        if self.role in ('rx', 'both'):
-            self.rx = link.OfdmBurstRx(
-                board_ip=self.rx_ip,
-                sample_rate=self.sample_rate,
-                freq_hz=self.freq_hz,
-                rx_gain_db=self.rx_gain_db,
-                gain_mode=self.gain_mode,
-                pre_ltf_samples=self.pre_ltf,
-                frame_samples=self.frame_samples,
-                rx_buf_samples=self.rx_buf_samples,
-            )
-            t_rx_io = threading.Thread(target=self._rx_io_loop, name='rx-io', daemon=True)
-            t_rx_dec = threading.Thread(target=self._rx_decode_loop, name='rx-dec', daemon=True)
-            self._threads.extend([t_rx_io, t_rx_dec])
-            t_rx_io.start()
-            t_rx_dec.start()
-
-        if self.role in ('tx', 'both'):
-            self.tx = link.OfdmBurstTx(
-                board_ip=self.tx_ip,
-                sample_rate=self.sample_rate,
-                freq_hz=self.freq_hz,
-                tx_atten_db=self.tx_atten_db,
-                tx_buf_samples=63488,
-            )
-            self.source = MjpegVideoSource(
-                self.video_path, width=1280, height=720, fps=self.target_fps, quality=self.jpeg_quality
-            )
-            self.source.start()
-            t_enc = threading.Thread(target=self._tx_encode_loop, daemon=True)
-            t_tx = threading.Thread(target=self._tx_radio_loop, daemon=True)
-            self._threads.extend([t_enc, t_tx])
-            t_enc.start()
-            t_tx.start()
-
+        self._threads.clear()
         self.start_ts = time.monotonic()
+
+        try:
+            if self.role in ('rx', 'both'):
+                self.rx = link.OfdmBurstRx(
+                    board_ip=self.rx_ip,
+                    sample_rate=self.sample_rate,
+                    freq_hz=self.freq_hz,
+                    rx_gain_db=self.rx_gain_db,
+                    gain_mode=self.gain_mode,
+                    pre_ltf_samples=self.pre_ltf,
+                    frame_samples=self.frame_samples,
+                    rx_buf_samples=self.rx_buf_samples,
+                )
+                t_rx_io = threading.Thread(target=self._rx_io_loop, name='rx-io', daemon=True)
+                t_rx_dec = threading.Thread(target=self._rx_decode_loop, name='rx-dec', daemon=True)
+                self._threads.extend([t_rx_io, t_rx_dec])
+                t_rx_io.start()
+                t_rx_dec.start()
+
+            if self.role in ('tx', 'both'):
+                self.tx = link.OfdmBurstTx(
+                    board_ip=self.tx_ip,
+                    sample_rate=self.sample_rate,
+                    freq_hz=self.freq_hz,
+                    tx_atten_db=self.tx_atten_db,
+                    tx_buf_samples=63488,
+                )
+                self.source = MjpegVideoSource(
+                    self.video_path, width=1280, height=720, fps=self.target_fps, quality=self.jpeg_quality
+                )
+                self.source.start()
+                t_enc = threading.Thread(target=self._tx_encode_loop, name='tx-enc', daemon=True)
+                t_tx = threading.Thread(target=self._tx_radio_loop, name='tx-radio', daemon=True)
+                self._threads.extend([t_enc, t_tx])
+                t_enc.start()
+                t_tx.start()
+        except Exception:
+            self.stop()
+            raise
 
     def _tx_encode_loop(self):
         session_id = int(time.time()) & 0xFFFF
@@ -579,6 +635,8 @@ class OfdmVideoEngine:
                 eq_rate = int(res.get('rate', self.rate_mbps))
                 self._last_rx_snap_ts = now
 
+            cb = None
+            cb_args = None
             with self._lock:
                 self.cfos.append(tag['cfo_hz'])
                 if res.get('fcs_ok'):
@@ -603,9 +661,15 @@ class OfdmVideoEngine:
                         self.last_rx_seq = fseq
                         self.rx_frame_times.append(time.monotonic())
                         if self.on_frame_cb is not None:
-                            self.on_frame_cb(fseq, jpeg)
+                            cb = self.on_frame_cb
+                            cb_args = (fseq, jpeg)
                 else:
                     self.rx_bad_fcs += 1
+            if cb is not None:
+                try:
+                    cb(*cb_args)
+                except Exception as exc:
+                    print(f'[RX] on_frame_cb error: {exc}', file=sys.stderr, flush=True)
 
     def get_stats(self, include_dsp: bool = True) -> dict:
         now = time.monotonic()
@@ -653,6 +717,12 @@ class OfdmVideoEngine:
                 out['tx_wave'] = self.last_tx_wave.copy() if self.last_tx_wave is not None else None
                 out['tx_spec_db'] = self.last_tx_spec_db.copy() if self.last_tx_spec_db is not None else None
                 out['tx_rate_active'] = self.last_tx_rate
+                out['last_rx_jpeg'] = self.last_rx_jpeg
+                out['last_rx_seq'] = self.last_rx_seq
+                out['last_tx_jpeg'] = self.last_tx_jpeg
+                out['last_tx_seq'] = self.last_tx_seq
+                out['jpeg_quality'] = self.jpeg_quality
+                out['tx_atten_db'] = self.tx_atten_db
             return out
 
     def stop(self):
@@ -1066,6 +1136,9 @@ def create_ofdm_window(args, shared_engine=None):
             self.csr.close()
 
     class MainWindow(QtWidgets.QMainWindow):
+        _start_done = QtCore.pyqtSignal(int, object, object)
+        _stop_done = QtCore.pyqtSignal(int, object)
+
         def __init__(self, engine=None):
             super().__init__()
             role_titles = {
@@ -1078,6 +1151,12 @@ def create_ofdm_window(args, shared_engine=None):
             self.setStyleSheet('QMainWindow { background:#090d14; color:#e2e8f0; }')
             self.engine = engine
             self._owns_engine = (engine is None)
+            self._link_state = 'running' if engine is not None else 'idle'
+            self._op_seq = 0
+            self._closing = False
+            self._lifecycle_thread = None
+            self._start_done.connect(self._on_start_done)
+            self._stop_done.connect(self._on_stop_done)
             self._ctrl_q = queue.Queue()
             self._ctrl_stop = threading.Event()
             self._ctrl_thread = threading.Thread(target=self._ctrl_worker, name='rf-ctrl', daemon=True)
@@ -1240,7 +1319,7 @@ def create_ofdm_window(args, shared_engine=None):
             self.csr_title_lbl = QtWidgets.QLabel(f'Board {csr_ip} @ 0x{link.CSR_BASE:08X} (1 Hz poll)')
             self.csr_title_lbl.setStyleSheet('font-family:monospace; font-size:11px; color:#93c5fd; font-weight:700;')
             self.clear_csr_btn = QtWidgets.QPushButton('Clear Stats')
-            self.clear_csr_btn.clicked.connect(self.csr_poller.request_clear)
+            self.clear_csr_btn.clicked.connect(self._on_clear_csr)
             csr_hdr.addWidget(self.csr_title_lbl, 1)
             csr_hdr.addWidget(self.clear_csr_btn)
             t3_lay.addLayout(csr_hdr)
@@ -1289,76 +1368,190 @@ def create_ofdm_window(args, shared_engine=None):
                 for f_call, v_arg in latest.items():
                     try:
                         f_call(v_arg)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        print(f'[CTRL] worker error: {exc}', file=sys.stderr, flush=True)
+
+        def _on_clear_csr(self):
+            try:
+                self.csr_poller.request_clear()
+            except Exception as exc:
+                print(f'[UI] clear CSR error: {exc}', file=sys.stderr, flush=True)
 
         def _on_rate_changed(self, _idx):
-            rate = int(self.rate_cb.currentData())
-            if self.engine is not None:
-                self._ctrl_q.put((self.engine.set_rate_mbps, rate))
+            try:
+                rate = int(self.rate_cb.currentData())
+                if self.engine is not None:
+                    self._ctrl_q.put((self.engine.set_rate_mbps, rate))
+            except Exception as exc:
+                print(f'[UI] rate change error: {exc}', file=sys.stderr, flush=True)
 
         def _on_tx_atten_changed(self, val: int):
-            if self.atten_lbl is not None:
-                self.atten_lbl.setText(f'{val} dB')
-            if self.engine is not None:
-                self._ctrl_q.put((self.engine.set_tx_atten, float(val)))
+            try:
+                if self.atten_lbl is not None:
+                    self.atten_lbl.setText(f'{val} dB')
+                if self.engine is not None:
+                    self._ctrl_q.put((self.engine.set_tx_atten, float(val)))
+            except Exception as exc:
+                print(f'[UI] tx atten change error: {exc}', file=sys.stderr, flush=True)
 
         def _on_quality_changed(self, val: int):
-            if self.qual_lbl is not None:
-                self.qual_lbl.setText(f'Q={val}')
-            if self.engine is not None:
-                self._ctrl_q.put((self.engine.set_jpeg_quality, int(val)))
+            try:
+                if self.qual_lbl is not None:
+                    self.qual_lbl.setText(f'Q={val}')
+                if self.engine is not None:
+                    self._ctrl_q.put((self.engine.set_jpeg_quality, int(val)))
+            except Exception as exc:
+                print(f'[UI] quality change error: {exc}', file=sys.stderr, flush=True)
 
         def _on_rx_gain_changed(self, val: int):
-            if self.agc_chk is not None and not self.agc_chk.isChecked():
-                self.gain_lbl.setText(f'{val} dB')
-                if self.engine is not None:
-                    self._ctrl_q.put((lambda g: self.engine.set_rx_gain(g, 'manual'), float(val)))
+            try:
+                if self.agc_chk is not None and not self.agc_chk.isChecked():
+                    self.gain_lbl.setText(f'{val} dB')
+                    if self.engine is not None:
+                        self._ctrl_q.put((lambda g: self.engine.set_rx_gain(g, 'manual'), float(val)))
+            except Exception as exc:
+                print(f'[UI] rx gain change error: {exc}', file=sys.stderr, flush=True)
 
         def _on_agc_toggled(self, checked: bool):
-            mode = 'slow_attack' if checked else 'manual'
-            g = float(self.gain_slider.value()) if self.gain_slider is not None else float(args.rx_gain)
-            if self.gain_slider is not None:
-                self.gain_slider.setEnabled(not checked)
-            if self.gain_lbl is not None:
-                self.gain_lbl.setText('AGC' if checked else f'{int(round(g))} dB')
-            if self.engine is not None:
-                self._ctrl_q.put((lambda m: self.engine.set_rx_gain(g, m), mode))
+            try:
+                mode = 'slow_attack' if checked else 'manual'
+                g = float(self.gain_slider.value()) if self.gain_slider is not None else float(args.rx_gain)
+                if self.gain_slider is not None:
+                    self.gain_slider.setEnabled(not checked)
+                if self.gain_lbl is not None:
+                    self.gain_lbl.setText('AGC' if checked else f'{int(round(g))} dB')
+                if self.engine is not None:
+                    self._ctrl_q.put((lambda m: self.engine.set_rx_gain(g, m), mode))
+            except Exception as exc:
+                print(f'[UI] AGC toggle error: {exc}', file=sys.stderr, flush=True)
 
         def start_link(self):
-            if self.engine is not None or not self._owns_engine:
-                return
-            rate = int(self.rate_cb.currentData())
-            tx_att = float(self.atten_slider.value()) if self.atten_slider is not None else float(args.tx_atten)
-            qual = int(self.qual_slider.value()) if self.qual_slider is not None else int(args.quality)
-            rx_gain = float(self.gain_slider.value()) if self.gain_slider is not None else float(args.rx_gain)
-            g_mode = 'slow_attack' if (self.agc_chk is not None and self.agc_chk.isChecked()) else args.gain_mode
-            self.engine = OfdmVideoEngine(
-                role=args.role,
-                tx_ip=args.tx_ip,
-                rx_ip=args.rx_ip,
-                sample_rate=args.sample_rate,
-                freq_hz=args.freq,
-                rate_mbps=rate,
-                tx_atten_db=tx_att,
-                rx_gain_db=rx_gain,
-                gain_mode=g_mode,
-                video_path=args.video_file,
-                target_fps=args.fps,
-                jpeg_quality=qual,
-                fec_ratio=args.fec_ratio,
-            )
-            self.engine.start()
-            self.start_btn.setEnabled(False)
-            self.stop_btn.setEnabled(True)
+            try:
+                if self._link_state != 'idle' or self.engine is not None or not self._owns_engine:
+                    return
+                rate = int(self.rate_cb.currentData())
+                tx_att = float(self.atten_slider.value()) if self.atten_slider is not None else float(args.tx_atten)
+                qual = int(self.qual_slider.value()) if self.qual_slider is not None else int(args.quality)
+                rx_gain = float(self.gain_slider.value()) if self.gain_slider is not None else float(args.rx_gain)
+                g_mode = 'slow_attack' if (self.agc_chk is not None and self.agc_chk.isChecked()) else args.gain_mode
+                eng = OfdmVideoEngine(
+                    role=args.role,
+                    tx_ip=args.tx_ip,
+                    rx_ip=args.rx_ip,
+                    sample_rate=args.sample_rate,
+                    freq_hz=args.freq,
+                    rate_mbps=rate,
+                    tx_atten_db=tx_att,
+                    rx_gain_db=rx_gain,
+                    gain_mode=g_mode,
+                    video_path=args.video_file,
+                    target_fps=args.fps,
+                    jpeg_quality=qual,
+                    fec_ratio=args.fec_ratio,
+                )
+                self._link_state = 'starting'
+                self._op_seq += 1
+                op_id = self._op_seq
+                self.start_btn.setEnabled(False)
+                self.stop_btn.setEnabled(False)
+                self.stats_lbl.setText('Starting OFDM link...')
+
+                def _bg_start():
+                    err = None
+                    try:
+                        eng.start()
+                    except Exception as exc:
+                        err = str(exc)
+                        try:
+                            eng.stop()
+                        except Exception:
+                            pass
+                    self._start_done.emit(op_id, None if err else eng, err)
+
+                th = threading.Thread(target=_bg_start, name='link-start', daemon=True)
+                self._lifecycle_thread = th
+                th.start()
+            except Exception as exc:
+                self._link_state = 'idle'
+                self.start_btn.setEnabled(True)
+                self.stop_btn.setEnabled(False)
+                self.stats_lbl.setText(f'Start error: {exc}')
+                print(f'[UI] start_link error: {exc}', file=sys.stderr, flush=True)
+
+        def _on_start_done(self, op_id: int, eng, err):
+            try:
+                if err is not None or eng is None:
+                    self._link_state = 'idle'
+                    self.start_btn.setEnabled(not self._closing)
+                    self.stop_btn.setEnabled(False)
+                    self.stats_lbl.setText(f'Start failed: {err}')
+                    print(f'[UI] engine start failed: {err}', file=sys.stderr, flush=True)
+                    return
+                if self._closing or op_id != self._op_seq:
+                    def _bg_abort():
+                        try:
+                            eng.stop()
+                        except Exception:
+                            pass
+                    th = threading.Thread(target=_bg_abort, name='link-abort', daemon=True)
+                    self._lifecycle_thread = th
+                    th.start()
+                    return
+                self.engine = eng
+                self._link_state = 'running'
+                self.start_btn.setEnabled(False)
+                self.stop_btn.setEnabled(True)
+            except Exception as exc:
+                print(f'[UI] _on_start_done error: {exc}', file=sys.stderr, flush=True)
 
         def stop_link(self):
-            if self.engine is not None:
-                if self._owns_engine:
-                    self.engine.stop()
+            try:
+                if not self._owns_engine:
+                    self.engine = None
+                    self._link_state = 'idle'
+                    self.start_btn.setEnabled(True)
+                    self.stop_btn.setEnabled(False)
+                    return
+                if self._link_state != 'running' or self.engine is None:
+                    return
+                eng = self.engine
                 self.engine = None
-            self.start_btn.setEnabled(True)
-            self.stop_btn.setEnabled(False)
+                self._link_state = 'stopping'
+                self._op_seq += 1
+                op_id = self._op_seq
+                self.start_btn.setEnabled(False)
+                self.stop_btn.setEnabled(False)
+                self.stats_lbl.setText('Stopping OFDM link...')
+
+                def _bg_stop():
+                    err = None
+                    try:
+                        eng.stop()
+                    except Exception as exc:
+                        err = str(exc)
+                    self._stop_done.emit(op_id, err)
+
+                th = threading.Thread(target=_bg_stop, name='link-stop', daemon=True)
+                self._lifecycle_thread = th
+                th.start()
+            except Exception as exc:
+                self._link_state = 'idle'
+                self.start_btn.setEnabled(True)
+                self.stop_btn.setEnabled(False)
+                print(f'[UI] stop_link error: {exc}', file=sys.stderr, flush=True)
+
+        def _on_stop_done(self, _op_id: int, err):
+            try:
+                self._link_state = 'idle'
+                self.start_btn.setEnabled(not self._closing)
+                self.stop_btn.setEnabled(False)
+                if err:
+                    self.stats_lbl.setText(f'Stop warning: {err}')
+                    print(f'[UI] engine stop error: {err}', file=sys.stderr, flush=True)
+                else:
+                    self.stats_lbl.setText('Idle')
+            except Exception as exc:
+                print(f'[UI] _on_stop_done error: {exc}', file=sys.stderr, flush=True)
 
         def _update_csr_tab(self):
             snap, err = self.csr_poller.get_snapshot()
@@ -1388,74 +1581,89 @@ def create_ofdm_window(args, shared_engine=None):
             )
 
         def _poll_ui(self):
-            self._update_csr_tab()
-            if self.engine is None:
-                return
-            st = self.engine.get_stats(include_dsp=True)
+            try:
+                self._update_csr_tab()
+                if self.engine is None:
+                    return
+                st = self.engine.get_stats(include_dsp=True)
 
-            if args.role in ('rx', 'both'):
-                if self.const_w is not None and st['eq_pts'] is not None:
-                    self.const_w.set_snapshot(st['eq_pts'], st['eq_rate_mbps'], st['mean_evm_pct'])
-                if self.ch_spec_w is not None and (st['rx_ch_db'] is not None or st['rx_spec_db'] is not None):
-                    self.ch_spec_w.set_snapshot(st['rx_ch_db'], st['rx_spec_db'])
-                if self.engine.last_rx_jpeg is not None and self.engine.last_rx_seq != self._last_seq_shown:
-                    self._last_seq_shown = self.engine.last_rx_seq
-                    self.video_w.set_jpeg(self.engine.last_rx_jpeg, self._last_seq_shown)
-                self.video_bar_lbl.setText(
-                    f"RX 1280x720 | Seq #{self._last_seq_shown} | {st['rx_fps_inst']:.1f} fps | "
-                    f"EVM {st['mean_evm_pct']:.1f}% | {st['goodput_mbps']:.2f} Mbps"
-                )
-            else:
-                if self.tx_spec_w is not None and st['tx_spec_db'] is not None:
-                    self.tx_spec_w.set_spectrum(st['tx_spec_db'])
-                if self.tx_wave_w is not None and st['tx_wave'] is not None:
-                    self.tx_wave_w.set_waveform(st['tx_wave'])
-                if self.engine.last_tx_jpeg is not None and self.engine.last_tx_seq != self._last_seq_shown:
-                    self._last_seq_shown = self.engine.last_tx_seq
-                    self.video_w.set_jpeg(self.engine.last_tx_jpeg, self._last_seq_shown)
-                self.video_bar_lbl.setText(
-                    f"TX PREVIEW 1280x720 | Seq #{self._last_seq_shown} | {st['tx_fps_inst']:.1f} fps | "
-                    f"{st['rate_mbps']} Mbps | Q={self.engine.jpeg_quality}"
-                )
-
-            self.stats_lbl.setText(
-                f"Role      : {args.role.upper()} | Elapsed {st['elapsed_s']:.1f}s\n"
-                f"RF / Rate : {args.freq/1e9:.3f} GHz | {st['rate_mbps']} Mbps @ {st['sample_rate_hz']/1e6:.0f} MSPS\n"
-                f"TX Frames : {st['tx_frames']:,} ({st['tx_fps_inst']:.1f} fps | {st['tx_goodput_mbps']:.2f} Mbps)\n"
-                f"RX Frames : {st['rx_frames_ok']:,} ({st['rx_fps_inst']:.1f} fps | drop {st['rx_frames_dropped']})\n"
-                f"GF(256)FEC: {st['rx_fec_recoveries']:,} pkt recoveries\n"
-                f"Pkt OK/Bad: {st['rx_packets_ok']:,} / {st['rx_bad_fcs']:,} (PER {st['per']:.4f})\n"
-                f"EVM / CFO : {st['mean_evm_pct']:.2f}% ({st['mean_evm_db']:.1f} dB) | {st['mean_cfo_hz']:+.1f} Hz\n"
-                f"Decode    : {st['mean_decode_ms']:.3f} ms | RX Goodput {st['goodput_mbps']:.2f} Mbps"
-            )
-
-            now = time.monotonic()
-            if now - self._last_hb_ts >= 2.0:
-                self._last_hb_ts = now
-                if args.role == 'tx':
-                    print(
-                        f'[GUI TX] t={st["elapsed_s"]:5.1f}s rate={st["rate_mbps"]}Mbps '
-                        f'frames={st["tx_frames"]} ({st["tx_fps_inst"]:.1f} fps) '
-                        f'q={self.engine.jpeg_quality} atten={self.engine.tx_atten_db:.1f}dB '
-                        f'goodput={st["tx_goodput_mbps"]:.2f}Mbps',
-                        flush=True,
+                if args.role in ('rx', 'both'):
+                    if self.const_w is not None and st['eq_pts'] is not None:
+                        self.const_w.set_snapshot(st['eq_pts'], st['eq_rate_mbps'], st['mean_evm_pct'])
+                    if self.ch_spec_w is not None and (st['rx_ch_db'] is not None or st['rx_spec_db'] is not None):
+                        self.ch_spec_w.set_snapshot(st['rx_ch_db'], st['rx_spec_db'])
+                    if st['last_rx_jpeg'] is not None and st['last_rx_seq'] != self._last_seq_shown:
+                        self._last_seq_shown = st['last_rx_seq']
+                        self.video_w.set_jpeg(st['last_rx_jpeg'], self._last_seq_shown)
+                    self.video_bar_lbl.setText(
+                        f"RX 1280x720 | Seq #{self._last_seq_shown} | {st['rx_fps_inst']:.1f} fps | "
+                        f"EVM {st['mean_evm_pct']:.1f}% | {st['goodput_mbps']:.2f} Mbps"
                     )
                 else:
-                    print(
-                        f'[GUI RX] t={st["elapsed_s"]:5.1f}s rate={st["rate_mbps"]}Mbps '
-                        f'rx={st["rx_frames_ok"]} ({st["rx_fps_inst"]:.1f} fps) '
-                        f'pkt={st["rx_packets_ok"]}/{st["rx_bad_fcs"]} evm={st["mean_evm_pct"]:.2f}% '
-                        f'cfo={st["mean_cfo_hz"]:.1f}Hz goodput={st["goodput_mbps"]:.2f}Mbps',
-                        flush=True,
+                    if self.tx_spec_w is not None and st['tx_spec_db'] is not None:
+                        self.tx_spec_w.set_spectrum(st['tx_spec_db'])
+                    if self.tx_wave_w is not None and st['tx_wave'] is not None:
+                        self.tx_wave_w.set_waveform(st['tx_wave'])
+                    if st['last_tx_jpeg'] is not None and st['last_tx_seq'] != self._last_seq_shown:
+                        self._last_seq_shown = st['last_tx_seq']
+                        self.video_w.set_jpeg(st['last_tx_jpeg'], self._last_seq_shown)
+                    self.video_bar_lbl.setText(
+                        f"TX PREVIEW 1280x720 | Seq #{self._last_seq_shown} | {st['tx_fps_inst']:.1f} fps | "
+                        f"{st['rate_mbps']} Mbps | Q={st['jpeg_quality']}"
                     )
 
+                self.stats_lbl.setText(
+                    f"Role      : {args.role.upper()} | Elapsed {st['elapsed_s']:.1f}s\n"
+                    f"RF / Rate : {args.freq/1e9:.3f} GHz | {st['rate_mbps']} Mbps @ {st['sample_rate_hz']/1e6:.0f} MSPS\n"
+                    f"TX Frames : {st['tx_frames']:,} ({st['tx_fps_inst']:.1f} fps | {st['tx_goodput_mbps']:.2f} Mbps)\n"
+                    f"RX Frames : {st['rx_frames_ok']:,} ({st['rx_fps_inst']:.1f} fps | drop {st['rx_frames_dropped']})\n"
+                    f"GF(256)FEC: {st['rx_fec_recoveries']:,} pkt recoveries\n"
+                    f"Pkt OK/Bad: {st['rx_packets_ok']:,} / {st['rx_bad_fcs']:,} (PER {st['per']:.4f})\n"
+                    f"EVM / CFO : {st['mean_evm_pct']:.2f}% ({st['mean_evm_db']:.1f} dB) | {st['mean_cfo_hz']:+.1f} Hz\n"
+                    f"Decode    : {st['mean_decode_ms']:.3f} ms | RX Goodput {st['goodput_mbps']:.2f} Mbps"
+                )
+
+                now = time.monotonic()
+                if now - self._last_hb_ts >= 2.0:
+                    self._last_hb_ts = now
+                    if args.role == 'tx':
+                        print(
+                            f'[GUI TX] t={st["elapsed_s"]:5.1f}s rate={st["rate_mbps"]}Mbps '
+                            f'frames={st["tx_frames"]} ({st["tx_fps_inst"]:.1f} fps) '
+                            f'q={st["jpeg_quality"]} atten={st["tx_atten_db"]:.1f}dB '
+                            f'goodput={st["tx_goodput_mbps"]:.2f}Mbps',
+                            flush=True,
+                        )
+                    else:
+                        print(
+                            f'[GUI RX] t={st["elapsed_s"]:5.1f}s rate={st["rate_mbps"]}Mbps '
+                            f'rx={st["rx_frames_ok"]} ({st["rx_fps_inst"]:.1f} fps) '
+                            f'pkt={st["rx_packets_ok"]}/{st["rx_bad_fcs"]} evm={st["mean_evm_pct"]:.2f}% '
+                            f'cfo={st["mean_cfo_hz"]:.1f}Hz goodput={st["goodput_mbps"]:.2f}Mbps',
+                            flush=True,
+                        )
+            except Exception as exc:
+                print(f'[UI] poll error: {exc}', file=sys.stderr, flush=True)
+
         def closeEvent(self, ev):
-            self.timer.stop()
-            self._ctrl_stop.set()
-            if self._ctrl_thread.is_alive():
-                self._ctrl_thread.join(timeout=1.5)
-            self.stop_link()
-            self.csr_poller.stop()
+            try:
+                self._closing = True
+                self.timer.stop()
+                self._ctrl_stop.set()
+                if self._ctrl_thread.is_alive():
+                    self._ctrl_thread.join(timeout=1.5)
+                if self._lifecycle_thread is not None and self._lifecycle_thread.is_alive():
+                    self._lifecycle_thread.join(timeout=4.0)
+                if self.engine is not None:
+                    if self._owns_engine:
+                        try:
+                            self.engine.stop()
+                        except Exception as exc:
+                            print(f'[UI] close stop error: {exc}', file=sys.stderr, flush=True)
+                    self.engine = None
+                self.csr_poller.stop()
+            except Exception as exc:
+                print(f'[UI] closeEvent error: {exc}', file=sys.stderr, flush=True)
             super().closeEvent(ev)
 
     win = MainWindow(engine=shared_engine)
@@ -1476,8 +1684,8 @@ def run_gui(args):
 def main():
     ap = argparse.ArgumentParser(description='720p MJPEG live video over 2-board OFDM link.')
     ap.add_argument('--role', choices=['both', 'tx', 'rx'], default='both')
-    ap.add_argument('--tx-ip', default='192.168.5.200')
-    ap.add_argument('--rx-ip', default='192.168.5.201')
+    ap.add_argument('--tx-ip', default=link.DEFAULT_TX_IP)
+    ap.add_argument('--rx-ip', default=link.DEFAULT_RX_IP)
     ap.add_argument('--sample-rate', type=int, default=20_000_000, choices=[10_000_000, 20_000_000])
     ap.add_argument('--freq', type=float, default=2.495e9)
     ap.add_argument('--rate', type=int, default=24, choices=phy.ALL_RATES)

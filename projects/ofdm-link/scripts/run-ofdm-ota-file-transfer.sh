@@ -5,10 +5,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$ROOT/../.." && pwd)"
 OTA_DIR="$ROOT/rf-demos/ofdm-ota"
-[[ -f "$ROOT/scripts/lib/bench-env.sh" ]] && { source "$ROOT/scripts/lib/bench-env.sh"; ofdm_load_bench_env "$ROOT"; }
+source "$ROOT/scripts/lib/bench-env.sh"
+ofdm_load_bench_env "$ROOT"
 
-TX_IP="${TX_IP:-192.168.5.200}"
-RX_IP="${RX_IP:-192.168.5.201}"
+TX_IP="${TX_IP:-${TX_URI#ip:}}"
+RX_IP="${RX_IP:-${RX_URI#ip:}}"
 SAMPLE_RATE="${OFDM_SAMPLE_RATE:-10000000}"
 RATE_MBPS="${OFDM_RATE_MBPS:-24}"
 MODE="${OFDM_FILE_MODE:-both}"

@@ -8,10 +8,13 @@ CSI-weighted soft-LLR demapper, 64-state soft Viterbi, self-sync descrambler,
 and reflected IEEE CRC-32 FCS).
 """
 import ctypes
+import hashlib
 import math
 import os
+import stat
 import subprocess
 import tempfile
+import threading
 import time
 import zlib
 from pathlib import Path
@@ -85,28 +88,84 @@ STF_160, LTF_160, LTS_64 = _build_preambles()
 PREAMBLE_320 = np.concatenate([STF_160, LTF_160]).astype(np.complex64)
 
 
+_CLIB = None
+_CLIB_LOCK = threading.Lock()
+
+
+def _get_cache_dir() -> Path:
+    """Return a private (0700, owner-verified) per-user cache directory."""
+    xdg = os.environ.get('XDG_CACHE_HOME', '').strip()
+    if xdg and os.path.isabs(xdg):
+        base = Path(xdg)
+    else:
+        base = Path.home() / '.cache'
+    cache_dir = base / 'ofdm-ota'
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    uid = os.getuid()
+    st = os.lstat(cache_dir)
+    if not stat.S_ISDIR(st.st_mode):
+        raise PermissionError(f'Cache path is not a directory: {cache_dir}')
+    if st.st_uid != uid:
+        raise PermissionError(f'Cache directory {cache_dir} not owned by uid {uid}')
+    if (st.st_mode & 0o077) != 0:
+        os.chmod(cache_dir, 0o700)
+        st = os.lstat(cache_dir)
+        if (st.st_mode & 0o077) != 0:
+            raise PermissionError(f'Cache directory {cache_dir} permissions too permissive: {oct(st.st_mode)}')
+    return cache_dir
+
+
+def _codec_cflags() -> list[str]:
+    """Return deterministic compiler flags for ofdm_codec_c.c (portable by default)."""
+    flags = ['-O3', '-std=c99', '-shared', '-fPIC', '-pthread', '-Wall', '-Wextra']
+    if os.environ.get('OFDM_CODEC_MARCH_NATIVE') == '1':
+        flags.append('-march=native')
+    return flags
+
+
 def _load_c_codec():
     src = Path(__file__).resolve().parent / 'ofdm_codec_c.c'
-    repo_root = Path(__file__).resolve().parents[4]
-    cache_dir = repo_root / '.cache'
-    try:
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        so_path = cache_dir / 'ofdm_codec_c.so'
-        # Probe writability
-        test_probe = cache_dir / '.probe'
-        test_probe.touch()
-        test_probe.unlink()
-    except OSError:
-        so_path = Path(tempfile.gettempdir()) / f'ofdm_codec_c_{os.getuid()}.so'
+    cflags = _codec_cflags()
+    h = hashlib.sha256()
+    h.update(src.read_bytes())
+    h.update(b'\0')
+    h.update(' '.join(cflags).encode('utf-8'))
+    digest = h.hexdigest()[:16]
 
-    need_build = (not so_path.exists()) or (src.stat().st_mtime > so_path.stat().st_mtime)
+    cache_dir = _get_cache_dir()
+    so_path = cache_dir / f'ofdm_codec_c_{digest}.so'
+
+    uid = os.getuid()
+    need_build = True
+    try:
+        st = os.lstat(so_path)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if not stat.S_ISREG(st.st_mode):
+            raise PermissionError(f'Cached codec is not a regular file: {so_path}')
+        if st.st_uid != uid:
+            raise PermissionError(f'Cached codec {so_path} not owned by uid {uid}')
+        if (st.st_mode & 0o022) != 0:
+            os.unlink(so_path)
+        else:
+            need_build = False
+
     if need_build:
-        tmp_so = so_path.with_suffix(f'.tmp.{os.getpid()}.so')
-        subprocess.check_call([
-            'gcc', '-O3', '-march=native', '-std=c99', '-shared', '-fPIC',
-            '-Wall', '-Wextra', str(src), '-lm', '-o', str(tmp_so),
-        ])
-        os.replace(tmp_so, so_path)
+        fd, tmp_name = tempfile.mkstemp(prefix='.tmp_ofdm_codec_', suffix='.so', dir=str(cache_dir))
+        os.close(fd)
+        try:
+            subprocess.check_call(['gcc', *cflags, str(src), '-lm', '-o', tmp_name])
+            os.chmod(tmp_name, 0o700)
+            os.replace(tmp_name, so_path)
+        except Exception:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+            raise
+
+    st = os.lstat(so_path)
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != uid or (st.st_mode & 0o022) != 0:
+        raise PermissionError(f'Untrusted cached codec binary: {so_path}')
 
     lib = ctypes.CDLL(str(so_path))
 
@@ -157,7 +216,14 @@ def _load_c_codec():
     return lib
 
 
-_CLIB = _load_c_codec()
+def get_clib():
+    """Lazily compile (if needed) and return the cached C99 codec ctypes handle."""
+    global _CLIB
+    if _CLIB is None:
+        with _CLIB_LOCK:
+            if _CLIB is None:
+                _CLIB = _load_c_codec()
+    return _CLIB
 
 
 def compute_n_data_syms(psdu_len: int, rate: int) -> int:
@@ -208,15 +274,16 @@ def build_frame(
     psdu_len = len(psdu)
     n_data_syms = compute_n_data_syms(psdu_len, rate)
 
+    clib = get_clib()
     lsig_re = np.empty(48, dtype=np.float32)
-    rc = _CLIB.ofdm_encode_lsig(rate, psdu_len, lsig_re.ctypes.data_as(ctypes.POINTER(ctypes.c_float)))
+    rc = clib.ofdm_encode_lsig(rate, psdu_len, lsig_re.ctypes.data_as(ctypes.POINTER(ctypes.c_float)))
     if rc != 0:
         raise ValueError(f'ofdm_encode_lsig failed for rate={rate}, psdu_len={psdu_len}')
 
     data_re = np.empty((n_data_syms, 48), dtype=np.float32)
     data_im = np.empty((n_data_syms, 48), dtype=np.float32)
     psdu_arr = np.frombuffer(psdu, dtype=np.uint8)
-    n_out = _CLIB.ofdm_encode_psdu(
+    n_out = clib.ofdm_encode_psdu(
         psdu_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
         psdu_len,
         rate,
@@ -306,7 +373,8 @@ def decode_gated_frame(
         eq_re_p = ctypes.POINTER(ctypes.c_float)()
         eq_im_p = ctypes.POINTER(ctypes.c_float)()
 
-    rc = _CLIB.ofdm_decode_frame_iq(
+    clib = get_clib()
+    rc = clib.ofdm_decode_frame_iq(
         i16_ptr,
         f_re_ptr,
         f_im_ptr,
@@ -378,7 +446,8 @@ def gf256_encode(data_chunks: np.ndarray, m_parity: int) -> np.ndarray:
     arr = np.ascontiguousarray(data_chunks, dtype=np.uint8)
     k, chunk_bytes = arr.shape
     out = np.empty((m_parity, chunk_bytes), dtype=np.uint8)
-    rc = _CLIB.ofdm_gf256_encode(
+    clib = get_clib()
+    rc = clib.ofdm_gf256_encode(
         arr.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
         int(k),
         int(m_parity),
@@ -396,7 +465,8 @@ def gf256_decode(rx_chunks: np.ndarray, pkt_ids: list[int], k_data: int, m_parit
     ids = np.ascontiguousarray(pkt_ids, dtype=np.int32)
     _, chunk_bytes = arr.shape
     out = np.empty((k_data, chunk_bytes), dtype=np.uint8)
-    rc = _CLIB.ofdm_gf256_decode(
+    clib = get_clib()
+    rc = clib.ofdm_gf256_decode(
         arr.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
         ids.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
         int(k_data),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record a dual TX (.200) + RX (.201) 720p OFDM PyQt5 GUI demo across all 3 tabs.
+"""Record a dual TX (.201) + RX (.200) 720p OFDM PyQt5 GUI demo across all 3 tabs.
 
 Runs offscreen by default (QT_QPA_PLATFORM=offscreen) while driving live RF over
 two PlutoSky 7020 boards via a shared OfdmVideoEngine(role='both'), producing:
@@ -116,8 +116,8 @@ def _compose_frame(
 
 def main():
     ap = argparse.ArgumentParser(description='Record dual TX/RX 720p OFDM GUI demo across all 3 tabs.')
-    ap.add_argument('--tx-ip', default='192.168.5.200')
-    ap.add_argument('--rx-ip', default='192.168.5.201')
+    ap.add_argument('--tx-ip', default=link.DEFAULT_TX_IP)
+    ap.add_argument('--rx-ip', default=link.DEFAULT_RX_IP)
     ap.add_argument('--sample-rate', type=int, default=20_000_000, choices=[10_000_000, 20_000_000])
     ap.add_argument('--freq', type=float, default=2.495e9)
     ap.add_argument('--rate', type=int, default=24, choices=phy.ALL_RATES)

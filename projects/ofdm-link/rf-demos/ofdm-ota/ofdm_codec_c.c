@@ -13,6 +13,7 @@
  */
 
 #include <math.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -24,10 +25,9 @@
 #define MAX_TRELLIS_STEPS 33000
 #define MAX_CODED_BITS    (MAX_TRELLIS_STEPS * 2)
 #define MAX_DATA_BITS     MAX_TRELLIS_STEPS
-#define STACK_STEPS       12288
 #define LLR_MAX           63
 
-static int g_tables_ready = 0;
+static pthread_once_t g_tables_once = PTHREAD_ONCE_INIT;
 
 /* Convolutional encoder lookup: state (0..63), input bit (0..1) */
 static uint8_t g_enc_next[64][2];
@@ -97,10 +97,7 @@ static uint8_t parity7(uint8_t x) {
     return x & 1u;
 }
 
-static void init_tables(void) {
-    if (g_tables_ready) {
-        return;
-    }
+static void init_tables_impl(void) {
 
     for (int s = 0; s < 64; ++s) {
         for (int b = 0; b < 2; ++b) {
@@ -179,7 +176,10 @@ static void init_tables(void) {
         g_gf_inv[i] = g_gf_exp[255 - g_gf_log[i]];
     }
 
-    g_tables_ready = 1;
+}
+
+static inline void init_tables(void) {
+    pthread_once(&g_tables_once, init_tables_impl);
 }
 
 uint32_t ofdm_crc32(const uint8_t *data, int len) {
@@ -292,8 +292,17 @@ int ofdm_encode_psdu(
     if (n_bits > MAX_DATA_BITS) {
         return -1;
     }
+    int total_coded = n_sym * n_cbps;
+    if (total_coded > MAX_CODED_BITS) {
+        return -1;
+    }
 
-    uint8_t uncoded[MAX_DATA_BITS];
+    uint8_t *scratch = (uint8_t *)malloc((size_t)n_bits + (size_t)total_coded);
+    if (!scratch) {
+        return -1;
+    }
+    uint8_t *uncoded = scratch;
+    uint8_t *coded = scratch + n_bits;
     memset(uncoded, 0, (size_t)n_bits);
     for (int k = 0; k < psdu_len; ++k) {
         uint8_t v = psdu[k];
@@ -322,7 +331,6 @@ int ofdm_encode_psdu(
     }
 
     /* Convolutional encode + puncture */
-    uint8_t coded[MAX_CODED_BITS];
     int c_len = 0;
     uint8_t state = 0;
     if (code_rate == 0) {
@@ -403,6 +411,7 @@ int ofdm_encode_psdu(
         }
     }
 
+    free(scratch);
     return n_sym;
 }
 
@@ -418,16 +427,21 @@ static inline int8_t clamp_llr(float x) {
  * llr_pairs has length 2 * n_steps (+ = bit 1, - = bit 0, 0 = erasure).
  * Writes n_steps decoded bits (0/1) to out_bits.
  */
-void ofdm_viterbi_soft(const int8_t *llr_pairs, int n_steps, int terminated, uint8_t *out_bits) {
+static int viterbi_soft_impl(
+    const int8_t *llr_pairs,
+    int n_steps,
+    int terminated,
+    uint8_t *out_bits,
+    uint8_t *tb_ext
+) {
     init_tables();
     if (n_steps <= 0 || n_steps > MAX_TRELLIS_STEPS) {
-        return;
+        return -1;
     }
 
-    uint8_t stack_tb[STACK_STEPS * 64];
-    uint8_t *tb_buf = (n_steps <= STACK_STEPS) ? stack_tb : (uint8_t *)malloc((size_t)n_steps * 64u);
+    uint8_t *tb_buf = tb_ext ? tb_ext : (uint8_t *)malloc((size_t)n_steps * 64u);
     if (!tb_buf) {
-        return;
+        return -1;
     }
     int16_t pm_a[64];
     int16_t pm_b[64];
@@ -554,9 +568,14 @@ void ofdm_viterbi_soft(const int8_t *llr_pairs, int n_steps, int terminated, uin
         int msb = (int)tb_buf[(size_t)t * 64u + (size_t)st];
         st = (st >> 1) | (msb << 5);
     }
-    if (tb_buf != stack_tb) {
+    if (!tb_ext) {
         free(tb_buf);
     }
+    return 0;
+}
+
+void ofdm_viterbi_soft(const int8_t *llr_pairs, int n_steps, int terminated, uint8_t *out_bits) {
+    (void)viterbi_soft_impl(llr_pairs, n_steps, terminated, out_bits, NULL);
 }
 
 /*
@@ -731,21 +750,23 @@ int ofdm_decode_psdu(
 
     int n_coded = req_syms * n_cbps;
     int max_dep = (code_rate == 0) ? n_coded : (code_rate == 1 ? (n_coded / 3) * 4 : (n_coded / 4) * 6);
-    int stack_n = STACK_STEPS;
-    int8_t stack_deint[STACK_STEPS * 2];
-    int8_t stack_depunc[STACK_STEPS * 2];
-    uint8_t stack_vit[STACK_STEPS];
-
-    int8_t *deint_llr = (n_coded <= stack_n * 2) ? stack_deint : (int8_t *)malloc((size_t)n_coded);
-    int8_t *depunc_llr = (max_dep <= stack_n * 2) ? stack_depunc : (int8_t *)malloc((size_t)max_dep);
     int n_steps = max_dep / 2;
-    uint8_t *vit_bits = (n_steps <= stack_n) ? stack_vit : (uint8_t *)malloc((size_t)n_steps);
-    if (!deint_llr || !depunc_llr || !vit_bits) {
-        if (deint_llr && deint_llr != stack_deint) free(deint_llr);
-        if (depunc_llr && depunc_llr != stack_depunc) free(depunc_llr);
-        if (vit_bits && vit_bits != stack_vit) free(vit_bits);
+    if (n_steps <= 0 || n_steps > MAX_TRELLIS_STEPS) {
         return -1;
     }
+
+    size_t sz_deint = (size_t)n_coded;
+    size_t sz_depunc = (size_t)max_dep;
+    size_t sz_vit = (size_t)n_steps;
+    size_t sz_tb = (size_t)n_steps * 64u;
+    uint8_t *scratch = (uint8_t *)malloc(sz_deint + sz_depunc + sz_vit + sz_tb);
+    if (!scratch) {
+        return -1;
+    }
+    int8_t *deint_llr = (int8_t *)scratch;
+    int8_t *depunc_llr = (int8_t *)(scratch + sz_deint);
+    uint8_t *vit_bits = scratch + sz_deint + sz_depunc;
+    uint8_t *tb_buf = vit_bits + sz_vit;
 
     for (int s = 0; s < req_syms; ++s) {
         demap_deint_symbol(
@@ -782,7 +803,10 @@ int ofdm_decode_psdu(
     }
 
     n_steps = dep_len / 2;
-    ofdm_viterbi_soft(depunc_llr, n_steps, 0, vit_bits);
+    if (viterbi_soft_impl(depunc_llr, n_steps, 0, vit_bits, tb_buf) != 0) {
+        free(scratch);
+        return -1;
+    }
 
     /* Self-synchronizing descrambler recovery from first 7 SERVICE bits */
     uint8_t x0 = vit_bits[2] ^ vit_bits[6];
@@ -816,9 +840,7 @@ int ofdm_decode_psdu(
         out_psdu[k] = byte_val;
     }
 
-    if (deint_llr != stack_deint) free(deint_llr);
-    if (depunc_llr != stack_depunc) free(depunc_llr);
-    if (vit_bits != stack_vit) free(vit_bits);
+    free(scratch);
 
     uint32_t calc_crc = ofdm_crc32(out_psdu, psdu_len - 4);
     uint32_t rx_crc = (uint32_t)out_psdu[psdu_len - 4]
@@ -970,15 +992,14 @@ int ofdm_decode_frame_iq(
         return -1;
     }
 
+    int rc = -1;
     int work_n = n_samples - pre_ltf_samples;
-    float stack_re[12288];
-    float stack_im[12288];
-    float *w_re = (work_n <= 12288) ? stack_re : (float *)malloc((size_t)work_n * sizeof(float));
-    float *w_im = (work_n <= 12288) ? stack_im : (float *)malloc((size_t)work_n * sizeof(float));
+    float *w_re = (float *)malloc((size_t)work_n * sizeof(float));
+    float *w_im = (float *)malloc((size_t)work_n * sizeof(float));
+    float *eq_re = NULL;
+    float *eq_im = NULL;
     if (!w_re || !w_im) {
-        if (w_re && w_re != stack_re) free(w_re);
-        if (w_im && w_im != stack_im) free(w_im);
-        return -1;
+        goto cleanup;
     }
 
     if (iq_i16) {
@@ -1105,36 +1126,24 @@ int ofdm_decode_frame_iq(
     *out_tail_ok = tail_ok;
 
     if (lsig_rc != 0) {
-        if (w_re != stack_re) free(w_re);
-        if (w_im != stack_im) free(w_im);
-        return -1;
+        goto cleanup;
     }
 
     int n_bpsc, n_cbps, n_dbps, code_rate, mod_idx;
     if (rate_to_params(rate, &n_bpsc, &n_cbps, &n_dbps, &code_rate, &mod_idx) != 0) {
-        if (w_re != stack_re) free(w_re);
-        if (w_im != stack_im) free(w_im);
-        return -1;
+        goto cleanup;
     }
 
     int req_syms = (16 + psdu_len * 8 + 6 + n_dbps - 1) / n_dbps;
     *out_n_syms = req_syms;
     if (work_n < 208 + req_syms * 80 || req_syms * n_dbps > MAX_TRELLIS_STEPS) {
-        if (w_re != stack_re) free(w_re);
-        if (w_im != stack_im) free(w_im);
-        return -1;
+        goto cleanup;
     }
 
-    float stack_eq_re[450 * 48];
-    float stack_eq_im[450 * 48];
-    float *eq_re = (req_syms <= 450) ? stack_eq_re : (float *)malloc((size_t)req_syms * 48u * sizeof(float));
-    float *eq_im = (req_syms <= 450) ? stack_eq_im : (float *)malloc((size_t)req_syms * 48u * sizeof(float));
+    eq_re = (float *)malloc((size_t)req_syms * 48u * sizeof(float));
+    eq_im = (float *)malloc((size_t)req_syms * 48u * sizeof(float));
     if (!eq_re || !eq_im) {
-        if (eq_re && eq_re != stack_eq_re) free(eq_re);
-        if (eq_im && eq_im != stack_eq_im) free(eq_im);
-        if (w_re != stack_re) free(w_re);
-        if (w_im != stack_im) free(w_im);
-        return -1;
+        goto cleanup;
     }
 
     double sum_cpe = 0.0, sum_slope = 0.0;
@@ -1239,11 +1248,14 @@ int ofdm_decode_frame_iq(
         memcpy(out_eq_im, eq_im, (size_t)copy_syms * 48u * sizeof(float));
     }
 
-    if (eq_re != stack_eq_re) free(eq_re);
-    if (eq_im != stack_eq_im) free(eq_im);
-    if (w_re != stack_re) free(w_re);
-    if (w_im != stack_im) free(w_im);
-    return dec_rc;
+    rc = dec_rc;
+
+cleanup:
+    free(eq_re);
+    free(eq_im);
+    free(w_re);
+    free(w_im);
+    return rc;
 }
 
 static inline uint8_t gf_mul(uint8_t a, uint8_t b) {
@@ -1298,23 +1310,27 @@ int ofdm_gf256_decode(
         return -1;
     }
 
-    uint8_t mat[128][128];
-    uint8_t inv[128][128];
-    memset(mat, 0, sizeof(mat));
-    memset(inv, 0, sizeof(inv));
+    int rc = -1;
+    size_t kk = (size_t)k * (size_t)k;
+    uint8_t *gf_scratch = (uint8_t *)calloc(kk * 2u, 1u);
+    if (!gf_scratch) {
+        return -1;
+    }
+    uint8_t *mat = gf_scratch;
+    uint8_t *inv = gf_scratch + kk;
 
     for (int i = 0; i < k; ++i) {
         int id = pkt_ids[i];
         if (id < 0 || id >= k + m) {
-            return -1;
+            goto gf_cleanup;
         }
-        inv[i][i] = 1;
+        inv[i * k + i] = 1;
         if (id < k) {
-            mat[i][id] = 1;
+            mat[i * k + id] = 1;
         } else {
             int r = id - k;
             for (int c = 0; c < k; ++c) {
-                mat[i][c] = g_gf_inv[(uint8_t)(r ^ (m + c))];
+                mat[i * k + c] = g_gf_inv[(uint8_t)(r ^ (m + c))];
             }
         }
     }
@@ -1323,35 +1339,35 @@ int ofdm_gf256_decode(
     for (int col = 0; col < k; ++col) {
         int piv = -1;
         for (int row = col; row < k; ++row) {
-            if (mat[row][col] != 0) {
+            if (mat[row * k + col] != 0) {
                 piv = row;
                 break;
             }
         }
         if (piv < 0) {
-            return -1;
+            goto gf_cleanup;
         }
         if (piv != col) {
             for (int j = 0; j < k; ++j) {
-                uint8_t t1 = mat[col][j]; mat[col][j] = mat[piv][j]; mat[piv][j] = t1;
-                uint8_t t2 = inv[col][j]; inv[col][j] = inv[piv][j]; inv[piv][j] = t2;
+                uint8_t t1 = mat[col * k + j]; mat[col * k + j] = mat[piv * k + j]; mat[piv * k + j] = t1;
+                uint8_t t2 = inv[col * k + j]; inv[col * k + j] = inv[piv * k + j]; inv[piv * k + j] = t2;
             }
         }
-        uint8_t scale = g_gf_inv[mat[col][col]];
+        uint8_t scale = g_gf_inv[mat[col * k + col]];
         if (scale != 1) {
             for (int j = 0; j < k; ++j) {
-                mat[col][j] = gf_mul(mat[col][j], scale);
-                inv[col][j] = gf_mul(inv[col][j], scale);
+                mat[col * k + j] = gf_mul(mat[col * k + j], scale);
+                inv[col * k + j] = gf_mul(inv[col * k + j], scale);
             }
         }
         for (int row = 0; row < k; ++row) {
-            if (row == col || mat[row][col] == 0) {
+            if (row == col || mat[row * k + col] == 0) {
                 continue;
             }
-            uint8_t factor = mat[row][col];
+            uint8_t factor = mat[row * k + col];
             for (int j = 0; j < k; ++j) {
-                mat[row][j] ^= gf_mul(factor, mat[col][j]);
-                inv[row][j] ^= gf_mul(factor, inv[col][j]);
+                mat[row * k + j] ^= gf_mul(factor, mat[col * k + j]);
+                inv[row * k + j] ^= gf_mul(factor, inv[col * k + j]);
             }
         }
     }
@@ -1377,7 +1393,7 @@ int ofdm_gf256_decode(
         uint8_t *dst = out_data_flat + (size_t)d * (size_t)chunk_bytes;
         memset(dst, 0, (size_t)chunk_bytes);
         for (int i = 0; i < k; ++i) {
-            uint8_t coef = inv[d][i];
+            uint8_t coef = inv[d * k + i];
             if (coef == 0) {
                 continue;
             }
@@ -1391,5 +1407,9 @@ int ofdm_gf256_decode(
             }
         }
     }
-    return 0;
+    rc = 0;
+
+gf_cleanup:
+    free(gf_scratch);
+    return rc;
 }

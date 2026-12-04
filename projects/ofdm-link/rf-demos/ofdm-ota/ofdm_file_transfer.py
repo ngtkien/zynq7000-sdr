@@ -66,6 +66,24 @@ def parse_ofta_payload(payload: bytes):
     }
 
 
+def sanitize_basename(raw_name: str) -> str | None:
+    """Validate an untrusted META filename and return a safe basename, or None if invalid."""
+    if not isinstance(raw_name, str) or '\x00' in raw_name:
+        return None
+    stripped = raw_name.strip()
+    if not stripped:
+        return None
+    parts = stripped.replace('\\', '/').split('/')
+    if '..' in parts:
+        return None
+    base = parts[-1].strip()
+    if base in ('', '.', '..') or '..' in base:
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in base):
+        return None
+    return base
+
+
 class FileReassembler:
     """Reassembles OFTA chunks and validates full-file SHA-256."""
 
@@ -101,9 +119,10 @@ class FileReassembler:
             self.meta_rx += 1
             if len(pkt['body']) >= 32:
                 self.expected_sha256 = pkt['body'][:32]
-                name = pkt['body'][32:].decode('utf-8', errors='replace').strip()
-                if name:
-                    self.filename = os.path.basename(name)
+                name = pkt['body'][32:].decode('utf-8', errors='replace')
+                safe_name = sanitize_basename(name)
+                if safe_name is not None:
+                    self.filename = safe_name
         elif pkt['type'] == PKT_DATA:
             self.data_rx += 1
             idx = pkt['chunk_idx']
@@ -128,7 +147,11 @@ class FileReassembler:
         digest = hashlib.sha256(data).digest()
         self.actual_sha256 = digest.hex()
         if digest == self.expected_sha256:
-            out_p = self.out_dir / self.filename
+            safe_name = sanitize_basename(self.filename) or 'received.bin'
+            out_dir_resolved = self.out_dir.resolve()
+            out_p = (out_dir_resolved / safe_name).resolve()
+            if out_p.parent != out_dir_resolved:
+                raise ValueError(f'Refusing to write outside out_dir: {safe_name!r}')
             out_p.write_bytes(data)
             self.out_path = str(out_p)
             self.verified = True
@@ -140,8 +163,8 @@ def run_transfer(
     file_path: str | None,
     out_dir: str,
     mode: str = 'both',
-    tx_ip: str = '192.168.5.200',
-    rx_ip: str = '192.168.5.201',
+    tx_ip: str = link.DEFAULT_TX_IP,
+    rx_ip: str = link.DEFAULT_RX_IP,
     sample_rate: int = 10_000_000,
     freq_hz: float = 2.45e9,
     rate_mbps: int = 24,
@@ -349,8 +372,8 @@ def main():
     ap.add_argument('--mode', choices=['both', 'tx', 'rx'], default='both')
     ap.add_argument('--file', default=None, help='File to transmit (>=256 KB recommended)')
     ap.add_argument('--out-dir', default='/tmp/ofdm_ota_rx')
-    ap.add_argument('--tx-ip', default='192.168.5.200')
-    ap.add_argument('--rx-ip', default='192.168.5.201')
+    ap.add_argument('--tx-ip', default=link.DEFAULT_TX_IP)
+    ap.add_argument('--rx-ip', default=link.DEFAULT_RX_IP)
     ap.add_argument('--sample-rate', type=int, default=10_000_000, choices=[10_000_000, 20_000_000])
     ap.add_argument('--freq', type=float, default=2.45e9)
     ap.add_argument('--rate', type=int, default=24, choices=phy.ALL_RATES)

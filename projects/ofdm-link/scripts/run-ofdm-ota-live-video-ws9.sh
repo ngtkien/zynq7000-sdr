@@ -5,7 +5,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$ROOT/../.." && pwd)"
 OTA_DIR="$ROOT/rf-demos/ofdm-ota"
-[[ -f "$ROOT/scripts/lib/bench-env.sh" ]] && { source "$ROOT/scripts/lib/bench-env.sh"; ofdm_load_bench_env "$ROOT"; }
+source "$ROOT/scripts/lib/bench-env.sh"
+ofdm_load_bench_env "$ROOT"
 export OFDM_DEMO_WS="${OFDM_DEMO_WS:-9}"
 
 if [[ -f "$ROOT/scripts/lib/linux-gui-env.sh" ]]; then
@@ -14,8 +15,8 @@ if [[ -f "$ROOT/scripts/lib/linux-gui-env.sh" ]]; then
   ofdm_hypr_goto_workspace "$OFDM_DEMO_WS"
 fi
 
-RX_IP="${RX_IP:-192.168.5.201}"
-TX_IP="${TX_IP:-192.168.5.200}"
+RX_IP="${RX_IP:-${RX_URI#ip:}}"
+TX_IP="${TX_IP:-${TX_URI#ip:}}"
 SAMPLE_RATE="${OFDM_SAMPLE_RATE:-20000000}"
 FREQ_HZ="${OFDM_FREQ_HZ:-2495000000}"
 RATE_MBPS="${OFDM_RATE_MBPS:-24}"

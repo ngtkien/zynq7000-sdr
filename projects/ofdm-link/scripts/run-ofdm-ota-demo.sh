@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end 2-board hybrid FPGA+Host OFDM OTA demo suite (.200 TX -> .201 RX).
+# End-to-end 2-board hybrid FPGA+Host OFDM OTA demo suite (.201 TX -> .200 RX default via bench-env.sh).
 # Runs: (1) multi-rate benchmark, (2) >=256 KB file transfer with SHA-256 verify,
 #       (3) 15s headless 720p MJPEG stream (or GUI if --gui is passed).
 set -euo pipefail
@@ -9,8 +9,11 @@ OTA_DIR="$ROOT/rf-demos/ofdm-ota"
 RESULTS_DIR="$ROOT/results/ofdm-ota"
 mkdir -p "$RESULTS_DIR"
 
-TX_IP="${TX_IP:-192.168.5.200}"
-RX_IP="${RX_IP:-192.168.5.201}"
+source "$ROOT/scripts/lib/bench-env.sh"
+ofdm_load_bench_env "$ROOT"
+
+TX_IP="${TX_IP:-${TX_URI#ip:}}"
+RX_IP="${RX_IP:-${RX_URI#ip:}}"
 SAMPLE_RATE="${OFDM_SAMPLE_RATE:-10000000}"
 VIDEO_SAMPLE_RATE="${OFDM_VIDEO_SAMPLE_RATE:-20000000}"
 VIDEO_FREQ="${OFDM_VIDEO_FREQ:-2495000000}"
@@ -21,13 +24,13 @@ GUI_MODE=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --tx-ip) TX_IP="$2"; shift 2 ;;
-    --rx-ip) RX_IP="$2"; shift 2 ;;
-    --sample-rate) SAMPLE_RATE="$2"; shift 2 ;;
-    --video-sample-rate) VIDEO_SAMPLE_RATE="$2"; shift 2 ;;
-    --video-freq) VIDEO_FREQ="$2"; shift 2 ;;
-    --rate) VIDEO_RATE="$2"; shift 2 ;;
-    --duration) DURATION="$2"; shift 2 ;;
+    --tx-ip) TX_IP="${2:?missing --tx-ip value}"; shift 2 ;;
+    --rx-ip) RX_IP="${2:?missing --rx-ip value}"; shift 2 ;;
+    --sample-rate) SAMPLE_RATE="${2:?missing --sample-rate value}"; shift 2 ;;
+    --video-sample-rate) VIDEO_SAMPLE_RATE="${2:?missing --video-sample-rate value}"; shift 2 ;;
+    --video-freq) VIDEO_FREQ="${2:?missing --video-freq value}"; shift 2 ;;
+    --rate) VIDEO_RATE="${2:?missing --rate value}"; shift 2 ;;
+    --duration) DURATION="${2:?missing --duration value}"; shift 2 ;;
     --gui) GUI_MODE=1; shift ;;
     -h|--help)
       echo "Usage: $0 [--tx-ip IP] [--rx-ip IP] [--sample-rate 10000000|20000000] [--video-sample-rate 10000000|20000000] [--video-freq HZ] [--rate 18|24] [--duration SEC] [--gui]"
@@ -47,7 +50,7 @@ python3 "$OTA_DIR/iio_burst_link.py" \
 
 echo "== [2/3] OTA file transfer (>=256 KB, SHA-256 verified) =="
 TRANSFER_SRC="$RESULTS_DIR/test-payload-260k.bin"
-python3 -c "import os; open('$TRANSFER_SRC','wb').write(os.urandom(262144))"
+python3 -c "import os, pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(os.urandom(262144))" "$TRANSFER_SRC"
 python3 "$OTA_DIR/ofdm_file_transfer.py" \
   --mode both \
   --file "$TRANSFER_SRC" \

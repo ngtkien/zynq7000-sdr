@@ -2,9 +2,9 @@
 """Burst OFDM RF link driver using ctypes against libiio.so and ofdm_phy v3.2 CSRs.
 
 Hardware mapping (default PlutoSky 7020 two-board bench):
-  - TX board (.200): cf-ad9361-dds-core-lpc, ch0 voltage0 (I) + voltage1 (Q) int16
+  - TX board (.201): cf-ad9361-dds-core-lpc, ch0 voltage0 (I) + voltage1 (Q) int16
     with 12-bit DAC words in [15:4] and trailing 0+0j idle pad.
-  - RX board (.201): cf-ad9361-lpc, ch0 voltage0 (I) + voltage1 (Q) int16,
+  - RX board (.200): cf-ad9361-lpc, ch0 voltage0 (I) + voltage1 (Q) int16,
     CTRL=0x00000084, OFDM_FRAME_CFG=(pre_ltf << 16) | frame_samples,
     OFDM_CTRL=0x00000017 (mon | gate | cfo_comp | tag, out_fft_en=0).
 """
@@ -14,6 +14,8 @@ import ctypes
 import ctypes.util
 import json
 import os
+import shlex
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -24,6 +26,20 @@ from pathlib import Path
 import numpy as np
 
 import ofdm_phy_host as phy
+
+
+def _ip_from_env(ip_var: str, uri_var: str, fallback: str) -> str:
+    val = os.environ.get(ip_var, '').strip()
+    if val:
+        return val[3:] if val.startswith('ip:') else val
+    uri = os.environ.get(uri_var, '').strip()
+    if uri:
+        return uri[3:] if uri.startswith('ip:') else uri
+    return fallback
+
+
+DEFAULT_TX_IP = _ip_from_env('TX_IP', 'TX_URI', '192.168.5.201')
+DEFAULT_RX_IP = _ip_from_env('RX_IP', 'RX_URI', '192.168.5.200')
 
 CSR_BASE = 0x43C00000
 REG_MAGIC = 0x00
@@ -154,7 +170,39 @@ class LibIIO:
         self.lib.iio_buffer_step.restype = ctypes.c_ssize_t
 
 
-_IIO = LibIIO()
+_IIO = None
+_IIO_LOCK = threading.Lock()
+
+
+def get_libiio() -> LibIIO:
+    """Lazily bind libiio.so via ctypes so --help works without libiio installed."""
+    global _IIO
+    if _IIO is None:
+        with _IIO_LOCK:
+            if _IIO is None:
+                _IIO = LibIIO()
+    return _IIO
+
+
+def _project_known_hosts() -> Path:
+    """Return a writable, project-local known_hosts file path."""
+    override = os.environ.get('OFDM_SSH_KNOWN_HOSTS', '').strip()
+    if override:
+        p = Path(override)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        return p
+    local_cache = Path(__file__).resolve().parent / '.cache'
+    try:
+        local_cache.mkdir(parents=True, exist_ok=True)
+        os.chmod(local_cache, 0o700)
+        return local_cache / 'known_hosts'
+    except OSError:
+        xdg = os.environ.get('XDG_CACHE_HOME', '').strip()
+        base = Path(xdg) if (xdg and os.path.isabs(xdg)) else (Path.home() / '.cache')
+        user_cache = base / 'ofdm-ota'
+        user_cache.mkdir(parents=True, exist_ok=True)
+        os.chmod(user_cache, 0o700)
+        return user_cache / 'known_hosts'
 
 
 class BoardCSR:
@@ -167,34 +215,36 @@ class BoardCSR:
         self._rx_cnt_base = None
         self._version = None
         self._ssh_lock = threading.Lock()
-        self._mux_path = os.path.join(
-            tempfile.gettempdir(),
-            f'ofdm_ssh_{self.ip}_{os.getpid()}_{id(self)}.sock',
-        )
+        self._known_hosts = _project_known_hosts()
+        self._mux_dir = tempfile.mkdtemp(prefix='ofdm_ssh_')
+        self._mux_path = os.path.join(self._mux_dir, 'mux.sock')
         self._closed = False
         atexit.register(self.close)
 
     def _base_ssh_opts(self):
         return [
-            '-o', 'StrictHostKeyChecking=no',
-            '-o', 'UserKnownHostsFile=/dev/null',
+            '-o', 'StrictHostKeyChecking=accept-new',
+            '-o', f'UserKnownHostsFile={self._known_hosts}',
             '-o', 'ConnectTimeout=4',
             '-o', 'LogLevel=ERROR',
-            '-o', 'PreferredAuthentications=password',
-            '-o', 'PubkeyAuthentication=no',
+            '-o', 'PreferredAuthentications=publickey,password',
         ]
 
     def _run_with_askpass(self, argv, timeout_s: float = 6.0, detach: bool = False):
         env = os.environ.copy()
         tmp_ask = None
         if not env.get('SSH_ASKPASS'):
-            fd, tmp_ask = tempfile.mkstemp(prefix='ofdm_ask_')
-            with os.fdopen(fd, 'w') as fh:
-                fh.write(f'#!/bin/sh\necho {self.password}\n')
-            os.chmod(tmp_ask, stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
+            fd, tmp_ask = tempfile.mkstemp(prefix='ofdm_ask_', dir=self._mux_dir)
+            try:
+                with os.fdopen(fd, 'w') as fh:
+                    fh.write(f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(self.password)}\n")
+                os.chmod(tmp_ask, stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
+            except Exception:
+                if os.path.exists(tmp_ask):
+                    os.unlink(tmp_ask)
+                raise
             env['SSH_ASKPASS'] = tmp_ask
         env.setdefault('SSH_ASKPASS_REQUIRE', 'force')
-        env.setdefault('DISPLAY', ':0')
         try:
             if detach:
                 return subprocess.run(
@@ -314,6 +364,8 @@ class BoardCSR:
                 os.unlink(self._mux_path)
         except OSError:
             pass
+        if getattr(self, '_mux_dir', None) and os.path.isdir(self._mux_dir):
+            shutil.rmtree(self._mux_dir, ignore_errors=True)
 
     def read(self, offset: int) -> int:
         return int(self._run_ssh(f'devmem 0x{CSR_BASE + offset:08X}'), 16)
@@ -447,53 +499,55 @@ def _cfg_ad9361_phy(
     rx_gain_db: float | None = None,
     gain_mode: str = 'manual',
 ):
-    phy_dev = _IIO.lib.iio_context_find_device(ctx, b'ad9361-phy')
+    iio = get_libiio().lib
+    phy_dev = iio.iio_context_find_device(ctx, b'ad9361-phy')
     if not phy_dev:
         raise RuntimeError('ad9361-phy not found')
 
-    rx0 = _IIO.lib.iio_device_find_channel(phy_dev, b'voltage0', False)
-    tx0 = _IIO.lib.iio_device_find_channel(phy_dev, b'voltage0', True)
+    rx0 = iio.iio_device_find_channel(phy_dev, b'voltage0', False)
+    tx0 = iio.iio_device_find_channel(phy_dev, b'voltage0', True)
     if not rx0 or not tx0:
         raise RuntimeError('ad9361-phy voltage0 channel not found')
 
     # Disable AD9361 FIR first so raw FPGA l_clk matches AD9361 sample rate (up to 20 MSPS)
-    _IIO.lib.iio_channel_attr_write_bool(rx0, b'filter_fir_en', False)
-    _IIO.lib.iio_channel_attr_write_bool(tx0, b'filter_fir_en', False)
+    iio.iio_channel_attr_write_bool(rx0, b'filter_fir_en', False)
+    iio.iio_channel_attr_write_bool(tx0, b'filter_fir_en', False)
 
-    _chk_iio(_IIO.lib.iio_channel_attr_write_longlong(rx0, b'sampling_frequency', int(sample_rate)), 'rx sampling_frequency')
-    _chk_iio(_IIO.lib.iio_channel_attr_write_longlong(tx0, b'sampling_frequency', int(sample_rate)), 'tx sampling_frequency')
+    _chk_iio(iio.iio_channel_attr_write_longlong(rx0, b'sampling_frequency', int(sample_rate)), 'rx sampling_frequency')
+    _chk_iio(iio.iio_channel_attr_write_longlong(tx0, b'sampling_frequency', int(sample_rate)), 'tx sampling_frequency')
 
     rf_bw = int(min(18_000_000, max(1_000_000, sample_rate * 0.9)))
-    _chk_iio(_IIO.lib.iio_channel_attr_write_longlong(rx0, b'rf_bandwidth', rf_bw), 'rx rf_bandwidth')
-    _chk_iio(_IIO.lib.iio_channel_attr_write_longlong(tx0, b'rf_bandwidth', rf_bw), 'tx rf_bandwidth')
+    _chk_iio(iio.iio_channel_attr_write_longlong(rx0, b'rf_bandwidth', rf_bw), 'rx rf_bandwidth')
+    _chk_iio(iio.iio_channel_attr_write_longlong(tx0, b'rf_bandwidth', rf_bw), 'tx rf_bandwidth')
 
-    rx_lo = _IIO.lib.iio_device_find_channel(phy_dev, b'altvoltage0', True)
-    tx_lo = _IIO.lib.iio_device_find_channel(phy_dev, b'altvoltage1', True)
+    rx_lo = iio.iio_device_find_channel(phy_dev, b'altvoltage0', True)
+    tx_lo = iio.iio_device_find_channel(phy_dev, b'altvoltage1', True)
     if rx_lo:
-        _chk_iio(_IIO.lib.iio_channel_attr_write_longlong(rx_lo, b'frequency', int(freq_hz)), 'rx lo frequency')
+        _chk_iio(iio.iio_channel_attr_write_longlong(rx_lo, b'frequency', int(freq_hz)), 'rx lo frequency')
     if tx_lo:
-        _chk_iio(_IIO.lib.iio_channel_attr_write_longlong(tx_lo, b'frequency', int(freq_hz)), 'tx lo frequency')
+        _chk_iio(iio.iio_channel_attr_write_longlong(tx_lo, b'frequency', int(freq_hz)), 'tx lo frequency')
 
     if tx_atten_db is not None:
-        _chk_iio(_IIO.lib.iio_channel_attr_write_double(tx0, b'hardwaregain', -abs(float(tx_atten_db))), 'tx hardwaregain')
+        _chk_iio(iio.iio_channel_attr_write_double(tx0, b'hardwaregain', -abs(float(tx_atten_db))), 'tx hardwaregain')
 
     if rx_gain_db is not None:
-        _chk_iio(_IIO.lib.iio_channel_attr_write(rx0, b'gain_control_mode', gain_mode.encode()), 'rx gain_control_mode')
+        _chk_iio(iio.iio_channel_attr_write(rx0, b'gain_control_mode', gain_mode.encode()), 'rx gain_control_mode')
         if gain_mode == 'manual':
-            _chk_iio(_IIO.lib.iio_channel_attr_write_double(rx0, b'hardwaregain', float(rx_gain_db)), 'rx hardwaregain')
+            _chk_iio(iio.iio_channel_attr_write_double(rx0, b'hardwaregain', float(rx_gain_db)), 'rx hardwaregain')
 
 
 def _enable_only_ch0_iq(dev, is_output: bool):
+    iio = get_libiio().lib
     for name in (b'voltage2', b'voltage3'):
-        ch = _IIO.lib.iio_device_find_channel(dev, name, is_output)
+        ch = iio.iio_device_find_channel(dev, name, is_output)
         if ch:
-            _IIO.lib.iio_channel_disable(ch)
-    ch_i = _IIO.lib.iio_device_find_channel(dev, b'voltage0', is_output)
-    ch_q = _IIO.lib.iio_device_find_channel(dev, b'voltage1', is_output)
+            iio.iio_channel_disable(ch)
+    ch_i = iio.iio_device_find_channel(dev, b'voltage0', is_output)
+    ch_q = iio.iio_device_find_channel(dev, b'voltage1', is_output)
     if not ch_i or not ch_q:
         raise RuntimeError('Failed to find voltage0/voltage1 channels')
-    _IIO.lib.iio_channel_enable(ch_i)
-    _IIO.lib.iio_channel_enable(ch_q)
+    iio.iio_channel_enable(ch_i)
+    iio.iio_channel_enable(ch_q)
     return ch_i, ch_q
 
 
@@ -587,7 +641,7 @@ class OfdmBurstTx:
 
     def __init__(
         self,
-        board_ip: str = '192.168.5.200',
+        board_ip: str = DEFAULT_TX_IP,
         sample_rate: int = 10_000_000,
         freq_hz: float = 2.45e9,
         tx_atten_db: float = 10.0,
@@ -613,22 +667,23 @@ class OfdmBurstTx:
         self.last_tx_ts = time.monotonic()
 
         try:
+            iio = get_libiio().lib
             if configure_csr:
                 self.csr.configure_tx(clear_stats=True)
-            self.ctx = _IIO.lib.iio_create_network_context(self.board_ip.encode())
+            self.ctx = iio.iio_create_network_context(self.board_ip.encode())
             if not self.ctx:
                 raise RuntimeError(f'Failed to open TX IIO context ip:{self.board_ip}')
-            _IIO.lib.iio_context_set_timeout(self.ctx, int(timeout_ms))
+            iio.iio_context_set_timeout(self.ctx, int(timeout_ms))
             _cfg_ad9361_phy(self.ctx, self.sample_rate, self.freq_hz, tx_atten_db=self.tx_atten_db)
-            phy_dev = _IIO.lib.iio_context_find_device(self.ctx, b'ad9361-phy')
+            phy_dev = iio.iio_context_find_device(self.ctx, b'ad9361-phy')
             if phy_dev:
-                self._phy_tx0 = _IIO.lib.iio_device_find_channel(phy_dev, b'voltage0', True)
+                self._phy_tx0 = iio.iio_device_find_channel(phy_dev, b'voltage0', True)
 
-            self.tx_dev = _IIO.lib.iio_context_find_device(self.ctx, b'cf-ad9361-dds-core-lpc')
+            self.tx_dev = iio.iio_context_find_device(self.ctx, b'cf-ad9361-dds-core-lpc')
             if not self.tx_dev:
                 raise RuntimeError('cf-ad9361-dds-core-lpc not found')
             _enable_only_ch0_iq(self.tx_dev, is_output=True)
-            _IIO.lib.iio_device_set_kernel_buffers_count(self.tx_dev, 4)
+            iio.iio_device_set_kernel_buffers_count(self.tx_dev, 4)
 
             self._alloc_buffer(self.tx_buf_samples)
             time.sleep(0.05)
@@ -645,13 +700,14 @@ class OfdmBurstTx:
             self.tx_atten_db = float(tx_atten_db)
             if self._phy_tx0:
                 _chk_iio(
-                    _IIO.lib.iio_channel_attr_write_double(self._phy_tx0, b'hardwaregain', -abs(self.tx_atten_db)),
+                    get_libiio().lib.iio_channel_attr_write_double(self._phy_tx0, b'hardwaregain', -abs(self.tx_atten_db)),
                     'tx hardwaregain',
                 )
 
     def _safe_push(self):
+        iio = get_libiio().lib
         for attempt in range(4):
-            rc = _IIO.lib.iio_buffer_push(self.tx_buf)
+            rc = iio.iio_buffer_push(self.tx_buf)
             if rc >= 0:
                 return rc
             if attempt == 3:
@@ -663,17 +719,18 @@ class OfdmBurstTx:
         return 0
 
     def _alloc_buffer(self, n_samples: int):
+        iio = get_libiio().lib
         if self.tx_buf:
-            _IIO.lib.iio_buffer_destroy(self.tx_buf)
+            iio.iio_buffer_destroy(self.tx_buf)
             self.tx_buf = None
         self.tx_buf_samples = int(n_samples)
-        self.tx_buf = _IIO.lib.iio_device_create_buffer(self.tx_dev, self.tx_buf_samples, False)
+        self.tx_buf = iio.iio_device_create_buffer(self.tx_dev, self.tx_buf_samples, False)
         if not self.tx_buf:
             raise RuntimeError(f'Failed to create TX IIO buffer of {self.tx_buf_samples} samples')
-        step = _IIO.lib.iio_buffer_step(self.tx_buf)
+        step = iio.iio_buffer_step(self.tx_buf)
         if step != 4:
             raise RuntimeError(f'Expected 4 B/sample on TX ch0, got step={step}')
-        self._buf_ptr = _IIO.lib.iio_buffer_start(self.tx_buf)
+        self._buf_ptr = iio.iio_buffer_start(self.tx_buf)
         self._buf_bytes = self.tx_buf_samples * 4
         arr_type = ctypes.c_int16 * (self.tx_buf_samples * 2)
         self._tx_view = np.ctypeslib.as_array(arr_type.from_address(self._buf_ptr)).reshape(self.tx_buf_samples, 2)
@@ -756,18 +813,19 @@ class OfdmBurstTx:
 
     def close(self, restore_csr: bool = True):
         if self.tx_buf:
+            iio = get_libiio().lib
             try:
                 # Push one zero-filled buffer so DAC ends cleanly at 0+0j
                 if self._tx_view is not None:
                     self._tx_view.fill(0)
-                    _IIO.lib.iio_buffer_push(self.tx_buf)
+                    iio.iio_buffer_push(self.tx_buf)
                     time.sleep(0.03)
             except Exception:
                 pass
-            _IIO.lib.iio_buffer_destroy(self.tx_buf)
+            iio.iio_buffer_destroy(self.tx_buf)
             self.tx_buf = None
         if self.ctx:
-            _IIO.lib.iio_context_destroy(self.ctx)
+            get_libiio().lib.iio_context_destroy(self.ctx)
             self.ctx = None
             self._phy_tx0 = None
             time.sleep(0.05)
@@ -784,7 +842,7 @@ class OfdmBurstRx:
 
     def __init__(
         self,
-        board_ip: str = '192.168.5.201',
+        board_ip: str = DEFAULT_RX_IP,
         sample_rate: int = 10_000_000,
         freq_hz: float = 2.45e9,
         rx_gain_db: float = 35.0,
@@ -817,16 +875,17 @@ class OfdmBurstRx:
         self.refills = 0
 
         try:
+            iio = get_libiio().lib
             if configure_csr:
                 self.csr.configure_rx(
                     pre_ltf_samples=self.pre_ltf_samples,
                     frame_samples=self.frame_samples,
                     clear_stats=True,
                 )
-            self.ctx = _IIO.lib.iio_create_network_context(self.board_ip.encode())
+            self.ctx = iio.iio_create_network_context(self.board_ip.encode())
             if not self.ctx:
                 raise RuntimeError(f'Failed to open RX IIO context ip:{self.board_ip}')
-            _IIO.lib.iio_context_set_timeout(self.ctx, int(timeout_ms))
+            iio.iio_context_set_timeout(self.ctx, int(timeout_ms))
             _cfg_ad9361_phy(
                 self.ctx,
                 self.sample_rate,
@@ -834,20 +893,20 @@ class OfdmBurstRx:
                 rx_gain_db=self.rx_gain_db,
                 gain_mode=self.gain_mode,
             )
-            phy_dev = _IIO.lib.iio_context_find_device(self.ctx, b'ad9361-phy')
+            phy_dev = iio.iio_context_find_device(self.ctx, b'ad9361-phy')
             if phy_dev:
-                self._phy_rx0 = _IIO.lib.iio_device_find_channel(phy_dev, b'voltage0', False)
+                self._phy_rx0 = iio.iio_device_find_channel(phy_dev, b'voltage0', False)
 
-            self.rx_dev = _IIO.lib.iio_context_find_device(self.ctx, b'cf-ad9361-lpc')
+            self.rx_dev = iio.iio_context_find_device(self.ctx, b'cf-ad9361-lpc')
             if not self.rx_dev:
                 raise RuntimeError('cf-ad9361-lpc not found')
             _enable_only_ch0_iq(self.rx_dev, is_output=False)
-            _IIO.lib.iio_device_set_kernel_buffers_count(self.rx_dev, 4)
+            iio.iio_device_set_kernel_buffers_count(self.rx_dev, 4)
 
-            self.rx_buf = _IIO.lib.iio_device_create_buffer(self.rx_dev, self.rx_buf_samples, False)
+            self.rx_buf = iio.iio_device_create_buffer(self.rx_dev, self.rx_buf_samples, False)
             if not self.rx_buf:
                 raise RuntimeError(f'Failed to create RX IIO buffer of {self.rx_buf_samples} samples')
-            step = _IIO.lib.iio_buffer_step(self.rx_buf)
+            step = iio.iio_buffer_step(self.rx_buf)
             if step != 4:
                 raise RuntimeError(f'Expected 4 B/sample on RX ch0, got step={step}')
         except Exception:
@@ -863,13 +922,14 @@ class OfdmBurstRx:
             self.gain_mode = mode
             self.rx_gain_db = float(rx_gain_db)
             if self._phy_rx0:
+                iio = get_libiio().lib
                 _chk_iio(
-                    _IIO.lib.iio_channel_attr_write(self._phy_rx0, b'gain_control_mode', mode.encode()),
+                    iio.iio_channel_attr_write(self._phy_rx0, b'gain_control_mode', mode.encode()),
                     'rx gain_control_mode',
                 )
                 if mode == 'manual':
                     _chk_iio(
-                        _IIO.lib.iio_channel_attr_write_double(self._phy_rx0, b'hardwaregain', self.rx_gain_db),
+                        iio.iio_channel_attr_write_double(self._phy_rx0, b'hardwaregain', self.rx_gain_db),
                         'rx hardwaregain',
                     )
 
@@ -883,13 +943,14 @@ class OfdmBurstRx:
 
     def refill_once(self):
         """Refill RX buffer once. Returns list of (tag, iq_i16) or None on timeout."""
-        n_bytes = _IIO.lib.iio_buffer_refill(self.rx_buf)
+        iio = get_libiio().lib
+        n_bytes = iio.iio_buffer_refill(self.rx_buf)
         if n_bytes == -110:
             return None
         if n_bytes < 0:
             raise RuntimeError(f'iio_buffer_refill failed: {n_bytes}')
         self.refills += 1
-        start_ptr = _IIO.lib.iio_buffer_start(self.rx_buf)
+        start_ptr = iio.iio_buffer_start(self.rx_buf)
         raw = ctypes.string_at(start_ptr, int(n_bytes))
         samples = np.frombuffer(raw, dtype='<i2').reshape(-1, 2)
         return self.parser.feed(samples)
@@ -897,20 +958,21 @@ class OfdmBurstRx:
     def cancel(self):
         if self.rx_buf:
             try:
-                _IIO.lib.iio_buffer_cancel(self.rx_buf)
+                get_libiio().lib.iio_buffer_cancel(self.rx_buf)
             except Exception:
                 pass
 
     def close(self, restore_csr: bool = True):
         if self.rx_buf:
+            iio = get_libiio().lib
             try:
-                _IIO.lib.iio_buffer_cancel(self.rx_buf)
+                iio.iio_buffer_cancel(self.rx_buf)
             except Exception:
                 pass
-            _IIO.lib.iio_buffer_destroy(self.rx_buf)
+            iio.iio_buffer_destroy(self.rx_buf)
             self.rx_buf = None
         if self.ctx:
-            _IIO.lib.iio_context_destroy(self.ctx)
+            get_libiio().lib.iio_context_destroy(self.ctx)
             self.ctx = None
             self._phy_rx0 = None
         if restore_csr:
@@ -992,8 +1054,8 @@ def _selftest(tx_ip: str, rx_ip: str, sample_rate: int, freq_hz: float, rate_mbp
 
 
 def run_multirate_benchmark(
-    tx_ip: str = '192.168.5.200',
-    rx_ip: str = '192.168.5.201',
+    tx_ip: str = DEFAULT_TX_IP,
+    rx_ip: str = DEFAULT_RX_IP,
     sample_rate: int = 10_000_000,
     freq_hz: float = 2.45e9,
     rates=(6, 12, 18, 24, 36),
@@ -1159,8 +1221,8 @@ def run_multirate_benchmark(
 
 def main():
     ap = argparse.ArgumentParser(description='2-board OTA burst OFDM link over libiio ctypes.')
-    ap.add_argument('--tx-ip', default='192.168.5.200')
-    ap.add_argument('--rx-ip', default='192.168.5.201')
+    ap.add_argument('--tx-ip', default=DEFAULT_TX_IP)
+    ap.add_argument('--rx-ip', default=DEFAULT_RX_IP)
     ap.add_argument('--sample-rate', type=int, default=10_000_000, choices=[10_000_000, 20_000_000])
     ap.add_argument('--freq', type=float, default=2.45e9)
     ap.add_argument('--rate', type=int, default=24, choices=phy.ALL_RATES)
