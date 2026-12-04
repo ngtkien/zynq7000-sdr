@@ -7,4 +7,9 @@ for nbpsc = [1 2 4 6]
   printf('nbpsc %d: mapper->demapper roundtrip errors = %d\n', nbpsc, nd);
   if nd ~= 0, ok = false; end
 end
-if ok, printf('MAPPER ROUNDTRIP PASS\n'); else, printf('MAPPER ROUNDTRIP FAIL (gray mapping bug — fix before continuing)\n'); end
+if ok
+  printf('MAPPER ROUNDTRIP PASS\n');
+else
+  printf('MAPPER ROUNDTRIP FAIL (gray mapping bug — fix before continuing)\n');
+  error('test_mapper failed');
+end

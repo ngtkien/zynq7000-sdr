@@ -1,21 +1,28 @@
-function [waveform, info] = ofdm_tx(payload_bytes, mbps)
+function [waveform, info] = ofdm_tx(payload_bytes, mbps, seed)
 %OFDM_TX  IEEE 802.11a/g OFDM transmitter model, 20 MHz complex baseband.
-% payload_bytes: row vector of octet values (0..255), the PSDU.
+% payload_bytes: row vector of octet values (0..255), the PSDU (1..4095 bytes).
 % mbps: one of 6,9,12,18,24,36,48,54.
+% seed: optional 7-bit non-zero scrambler seed (or integer 1..127); default random.
 % Output: [STF(160) | LTF(160) | SIGNAL(80) | DATA(80*Nsym)] at 20 MSPS.
 % MATLAB/Octave compatible, no toolboxes required.
+
+if nargin < 3
+  seed = [];
+end
 
 p = params_80211a();
 ri = find([p.rates.mbps] == mbps, 1);
 if isempty(ri), error('unsupported rate'); end
 nbpsc = p.rates(ri).nbpsc;
 crate = p.rates(ri).crate;
-ncbps = 48 * nbpsc;
-ndbps_tab = [24,36,48,72,96,144,192,216];   % exact 802.11 table
-ndbps = ndbps_tab(ri);
+ncbps = p.rates(ri).ncbps;
+ndbps = p.rates(ri).ndbps;
 
 % ---------- SIGNAL field (24 bits) ----------
 nbytes = numel(payload_bytes);
+if nbytes < 1 || nbytes > 4095
+  error('PSDU length (%d bytes) must be in 1..4095', nbytes);
+end
 sig = zeros(1,24);
 sig(1:4) = p.rates(ri).sigbits;             % R1..R4
 sig(5) = 0;                                 % reserved
@@ -46,7 +53,7 @@ npad = mod(-numel(data_uncoded), ndbps);
 data_uncoded = [data_uncoded, zeros(1,npad)];
 nsym = numel(data_uncoded)/ndbps;
 
-data_scr = scrambler80211(data_uncoded);
+[data_scr, ~, seed_used] = scrambler80211(data_uncoded, seed);
 % IEEE 802.11-2020 sec. 17.3.5.5: overwrite the 6 scrambled tail bits with
 % zeros so the convolutional encoder returns to state 0 before pad bits.
 data_scr(16 + nbytes*8 + (1:6)) = 0;
@@ -69,5 +76,6 @@ end
 [stf, ltf] = preamble80211();
 waveform = [stf, ltf, wave];
 info = struct('mbps', mbps, 'nbytes', nbytes, 'ndata_sym', nsym, ...
-              'total_samples', numel(waveform), 'ndbps', ndbps, 'ncbps', ncbps);
+              'total_samples', numel(waveform), 'ndbps', ndbps, 'ncbps', ncbps, ...
+              'scrambler_seed', seed_used);
 end

@@ -104,17 +104,19 @@ Same `.m` files. `cd` to this folder and run `test_loopback` (no extension) or
 | 4 | `… test_ofdm_tx.m` | TX gates vs `../../results/ref_*_openofdm.csv` |
 | 5 | `… test_multipath.m` | multipath + timing-offset trials |
 | 6 | `… test_e2e_image.m` | `RESULT: PASS … byte-identical=1`, writes `rximg.png` |
-| 7 | `… test_dfe_rf.m` | `== dfe_rf_model: 5/5 gates passed ==` (v2.0 bit-accurate DFE + 54 Mbps A/B) |
+| 7 | `… test_dfe_rf.m` | `== dfe_rf_model: 6/6 gates passed ==` (v2.0 bit-accurate DFE + 54 Mbps A/B) |
 | 8 | `… test_golden_11a_fcs.m` | `== 7/7 openofdm golden captures passed ==` |
-| 9 | `… test_phase_c_sync_fxp.m` | `== Phase-C Fixed-Point Sync/FFT Signoff: 20/20 gates passed ==` |
-| 10 | `… plot_evidence.m` | PNGs under `../../results/mc0b_*.png` |
+| 9 | `… test_golden_all_captures.m` | `== 16/16 conducted captures passed ==` |
+| 10 | `… test_robustness.m` | `== test_robustness: 10/10 gates passed ==` |
+| 11 | `… test_phase_c_sync_fxp.m` | `== Phase-C Fixed-Point Sync/FFT Signoff: 21/21 gates passed ==` |
+| 12 | `… plot_evidence.m` | PNGs under `../../results/mc0b_*.png` |
 
 Full one-liner sequence (or run `../../ofdm-link sim all`):
 
 ```bash
 cd projects/ofdm-link/sim/octave
 OCT='flatpak run org.octave.Octave --no-gui --quiet'
-for t in test_loopback test_mapper test_viterbi test_ofdm_tx test_multipath test_e2e_image test_dfe_rf test_golden_11a_fcs test_phase_c_sync_fxp plot_evidence; do
+for t in test_loopback test_robustness test_mapper test_viterbi test_ofdm_tx test_multipath test_e2e_image test_dfe_rf test_golden_11a_fcs test_golden_all_captures test_phase_c_sync_fxp plot_evidence; do
   echo "======== $t ========"
   $OCT ${t}.m || exit 1
 done
@@ -128,21 +130,19 @@ done
 
 | Script | Role | Needs |
 |---|---|---|
-| **`test_loopback.m`** | **Main regression (12 gates):** noiseless all rates 6–54; CFO ±5/20/−15 kHz @24 Mbps; AWGN 15 dB ×10 @6 Mbps | none |
+| **`test_loopback.m`** | **Main regression (12 gates):** all rates 6–54 (incl. bytes ≥128, >127 pilot symbols, random scrambler seeds, leading noise + offset); CFO ±5/20/−15 kHz @24 Mbps; AWGN 10 dB ×10 @6 Mbps | none |
+| `test_robustness.m` | Extended robustness: 16/64-QAM AWGN, 3-ray multipath, SFO+CFO, pure-noise/single-peak/truncated/reserved-bit rejection | none |
 | `test_mapper.m` | Mapper ↔ demapper roundtrip for nbpsc 1/2/4/6 | none |
 | `test_viterbi.m` | Convenc → Viterbi exact decode + 3% flip probe | none |
-| `test_ofdm_tx.m` | TX self-checks / STF·LTF correlation vs openofdm CSV refs | `../../results/ref_stf16_openofdm.csv`, `ref_ltf_openofdm.csv` |
+| `test_ofdm_tx.m` | TX self-checks / STF·LTF amplitude, STF/LTF power ratio & correlation vs openofdm CSV refs | `../../results/ref_stf16_openofdm.csv`, `ref_ltf_openofdm.csv` |
 | `test_multipath.m` | 2-ray multipath + random timing pad @20 dB SNR | none |
-| `test_e2e_image.m` | PNG (`testimg.png`) → `xfr_image_tx` → CFO+echo+AWGN → `xfr_image_rx` → `rximg.png` | `testimg.png` |
-| `test_dfe_rf.m` | Phase B `dfe_rf` v2.0 integer reference gates (bypass, RX DC+IQ `IRR`, TX Polar CFR, Mute Ramp, 54 Mbps A/B) | none |
+| `test_e2e_image.m` | PNG (`testimg.png`) + >256-chunk buffer → `xfr_image_tx` → CFO+echo+AWGN → `xfr_image_rx` → `rximg.png` | `testimg.png` |
+| `test_dfe_rf.m` | Phase B `dfe_rf` v2.0 integer reference gates (bypass, RX DC+IQ `IRR`, TX Polar CFR, Mute Ramp, 54 Mbps A/B, DC-blocker latency/truncation) | none |
 | `test_golden_11a_fcs.m` | Decode + IEEE 802.11 FCS (`crc32_80211`) across all 7 `dot11a_*.dat` golden captures | openofdm conducted dir |
-| `test_phase_c_sync_fxp.m` | Pre-Phase-C fixed-point RX sync/CORDIC/FFT signoff (8 rates, ±120 kHz CFO, multipath, 7/7 golden captures) | openofdm conducted dir |
+| `test_golden_all_captures.m` | Consolidated scan across all 16 `*.dat` conducted captures (`dot11a_*` FCS/MAC + `dot11n_*` legacy L-SIG) | openofdm conducted dir |
+| `test_phase_c_sync_fxp.m` | Fixed-point RX sync/CORDIC/FFT signoff (8 rates, ±120 kHz CFO, multipath, 7/7 golden captures, RTL bit-exact hooks) | openofdm conducted dir |
 | `plot_evidence.m` | Offline plots: `|w(t)|`, spectrum, 16-QAM constellation → `../../results/` | none |
-| `test_golden_11a_scan.m` | Scan / decode all `dot11a_*.dat` golden files | openofdm conducted dir |
-| `test_golden_all_captures.m` | Same for all `*.dat` in conducted | openofdm conducted dir |
-| `test_golden_rates_matrix.m` | Wrapper calling `test_golden_11a_fcs` across all 7 rates | openofdm conducted dir |
-| `test_golden_spotcheck.m` | Spot-check 9/24/48 Mbps with ±3 sample scan | openofdm |
-| `test_golden_12mbps.m` | Single 12 Mbps capture + MAC byte search | openofdm |
+| `../refdec/test_tx_external_decode.py` | External Python `refdec` decode across all 8 `ofdm_tx` rates + random seeds | flatpak Octave + python3/numpy |
 
 > **Path note:** the golden scripts default to
 > `../../../../thirdparty/open-sdr/openofdm/testing_inputs/conducted/`
@@ -156,11 +156,12 @@ referred to in project docs / `AGENTS.md`.
 
 | File | Function |
 |---|---|
-| `params_80211a.m` | Rates, subcarrier maps, puncturing tables |
-| `ofdm_tx.m` | `[waveform, info] = ofdm_tx(payload_bytes, mbps)` — 20 MSPS complex row (with post-scramble tail zeroing) |
-| `ofdm_rx.m` | `[psdu, info] = ofdm_rx(rx)` — vectorized bounded sync, CFO, EQ, Viterbi, descramble, SNR & EVM |
-| `ofdm_rx_sync_fxp.m` | Pre-Phase-C hardware-accurate fixed-point RX front-end (12-bit ADC, shift-add SC, 20-bit BAM CORDIC, 64-pt radix-2 FFT) |
-| `dfe_rf_model.m` | Bit-accurate integer model of `fpga-platform` `dfe_rf` v2.0 (DC blocker, Q2.14 2×2 IQ comp, Polar CFR, Burst Ramp, EWMA power) |
+| `params_80211a.m` | Rates (`nbpsc`, `crate`, `ncbps`, `ndbps`, `sigbits`), subcarrier maps |
+| `ofdm_tx.m` | `[waveform, info] = ofdm_tx(payload_bytes, mbps [, seed])` — 20 MSPS complex row (random scrambler seed by default, post-scramble tail zeroing) |
+| `ofdm_rx.m` | `[psdu, info] = ofdm_rx(rx)` — vectorized bounded sync (no single-peak fallback), CFO, EQ, Viterbi, descramble, SNR & EVM |
+| `ofdm_rx_sync_fxp.m` | RTL-aligned fixed-point RX front-end (12-bit ADC, shift-add SC, `ofdm_cordic20` `>>>`/`<<6`/`sat12`, bit-exact `ofdm_fft_sdf` + bit-exact hooks) |
+| `gen_ofdm_phy_tv.m` | Generates RTL `.mem` test vectors + `tv_manifest.txt` into `../../../../output/ofdm_phy_tv` (all 8 `ofdm_tx` rates + all 7 conducted 11a captures) |
+| `dfe_rf_model.m` | Bit-accurate integer model of `fpga-platform` `dfe_rf` v2.0 (DC blocker w/ 12-bit `dc_est` & pipeline stride, Q2.14 2×2 IQ comp, Polar CFR, Burst Ramp, EWMA power) |
 | `ofdm_symbol_mod.m` | One OFDM symbol (CP+FFT) from 48 data subcarriers |
 | `preamble80211.m` / `preamble80211_ltf_freq.m` | STF / LTF |
 | `pilot_polarity127.m` | 127-entry pilot polarity sequence |

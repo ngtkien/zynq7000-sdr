@@ -1,4 +1,5 @@
 clear; clc; addpath('.');
+rng(20261205);
 ok = true;
 for crate = [1/2, 2/3, 3/4]
   for trial = 1:3
@@ -22,5 +23,13 @@ noisy = coded; flips = randperm(numel(coded), round(0.03*numel(coded)));
 noisy(flips) = 1 - noisy(flips);
 dec = viterbi80211(noisy, 1/2);
 nerr = sum(dec(1:numel(bits)) ~= bits);
-printf('with 3%% channel bit flips: decoded bit errors = %d (expect 0 or few)\n', nerr);
-if ok, printf('VITERBI KAT PASS\n'); else, printf('VITERBI KAT FAIL\n'); end
+printf('with 3%% channel bit flips: decoded bit errors = %d (expect <= 2)\n', nerr);
+if nerr > 2
+  ok = false;
+end
+if ok
+  printf('VITERBI KAT PASS\n');
+else
+  printf('VITERBI KAT FAIL\n');
+  error('test_viterbi failed');
+end

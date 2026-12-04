@@ -20,23 +20,37 @@ for c in SUBCARRIERS:
     lts_freq[FFT_MAPPING[c]] = LTS_REF[c]
 lts_time = np.fft.ifft(lts_freq)
 
-def find_packets(iq, stride=2):
+def find_packets(iq, stride=1):
     n = len(iq)
-    idxs = list(range(0, n-64, stride))
-    cc = np.zeros(len(idxs))
+    if n < 128:
+        return []
     nl = np.linalg.norm(lts_time)
+    if stride == 1:
+        xc_raw = np.correlate(iq, lts_time, mode='valid')
+        ep = np.concatenate(([0.0], np.cumsum(np.abs(iq) ** 2)))
+        seg_pow = np.maximum(ep[64:n + 1] - ep[:n - 63], 0.0)
+        cc = np.abs(xc_raw) / (np.sqrt(seg_pow) * nl + 1e-12)
+        starts = []
+        for k in range(1, len(cc) - 65):
+            if cc[k] > 0.5 and cc[k] >= cc[k - 1] and cc[k] >= cc[k + 1] and cc[k + 64] > 0.5:
+                st = k - 32 - 160
+                if st >= 0:
+                    starts.append((st, float((cc[k] + cc[k + 64]) / 2.0)))
+        return sorted(starts, key=lambda x: -x[1])
+    idxs = list(range(0, n - 64, stride))
+    cc = np.zeros(len(idxs))
     for k, i in enumerate(idxs):
-        seg = iq[i:i+64]
-        cc[k] = abs(np.sum(seg*np.conj(lts_time)))/(np.linalg.norm(seg)*nl + 1e-12)
+        seg = iq[i:i + 64]
+        cc[k] = abs(np.sum(seg * np.conj(lts_time))) / (np.linalg.norm(seg) * nl + 1e-12)
     peaks = []
-    for k in range(1, len(cc)-1):
-        if cc[k] > 0.5 and cc[k] >= cc[k-1] and cc[k] >= cc[k+1]:
+    for k in range(1, len(cc) - 1):
+        if cc[k] > 0.5 and cc[k] >= cc[k - 1] and cc[k] >= cc[k + 1]:
             peaks.append((idxs[k], cc[k]))
     starts = []
     for i, (p1, v1) in enumerate(peaks):
-        for p2, v2 in peaks[i+1:]:
-            if abs((p2-p1)-64) <= stride:
-                starts.append((p1-32-160, (v1+v2)/2))
+        for p2, v2 in peaks[i + 1:]:
+            if abs((p2 - p1) - 64) <= stride:
+                starts.append((p1 - 32 - 160, (v1 + v2) / 2))
                 break
     return sorted([s for s in starts if s[0] >= 0], key=lambda x: -x[1])
 
@@ -80,11 +94,13 @@ def decode_full_frame(iq, start):
     sig24 = dec[:24]
     strbits = ''.join(map(str, sig24))
     rate = RATE_BITS.get(strbits[:4], 0)
+    reserved_ok = (sig24[4] == 0)
     length = int(strbits[5:17][::-1], 2)
     parity_ok = sum(sig24[:18]) % 2 == 0
     tail_ok = strbits[18:] == '000000'
-    if not (rate and parity_ok and tail_ok and 0 < length < 4096):
-        return {'rate': rate, 'len': length, 'parity_ok': parity_ok, 'tail_ok': tail_ok, 'psdu': None}
+    if not (rate and reserved_ok and parity_ok and tail_ok and 0 < length < 4096):
+        return {'rate': rate, 'len': length, 'reserved_ok': reserved_ok,
+                'parity_ok': parity_ok, 'tail_ok': tail_ok, 'psdu': None}
     n_bpsc, n_cbps, n_dbps = RATE_PARAMETERS[rate]
     nsym = int(np.ceil((16+length*8+6)/n_dbps))
     allcarriers = []

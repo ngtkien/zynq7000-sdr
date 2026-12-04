@@ -120,7 +120,9 @@ def depunc_viterbi(bits, rate, terminated=False):
         # the 6 zero tail bits are already present in the input — no extra
         # flush needed, and the final encoder state is known to be zero.
         return viterbi(list(bits), terminated=True)
-    return viterbi(list(bits) + [0]*12, terminated=False)
+    # Append erasure pairs (2), not hard zeros, so un-transmitted pad bits
+    # do not bias the traceback away from the scrambled tail state.
+    return viterbi(list(bits) + [2]*12, terminated=False)
 
 def descramble(bits):
     # The first 7 scrambled input bits correspond to the all-zero SERVICE bits,

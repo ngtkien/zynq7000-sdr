@@ -27,12 +27,22 @@ for k = 1:numel(frames)
   f = frames{k};
   fprintf('  frame seq=%d len=%d crc_ok=%d\n', f.seq, f.len, f.crc_ok);
 end
-if isempty(rximg)
-  fprintf('RESULT: FAIL — reassembly incomplete\n');
+if isempty(rximg) || ~isequal(uint8(rximg), img)
+  fprintf('RESULT: FAIL — reassembly mismatch\n');
+  error('test_e2e_image failed');
 else
-  same = isequal(uint8(rximg), img);
-  fprintf('RESULT: %s — rx %d bytes, byte-identical=%d\n', char('PASS'.*(same>0)+'FAIL'.*(same==0)), numel(rximg), same);
-  if same
-    fh = fopen('rximg.png','wb'); fwrite(fh, uint8(rximg)); fclose(fh);
-  end
+  fprintf('RESULT: PASS — rx %d bytes, byte-identical=1\n', numel(rximg));
+  fh = fopen('rximg.png','wb'); fwrite(fh, uint8(rximg)); fclose(fh);
 end
+
+% Verify >256 chunks (16-bit seq/total header width)
+big_buf = uint8(mod(0:519, 256));
+[w_big, meta_big] = xfr_image_tx(big_buf, 54, 2);
+if meta_big.nchunks ~= 260
+  error('Expected 260 chunks, got %d', meta_big.nchunks);
+end
+[rx_big, frames_big] = xfr_image_rx(w_big);
+if numel(frames_big) ~= 260 || ~isequal(uint8(rx_big), big_buf)
+  error('test_e2e_image >256-chunk roundtrip failed (%d frames)', numel(frames_big));
+end
+fprintf('RESULT: PASS — >256 chunks (%d chunks) byte-identical\n', meta_big.nchunks);

@@ -1,15 +1,15 @@
-function [stf, ltf] = preamble80211()
+function [stf, ltf, ltf_freq] = preamble80211()
 %PREAMBLE80211  802.11a/g legacy preamble: STF (160 smp) + LTF (160 smp incl GI2).
 %
 % Provenance: frequency-domain constants cross-validated against the openofdm
-% reference decoder (repos/open-sdr/openofdm/scripts/decode.py) time-domain
+% reference decoder (thirdparty/open-sdr/openofdm/scripts/decode.py) time-domain
 % preamble samples — NOT from memory. Index arrangement: MATLAB-native fft
 % order, subcarrier k -> index mod(k,64)+1. NO fftshift anywhere.
 
 % ---------- STF ----------
 % nonzero subcarriers at sc = +-4,+-8,...,+-24 (every 4th) => time period 16.
-% complex values derived from openofdm reference time-domain samples
-% (16-pt FFT of the unique 16 samples; signs verified 2026-11-27):
+% tones already have unit-magnitude*sqrt(2) = (1+1i), so IEEE 802.11 sqrt(13/6)
+% gives equal mean sample power between STF and LTF (52/64^2 in ifft scaling):
 pos_sc  = [4, 8, 12, 16, 20, 24];
 pos_val = [-(1+1i), -(1+1i), (1+1i), (1+1i), (1+1i), (1+1i)];
 neg_sc  = [-4, -8, -12, -16, -20, -24];
@@ -19,7 +19,7 @@ for k = 1:6
   S(mod(pos_sc(k),64)+1) = pos_val(k);
   S(mod(neg_sc(k),64)+1) = neg_val(k);
 end
-S = S * sqrt(13/6) / 2;   % standard amplitude scaling (sqrt(13/6), /2 for sts energy)
+S = S * sqrt(13/6);
 stf64 = ifft(S, 64);      % periodic with period 16 by construction
 stf = repmat(stf64(1:16), 1, 10);   % 10 short symbols = 160 samples
 
@@ -38,4 +38,5 @@ end
 ltf64 = ifft(L, 64);
 gi2 = ltf64(33:64);                 % 32-sample long guard interval
 ltf = [gi2, ltf64, ltf64];          % GI2 + T1 + T2 = 160 samples
+ltf_freq = L;
 end

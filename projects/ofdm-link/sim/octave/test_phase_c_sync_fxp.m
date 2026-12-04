@@ -120,6 +120,27 @@ for f = 1:numel(files)
           short_name, best.mbps, ok, best.evm_db, round(best.cfo_total_hz), tern(ok));
 end
 
+% ---- 5. Bit-exact RTL hook checks (fft64, cordic_vec, cordic_nco, trace) ----
+total = total + 1;
+[ang_chk, ~] = ofdm_rx_sync_fxp([], struct('op', 'cordic_vec', 'x', 123456, 'y', -78910));
+[rot_i, rot_q] = ofdm_rx_sync_fxp([], struct('op', 'cordic_nco', 'i', [500, -300], 'q', [100, 400], 'dphi', 4194));
+p802 = params_80211a();
+qpsk4 = [1+1i, 1-1i, -1+1i, -1-1i] / sqrt(2);
+f4 = zeros(1, 64); f4(p802.idx_data) = qpsk4(mod(0:47, 4)+1); f4(p802.idx_pilot) = [1 1 1 -1];
+x4 = ifft(f4, 64);
+sc4 = 12000 / max(max(abs(real(x4))), max(abs(imag(x4))));
+xi4 = round(real(x4) * sc4); xq4 = round(imag(x4) * sc4);
+[Yi4, Yq4] = ofdm_rx_sync_fxp([], struct('op', 'fft64', 'i', xi4, 'q', xq4));
+yref4 = fft(xi4 + 1i*xq4, 64) / 64.0;
+fft_evm = 10*log10(mean(abs((Yi4 + 1i*Yq4) - yref4).^2) / mean(abs(yref4).^2));
+[pt, it] = ofdm_rx_sync_fxp(ofdm_tx(uint8('hook-trace-check'), 12), struct('trace', true));
+g5 = (ang_chk == -94917) && numel(rot_i) == 2 && numel(rot_q) == 2 && ...
+     (fft_evm < -60.0) && it.ok && it.service_ok && isfield(it, 'trace') && ...
+     isfield(it.trace, 'dphi_total') && numel(it.trace.Y1_i) == 64;
+if g5, pass = pass + 1; end
+fprintf('FXP G5 RTL bit-exact hooks (vec=%d, fft_evm=%.2fdB, trace=1): %s\n', ...
+        ang_chk, fft_evm, tern(g5));
+
 fprintf('\n== Phase-C Fixed-Point Sync/FFT Signoff: %d/%d gates passed (worst noiseless EVM=%.1f dB) ==\n', ...
         pass, total, worst_evm);
 if pass ~= total || worst_evm > -34.0

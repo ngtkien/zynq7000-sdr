@@ -12,7 +12,7 @@ for trial = 1:10
   wn = wc + sqrt(npow/2)*(randn(size(wc)) + 1i*randn(size(wc)));
   [psdu, info] = ofdm_rx(wn);
   total = total + 1;
-  if info.ok && isequal(uint8(psdu), msg), pass = pass + 1; end
+  if info.ok && info.service_ok && isequal(uint8(psdu), msg), pass = pass + 1; end
 end
 fprintf('multipath 2-ray echo 500ns -6dB, 20dB SNR: %d/%d correct\n', pass, total);
 % timing offset robustness: prepend random padding samples
@@ -25,6 +25,9 @@ for trial = 1:10
   npow = mean(abs(w).^2) * 10^(-20/10);
   wn = wp + sqrt(npow/2)*(randn(size(wp)) + 1i*randn(size(wp)));
   [psdu, info] = ofdm_rx(wn);
-  if info.ok && isequal(uint8(psdu), msg), pass2 = pass2 + 1; end
+  if info.ok && info.service_ok && isequal(uint8(psdu), msg), pass2 = pass2 + 1; end
 end
 fprintf('random timing offset + AWGN 20dB: %d/10 correct\n', pass2);
+if pass < 10 || pass2 < 10
+  error('test_multipath failed (mp=%d/10, timing=%d/10)', pass, pass2);
+end

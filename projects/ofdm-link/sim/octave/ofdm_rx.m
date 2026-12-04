@@ -9,8 +9,7 @@ function [psdu, info] = ofdm_rx(rx)
 
 p = params_80211a();
 polarity = pilot_polarity127();
-ndbps_tab = [24,36,48,72,96,144,192,216];
-fs = 20e6;
+fs = p.fs;
 info = struct('ok', false);
 
 rx = rx(:).';   % row
@@ -62,7 +61,7 @@ t = (0:N-1) / fs;
 rx1 = rx .* exp(-1i*2*pi*cfo_coarse*t);
 
 % ---------- 3. Fine sync: vectorized LTF cross-correlation + LTS-pair check ----------
-[~, ltfref] = preamble80211();
+[~, ltfref, Lseq] = preamble80211();
 ltfT1 = ltfref(33:96);
 ltf_norm = norm(ltfT1);
 est0 = 1;
@@ -93,8 +92,9 @@ for a = 1:npk-64
   end
 end
 if ltf_start < 0
-  [~, imx] = max(xc);
-  ltf_start = est0 + imx - 1;
+  info.err = 'no LTS twin peak found';
+  psdu = [];
+  return;
 end
 info.ltf_start = ltf_start;
 
@@ -122,13 +122,6 @@ T2 = rx2(ltf_start+64 : ltf_start+127);
 Y1 = fft(T1, 64);
 Y2 = fft(T2, 64);
 Yl = (Y1 + Y2) / 2;
-Lneg = [1,1,-1,-1,1,1,-1,1,-1,1,1,1,1,1,1,-1,-1,1,1,-1,1,-1,1,1,1,1];
-Lpos = [1,-1,-1,1,1,-1,1,-1,1,-1,-1,-1,-1,-1,1,1,-1,-1,1,-1,1,-1,1,1,1,1];
-Lseq = zeros(1,64);
-for j = 1:26
-  Lseq(mod(j-27,64)+1) = Lneg(j);
-  Lseq(mod(j,64)+1)    = Lpos(j);
-end
 H = zeros(1,64);
 used = [p.idx_data, p.idx_pilot];
 H(used) = Yl(used) ./ Lseq(used);
@@ -136,7 +129,7 @@ noise_ltf = mean(abs(Y1(used) - Y2(used)).^2) / 2;
 sig_ltf   = mean(abs(Yl(used)).^2);
 info.snr_proxy_db = 10 * log10(sig_ltf / max(noise_ltf, 1e-15));
 
-% ---------- 6. SIGNAL symbol (terminated Viterbi + parity & tail gate) ----------
+% ---------- 6. SIGNAL symbol (terminated Viterbi + reserved/parity/tail gate) ----------
 pos = ltf_start + 128;
 symsig = extract_symbol(rx2, pos, H, p, polarity(1));
 sbits = demapper80211(symsig, 1);
@@ -144,38 +137,43 @@ sdeint = deinterleave80211(sbits, 48, 1);
 sigdec = viterbi80211(sdeint, 1/2, true);
 sig24 = sigdec(1:24);
 sigbits = sig24(1:4);
-ratesig = sprintf('%d%d%d%d', sigbits);
-ratemap = containers.Map({'1101','1111','0101','0111','1001','1011','0001','0011'}, ...
-                         {6,9,12,18,24,36,48,54});
-if ~isKey(ratemap, ratesig)
-  info.err = ['SIGNAL rate bits invalid: ' ratesig];
+ri = [];
+for k = 1:numel(p.rates)
+  if isequal(sigbits, p.rates(k).sigbits)
+    ri = k;
+    break;
+  end
+end
+if isempty(ri)
+  info.err = ['SIGNAL rate bits invalid: ' sprintf('%d%d%d%d', sigbits)];
   psdu = [];
   return;
 end
-mbps = ratemap(ratesig);
+mbps = p.rates(ri).mbps;
 nbytes = 0;
 for b = 1:12
   nbytes = nbytes + sig24(5+b) * 2^(b-1);
 end
 info.mbps = mbps;
 info.nbytes = nbytes;
+reserved_ok = (sig24(5) == 0);
 parity_ok = mod(sum(sig24(1:18)), 2) == 0;
 tail_ok   = all(sig24(19:24) == 0);
+info.reserved_ok = reserved_ok;
 info.parity_ok = parity_ok;
 info.tail_ok   = tail_ok;
 
-if ~parity_ok || ~tail_ok || nbytes == 0 || nbytes > 4095
-  info.err = 'SIGNAL header parity/tail/length check failed';
+if ~reserved_ok || ~parity_ok || ~tail_ok || nbytes == 0
+  info.err = 'SIGNAL header reserved/parity/tail/length check failed';
   psdu = [];
   return;
 end
 
 % ---------- 7. DATA symbols (untruncated Viterbi for scrambled pad bits) ----------
-ri = find([p.rates.mbps] == mbps, 1);
 nbpsc = p.rates(ri).nbpsc;
 crate = p.rates(ri).crate;
-ncbps = 48 * nbpsc;
-ndbps = ndbps_tab(ri);
+ncbps = p.rates(ri).ncbps;
+ndbps = p.rates(ri).ndbps;
 nsym  = ceil((16 + nbytes*8 + 6) / ndbps);
 if pos + 80*(1 + nsym) - 1 > N
   info.err = 'truncated frame before end of DATA symbols';
@@ -216,7 +214,7 @@ for k = 1:nbytes
   end
   psdu(k) = v;
 end
-info.ok = info.parity_ok && info.tail_ok;
+info.ok = info.reserved_ok && info.parity_ok && info.tail_ok;
 end
 
 function dsym = extract_symbol(rx, pos, H, p, pol)

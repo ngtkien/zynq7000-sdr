@@ -1,5 +1,5 @@
-%TEST_OFDM_TX  self-validation of the 802.11a/g TX model — M-C0b acceptance gates.
-% Run: octave --no-gui test_ofdm_tx.m   (from this directory)
+%TEST_OFDM_TX  Self-validation of the 802.11a/g TX model.
+% Run: flatpak run org.octave.Octave --no-gui --quiet test_ofdm_tx.m
 clear; clc;
 addpath('.');
 results_dir = '../../results';
@@ -11,17 +11,26 @@ ref16 = d(:,1).' + 1i*d(:,2).';
 mine16 = stf(1:16);
 a = mine16 / norm(mine16); b = ref16 / norm(ref16);
 xc = abs(sum(a .* conj(b))) / sqrt(sum(abs(a).^2)*sum(abs(b).^2));
-printf('  STF normalized correlation vs openofdm ref: %.4f\n', xc);
-g1a = xc > 0.98;
+stf_max_diff = max(abs(mine16 - ref16));
+stf_amp_ratio = norm(mine16) / norm(ref16);
+printf('  STF vs openofdm ref: corr=%.4f amp_ratio=%.4f max_abs_diff=%.4f\n', ...
+       xc, stf_amp_ratio, stf_max_diff);
+g1a = (xc > 0.98) && (stf_max_diff < 0.002) && (abs(stf_amp_ratio - 1.0) < 0.01);
 
 d2 = csvread([results_dir '/ref_ltf_openofdm.csv']);
 refltf = d2(:,1).' + 1i*d2(:,2).';
 al = ltf / norm(ltf); bl = refltf / norm(refltf);
 xcl = abs(sum(al .* conj(bl))) / sqrt(sum(abs(al).^2)*sum(abs(bl).^2));
-printf('  LTF normalized correlation vs openofdm ref: %.4f\n', xcl);
-g1b = xcl > 0.98;
+ltf_amp_ratio = norm(ltf) / norm(refltf);
+% Sample 1 of openofdm LONG_PREAMBLE is 0.5x raised-cosine windowed; samples 2..160 match unwindowed
+ltf_body_diff = max(abs(ltf(2:160) - refltf(2:160)));
+stf_ltf_pwr_ratio = mean(abs(stf).^2) / mean(abs(ltf(33:160)).^2);
+printf('  LTF vs openofdm ref: corr=%.4f amp_ratio=%.4f body_diff=%.4f stf/ltf_pwr=%.6f\n', ...
+       xcl, ltf_amp_ratio, ltf_body_diff, stf_ltf_pwr_ratio);
+g1b = (xcl > 0.98) && (ltf_body_diff < 0.002) && (abs(ltf_amp_ratio - 1.0) < 0.01) && ...
+      (abs(stf_ltf_pwr_ratio - 1.0) < 1e-9);
 g1 = g1a && g1b;
-printf('%s  G1 preamble matches openofdm reference (corr>0.98)\n', tern(g1));
+printf('%s  G1 preamble matches openofdm amplitude & STF/LTF power ratio\n', tern(g1));
 
 % ---------- gate 2: STF periodicity ----------
 x = stf(1:64);
@@ -50,9 +59,13 @@ printf('  waveform length %d, expected %d (ndata_sym=%d)\n', numel(w), expect, i
 g4 = numel(w) == expect;
 printf('%s  G4 correct waveform length\n', tern(g4));
 
-% ---------- gate 5: scrambler involution ----------
+% ---------- gate 5: scrambler involution (explicit & random default seed) ----------
+rng(20261205);
 b = randi([0 1], 1, 200);
-g5 = isequal(scrambler80211(scrambler80211(b)), b);
+seed_fix = [1 0 1 1 0 1 0];
+[s_rand, ~, seed_used] = scrambler80211(b);
+g5 = isequal(scrambler80211(scrambler80211(b, seed_fix), seed_fix), b) && ...
+     isequal(scrambler80211(s_rand, seed_used), b) && any(seed_used);
 printf('%s  G5 scrambler involution\n', tern(g5));
 
 % ---------- gate 6: interleaver reversibility ----------
@@ -86,5 +99,11 @@ for m = [6 9 12 18 24 36 48 54]
 end
 printf('%s  G8 all 8 rates produce finite waveforms\n', tern(g8));
 
+all_ok = g1 && g2 && g3 && g4 && g5 && g6 && g7 && g8;
 printf('\n==== summary: ');
-if g1&&g2&&g3&&g4&&g5&&g6&&g7&&g8, printf('ALL GATES PASS\n'); else, printf('FAILURES PRESENT\n'); end
+if all_ok
+  printf('ALL GATES PASS\n');
+else
+  printf('FAILURES PRESENT\n');
+  error('test_ofdm_tx failed');
+end

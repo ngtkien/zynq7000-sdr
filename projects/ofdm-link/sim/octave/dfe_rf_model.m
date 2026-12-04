@@ -22,10 +22,11 @@ rx_q = sat12_vec(round(double(rx_q(:).')));
 rx_dc_active = (~cfg.rx_bypass) && cfg.rx_dc_en;
 rx_iq_active = (~cfg.rx_bypass) && cfg.rx_iq_en;
 k_shift = min(14, max(4, round(cfg.rx_dc_shift)));
+dc_stride = round(cfg.rx_dc_valid_stride);
 
 if rx_dc_active
-  [dc_i, est_i] = dc_block_12(rx_i, k_shift);
-  [dc_q, est_q] = dc_block_12(rx_q, k_shift);
+  [dc_i, est_i] = dc_block_12(rx_i, k_shift, dc_stride);
+  [dc_q, est_q] = dc_block_12(rx_q, k_shift, dc_stride);
 else
   dc_i = rx_i;
   dc_q = rx_q;
@@ -174,7 +175,7 @@ end
 function cfg = apply_defaults(c)
 defs = struct( ...
   'rx_bypass', 1, 'tx_bypass', 1, 'rx_dc_en', 0, 'tx_clip_en', 0, ...
-  'rx_dc_shift', 8, 'rx_iq_en', 0, 'tx_cfr_mode', 0, 'tx_gate_en', 0, ...
+  'rx_dc_shift', 8, 'rx_dc_valid_stride', 12, 'rx_iq_en', 0, 'tx_cfr_mode', 0, 'tx_gate_en', 0, ...
   'tx_burst_mute', 0, 'tx_clip_thresh', 32752, 'rx_clip_thresh', 2016, ...
   'rx_iq_gain_i', 16384, 'rx_iq_gain_q', 16384, 'rx_iq_phase_c', 0, ...
   'tx_ramp_step', 256 ...
@@ -188,23 +189,83 @@ end
 cfg = c;
 end
 
-function [y, dc_hist] = dc_block_12(x, shift_k)
+function [y, dc_hist] = dc_block_12(x, shift_k, valid_stride)
+%DC_BLOCK_12  Bit-exact 12-bit DC blocker matching dfe_dc_blocker.v.
+% Models 26-bit signed accumulator wrap, 12-bit signed truncation of dc_est
+% (acc_reg >>> shift_k)[11:0], and the 4-stage RTL feedback pipeline
+% (zero extra sample delay at AD9361 valid_stride >= 4, e.g. 20 MSPS @ 240 MHz;
+% cycle-accurate 3-sample feedback delay when valid_stride == 1).
+if nargin < 3 || isempty(valid_stride), valid_stride = 12; end
+stride = max(1, round(valid_stride));
 n = numel(x);
 y = zeros(1, n);
 dc_hist = zeros(1, n);
-acc = 0;
-dc = 0;
 pow2k = 2^shift_k;
 mod26 = 2^26;
-for k = 1:n
-  diff_sat = min(2047, max(-2048, x(k) - dc));
-  y(k) = diff_sat;
-  acc = acc + diff_sat;
-  % wrap to 26-bit signed arithmetic matching RTL
-  if acc >= mod26/2, acc = acc - mod26; end
-  if acc < -mod26/2, acc = acc + mod26; end
-  dc = floor(acc / pow2k);
-  dc_hist(k) = dc;
+
+% Cycle-accurate state matching dfe_dc_blocker.v stages 1a, 1b, 2, 3
+diff_raw_d1 = 0; sub_vld_d1 = false;
+diff_d2 = 0;     acc_upd_d2 = false;
+acc_reg = 0;     acc_upd_d3 = false;
+dc_est = 0;
+out_idx = 0;
+
+total_steps = n * stride + 1;
+for step = 0:(total_steps - 1)
+  valid_in = (step < n * stride) && (mod(step, stride) == 0);
+  if valid_in
+    in_sample = x(floor(step / stride) + 1);
+  else
+    in_sample = 0;
+  end
+
+  % Combinational diff_w & diff_sat
+  diff_w = in_sample - dc_est;
+  diff_sat = min(2047, max(-2048, diff_raw_d1));
+
+  % Next-cycle registers (non-blocking NBA order)
+  next_diff_raw_d1 = diff_raw_d1;
+  next_sub_vld_d1 = valid_in;
+  if valid_in
+    next_diff_raw_d1 = diff_w;
+  end
+
+  next_diff_d2 = diff_d2;
+  next_acc_upd_d2 = sub_vld_d1;
+  if sub_vld_d1
+    out_idx = out_idx + 1;
+    y(out_idx) = diff_sat;
+    next_diff_d2 = diff_sat;
+  end
+
+  next_acc_reg = acc_reg;
+  next_acc_upd_d3 = acc_upd_d2;
+  if acc_upd_d2
+    next_acc_reg = acc_reg + diff_d2;
+    if next_acc_reg >= mod26/2, next_acc_reg = next_acc_reg - mod26; end
+    if next_acc_reg < -mod26/2, next_acc_reg = next_acc_reg + mod26; end
+  end
+
+  next_dc_est = dc_est;
+  if acc_upd_d3
+    % 12-bit signed truncation of (acc_reg >>> shift_k) matching dc_est[11:0]
+    dc_raw = floor(acc_reg / pow2k);
+    next_dc_est = mod(dc_raw + 2048, 4096) - 2048;
+  end
+
+  diff_raw_d1 = next_diff_raw_d1;
+  sub_vld_d1 = next_sub_vld_d1;
+  diff_d2 = next_diff_d2;
+  acc_upd_d2 = next_acc_upd_d2;
+  acc_reg = next_acc_reg;
+  acc_upd_d3 = next_acc_upd_d3;
+  dc_est = next_dc_est;
+  if valid_in
+    dc_hist(floor(step / stride) + 1) = dc_est;
+  end
+end
+if n > 0
+  dc_hist(n) = dc_est;
 end
 end
 

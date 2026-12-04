@@ -144,6 +144,22 @@ if g5, pass = pass + 1; end
 fprintf('Gate 5 54Mbps 64QAM impaired RF: OFF_fcs=%d (evm=%.1fdB) -> dfe_rf ON fcs=%d evm=%.1fdB: %s\n', ...
         off_fcs, info_off.evm_db, fcs_ok, info_on.evm_db, tern(g5));
 
+% ---- Gate 6: DC-blocker 12-bit dc_est truncation & stride=1 feedback latency ----
+total = total + 1;
+% At stride=1, dfe_dc_blocker.v takes 4 clocks (3 sample delay) to update dc_est:
+% sample 1..4 see dc_est=0 -> out=2000; sample 5 sees dc_est=floor(2000/16)=125 -> out=1875.
+x_step = repmat(2000, 1, 10);
+cfg_s1 = struct('rx_bypass', 0, 'rx_dc_en', 1, 'rx_dc_shift', 4, 'rx_dc_valid_stride', 1);
+[y_s1, ~, ~, ~, st_s1] = dfe_rf_model(x_step, zeros(1, 10), 0, 0, cfg_s1);
+cfg_s12 = struct('rx_bypass', 0, 'rx_dc_en', 1, 'rx_dc_shift', 4, 'rx_dc_valid_stride', 12);
+[y_s12, ~] = dfe_rf_model(x_step, zeros(1, 10), 0, 0, cfg_s12);
+% Also verify 12-bit signed dc_est range [-2048..2047]
+g6 = isequal(y_s1(1:5), [2000, 2000, 2000, 2000, 1875]) && ...
+     isequal(y_s12(1:3), [2000, 1875, 1758]) && ...
+     (st_s1.rx_dc_est_i >= -2048 && st_s1.rx_dc_est_i <= 2047);
+if g6, pass = pass + 1; end
+fprintf('Gate 6 DC-blocker RTL pipeline latency (stride=1 vs 12) & 12-bit dc_est: %s\n', tern(g6));
+
 fprintf('\n== dfe_rf_model: %d/%d gates passed ==\n', pass, total);
 if pass ~= total
   error('dfe_rf_model verification failed (%d/%d)', pass, total);

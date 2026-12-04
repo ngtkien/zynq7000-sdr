@@ -5,31 +5,32 @@ frames = {};
 pos = 1;
 N = numel(rx);
 p = params_80211a();
-ndbps_tab = [24,36,48,72,96,144,192,216];
 while pos < N - 400
   [psdu, info] = ofdm_rx(rx(pos:end));
   if ~(isfield(info, 'ok') && info.ok && isfield(info, 'service_ok') && info.service_ok)
     pos = pos + 40;
     continue;
   end
-  magic_ok = numel(psdu) >= 8 && psdu(1) == uint8('I') && psdu(2) == uint8('M');
+  magic_ok = numel(psdu) >= 10 && psdu(1) == uint8('I') && psdu(2) == uint8('M');
   if magic_ok
-    len = psdu(5) + psdu(6)*256;
-    if numel(psdu) < 6 + len + 2
+    seq = psdu(3) + psdu(4)*256;
+    tot = psdu(5) + psdu(6)*256;
+    len = psdu(7) + psdu(8)*256;
+    if numel(psdu) < 8 + len + 2
       pos = pos + 40;
       continue;
     end
-    body = psdu(1:6+len);
-    crc_rx = psdu(7+len) + psdu(8+len)*256;
+    body = psdu(1:8+len);
+    crc_rx = psdu(9+len) + psdu(10+len)*256;
     crc_ok = crc16_ccitt(body) == crc_rx;
-    frames{end+1} = struct('seq', psdu(3), 'total', psdu(4), 'len', len, ...
-                           'crc_ok', crc_ok, 'payload', psdu(7:6+len));
+    frames{end+1} = struct('seq', seq, 'total', tot, 'len', len, ...
+                           'crc_ok', crc_ok, 'payload', psdu(9:8+len));
   else
     pos = pos + 40;
     continue;
   end
   ri = find([p.rates.mbps] == info.mbps, 1);
-  ndbps = ndbps_tab(ri);
+  ndbps = p.rates(ri).ndbps;
   nsym = ceil((16 + info.nbytes*8 + 6) / ndbps);
   % Account for leading noise/pad before STF + 160 STF + 160 LTF + SIGNAL + DATA
   pkt_offset = max(0, info.ltf_start - 193);
@@ -46,7 +47,7 @@ total = frames{1}.total + 1;
 ordered = cell(1, total);
 for k = 1:numel(frames)
   f = frames{k};
-  if f.crc_ok
+  if f.crc_ok && f.seq < total && f.total == (total - 1)
     ordered{f.seq+1} = f.payload;
   end
 end
