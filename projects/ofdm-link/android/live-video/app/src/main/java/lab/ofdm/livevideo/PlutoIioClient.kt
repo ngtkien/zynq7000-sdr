@@ -4,6 +4,7 @@ import java.io.Closeable
 import java.io.IOException
 import java.io.StringReader
 import java.util.Locale
+import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
@@ -92,6 +93,7 @@ class PlutoIioClient(
     }
 
     fun openTxBuffer(samplesCount: Int = DEFAULT_BUFFER_SAMPLES, maskHex: String = TX1_IQ_MASK) {
+        require(samplesCount > 0) { "samplesCount must be positive: $samplesCount" }
         val dds = info.ddsDeviceId
         synchronized(dataLock) {
             val status = execInteger(conn.dataPipe, "OPEN $dds $samplesCount $maskHex\r\n")
@@ -100,14 +102,15 @@ class PlutoIioClient(
     }
 
     fun writeTxBuffer(iqBytes: ByteArray, length: Int = iqBytes.size) {
+        require(length in 0..iqBytes.size) { "Invalid TX buffer length $length for ${iqBytes.size} bytes" }
         val dds = info.ddsDeviceId
         synchronized(dataLock) {
             val pipe = conn.dataPipe
             pipe.writeAll("WRITEBUF $dds $length\r\n".toByteArray(Charsets.US_ASCII))
-            val ready = pipe.readLine().trim().toInt()
+            val ready = parseIiodInt(pipe.readLine(), "WRITEBUF $dds ready")
             if (ready < 0) throw IOException("WRITEBUF $dds ready failed with status $ready")
             pipe.writeAll(iqBytes, 0, length)
-            val written = pipe.readLine().trim().toInt()
+            val written = parseIiodInt(pipe.readLine(), "WRITEBUF $dds commit")
             if (written < 0) throw IOException("WRITEBUF $dds commit failed with status $written")
         }
     }
@@ -144,26 +147,16 @@ class PlutoIioClient(
 
     private fun execInteger(pipe: IiodPipe, cmd: String): Int {
         pipe.writeAll(cmd.toByteArray(Charsets.US_ASCII))
-        return pipe.readLine().trim().toInt()
+        return parseIiodInt(pipe.readLine(), cmd.trim())
     }
 
-    private fun execReadPayload(pipe: IiodPipe, cmd: String): String {
-        pipe.writeAll(cmd.toByteArray(Charsets.US_ASCII))
-        val len = pipe.readLine().trim().toInt()
-        if (len < 0) throw IOException("iiod '$cmd' failed with status $len")
-        if (len == 0) return ""
-        val buf = ByteArray(len)
-        pipe.readExact(buf, 0, len)
-        // Consume the trailing '\n' emitted by iiod after READ and PRINT payloads.
-        val nl = ByteArray(1)
-        pipe.readExact(nl, 0, 1)
-        return String(buf, Charsets.UTF_8)
-    }
+    private fun execReadPayload(pipe: IiodPipe, cmd: String): String =
+        readBoundedPayload(pipe, cmd, MAX_READ_PAYLOAD_BYTES)
 
     private fun execWritePayload(pipe: IiodPipe, cmd: String, payload: ByteArray): Int {
         pipe.writeAll(cmd.toByteArray(Charsets.US_ASCII))
         pipe.writeAll(payload, 0, payload.size)
-        return pipe.readLine().trim().toInt()
+        return parseIiodInt(pipe.readLine(), cmd.trim())
     }
 
     override fun close() {
@@ -173,6 +166,42 @@ class PlutoIioClient(
     companion object {
         const val DEFAULT_BUFFER_SAMPLES = 32768
         const val TX1_IQ_MASK = "00000003" // cf-ad9361-dds-core-lpc voltage0 + voltage1
+
+        /**
+         * Upper bound on an iiod READ/PRINT payload allocation (1 MiB).
+         * PRINT returns PlutoSky IIO context XML (a few KiB) and READ returns
+         * small attribute strings, so 1 MiB prevents OOM on corrupt lengths.
+         */
+        const val MAX_READ_PAYLOAD_BYTES = 1024 * 1024
+
+        internal fun parseIiodInt(raw: String, context: String): Int {
+            val trimmed = raw.trim()
+            return trimmed.toIntOrNull()
+                ?: throw IOException("Malformed iiod integer for '$context': '$trimmed'")
+        }
+
+        internal fun readBoundedPayload(
+            pipe: IiodPipe,
+            cmd: String,
+            maxBytes: Int = MAX_READ_PAYLOAD_BYTES,
+        ): String {
+            require(maxBytes >= 0) { "maxBytes must be non-negative: $maxBytes" }
+            pipe.writeAll(cmd.toByteArray(Charsets.US_ASCII))
+            val len = parseIiodInt(pipe.readLine(), cmd.trim())
+            if (len < 0) throw IOException("iiod '${cmd.trim()}' failed with status $len")
+            if (len > maxBytes) {
+                throw IOException(
+                    "iiod '${cmd.trim()}' payload length $len exceeds max $maxBytes bytes"
+                )
+            }
+            if (len == 0) return ""
+            val buf = ByteArray(len)
+            pipe.readExact(buf, 0, len)
+            // Consume the trailing '\n' emitted by iiod after READ and PRINT payloads.
+            val nl = ByteArray(1)
+            pipe.readExact(nl, 0, 1)
+            return String(buf, Charsets.UTF_8)
+        }
 
         // Official ADI AD9361 128-tap 4x FIR coefficients for <= 2.083 MSPS (libad9361-iio).
         private val FIR_128_4 = intArrayOf(
@@ -198,7 +227,14 @@ class PlutoIioClient(
         }
 
         fun parseContextXml(xml: String): PlutoContextInfo {
-            val factory = DocumentBuilderFactory.newInstance()
+            val factory = DocumentBuilderFactory.newInstance().apply {
+                runCatching { setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
+                runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+                runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+                runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+                runCatching { isXIncludeAware = false }
+                runCatching { isExpandEntityReferences = false }
+            }
             val doc = factory.newDocumentBuilder().parse(InputSource(StringReader(xml)))
             var hwModel = "PlutoSDR"
             var fwVersion = "unknown"

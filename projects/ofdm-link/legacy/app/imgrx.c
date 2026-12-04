@@ -15,8 +15,11 @@
 #include <string.h>
 #include <stdint.h>
 #include <errno.h>
+#include <limits.h>
+#include <signal.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -71,10 +74,61 @@ static const char *base_name(const char *name)
     return slash ? slash + 1 : name;
 }
 
+static int parse_long_arg(const char *s, long min, long max, long *out)
+{
+    char *end = NULL;
+    long v;
+
+    if (s[0] == '\0')
+        return -1;
+    errno = 0;
+    v = strtol(s, &end, 10);
+    if (errno != 0 || end == s || *end != '\0' || v < min || v > max)
+        return -1;
+    *out = v;
+    return 0;
+}
+
+static int open_temp_file(const char *outdir, unsigned long *seq,
+                          char *tmppath, size_t tmppath_sz, FILE **out_fp)
+{
+    for (int attempt = 0; attempt < 1024; attempt++) {
+        int tlen = snprintf(tmppath, tmppath_sz, "%s/.imgrx.%ld.%lu.tmp",
+                            outdir, (long)getpid(), (*seq)++);
+        if (tlen < 0 || (size_t)tlen >= tmppath_sz) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        int fd = open(tmppath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
+        if (fd < 0) {
+            if (errno == EEXIST)
+                continue;
+            return -1;
+        }
+        FILE *f = fdopen(fd, "wb");
+        if (!f) {
+            int saved = errno;
+            close(fd);
+            unlink(tmppath);
+            errno = saved;
+            return -1;
+        }
+        *out_fp = f;
+        return 0;
+    }
+    errno = EEXIST;
+    return -1;
+}
+
 /* handle one connection; returns 0 on clean session, non-zero on mismatch/error */
 static int handle_client(int conn, const char *outdir)
 {
     uint8_t *buf = malloc(CHUNK);
+    if (!buf) {
+        fprintf(stderr, "  out of memory\n");
+        return 1;
+    }
+    unsigned long tmp_seq = 0;
     int bad = 0;
     for (;;) {
         uint8_t magic[4];
@@ -120,10 +174,23 @@ static int handle_client(int conn, const char *outdir)
         if (recv_exact(conn, want_hash, 32) != 1) { fprintf(stderr, "  session ended: truncated hash\n"); bad = 1; break; }
 
         char outpath[4096];
-        snprintf(outpath, sizeof(outpath), "%s/%s", outdir, base);
-        FILE *f = fopen(outpath, "wb");
-        if (!f) {
-            fprintf(stderr, "  cannot open %s: %s\n", outpath, strerror(errno));
+        int plen = snprintf(outpath, sizeof(outpath), "%s/%s", outdir, base);
+        if (plen < 0 || (size_t)plen >= sizeof(outpath)) {
+            fprintf(stderr, "  session ended: output path too long\n");
+            bad = 1;
+            break;
+        }
+        struct stat existing_st;
+        if (lstat(outpath, &existing_st) == 0) {
+            fprintf(stderr, "  refusing to overwrite existing %s\n", outpath);
+            bad = 1;
+            break;
+        }
+
+        char tmppath[4096];
+        FILE *f = NULL;
+        if (open_temp_file(outdir, &tmp_seq, tmppath, sizeof(tmppath), &f) != 0) {
+            fprintf(stderr, "  cannot open temp file for %s: %s\n", outpath, strerror(errno));
             bad = 1;
             break;
         }
@@ -132,6 +199,8 @@ static int handle_client(int conn, const char *outdir)
         sha256_init(&ctx);
         uint64_t got = 0;
         int truncated = 0;
+        int write_err = 0;
+        int write_errno = 0;
         while (got < size) {
             size_t want = size - got < CHUNK ? (size_t)(size - got) : CHUNK;
             ssize_t n = recv(conn, buf, want, 0);
@@ -144,12 +213,32 @@ static int handle_client(int conn, const char *outdir)
                 truncated = 1;
                 break;
             }
-            fwrite(buf, 1, (size_t)n, f);
-            sha256_update(&ctx, buf, (size_t)n);
+            size_t w = fwrite(buf, 1, (size_t)n, f);
+            if (w > 0)
+                sha256_update(&ctx, buf, w);
+            if (w != (size_t)n) {
+                write_err = 1;
+                write_errno = errno;
+                break;
+            }
             got += (uint64_t)n;
         }
-        fclose(f);
+        if (!write_err && fflush(f) != 0) {
+            write_err = 1;
+            write_errno = errno;
+        }
+        if (fclose(f) != 0 && !write_err) {
+            write_err = 1;
+            write_errno = errno;
+        }
+        if (write_err) {
+            unlink(tmppath);
+            fprintf(stderr, "  write error on %s: %s\n", outpath, strerror(write_errno));
+            bad = 1;
+            break;
+        }
         if (truncated) {
+            unlink(tmppath);
             fprintf(stderr, "  session ended: payload truncated\n");
             bad = 1;
             break;
@@ -158,14 +247,37 @@ static int handle_client(int conn, const char *outdir)
         uint8_t digest[32];
         sha256_final(&ctx, digest);
         int ok = memcmp(digest, want_hash, 32) == 0;
-        if (!ok) bad = 1;
         double mbps = dt > 0 ? (double)size * 8 / dt / 1e6 : 0;
-        printf("  %s: %llu bytes in %.2fs = %.2f Mbps  sha256 %s\n",
-               base, (unsigned long long)size, dt, mbps, ok ? "OK" : "MISMATCH!");
+        if (!ok) {
+            unlink(tmppath);
+            bad = 1;
+            printf("  %s: %llu bytes in %.2fs = %.2f Mbps  sha256 MISMATCH!\n",
+                   base, (unsigned long long)size, dt, mbps);
+            fflush(stdout);
+            continue;
+        }
+        if (link(tmppath, outpath) != 0) {
+            int link_errno = errno;
+            unlink(tmppath);
+            fprintf(stderr, "  cannot commit %s: %s\n", outpath, strerror(link_errno));
+            bad = 1;
+            break;
+        }
+        if (unlink(tmppath) != 0) {
+            fprintf(stderr, "  warning: cannot remove temp file %s: %s\n",
+                    tmppath, strerror(errno));
+        }
+        printf("  %s: %llu bytes in %.2fs = %.2f Mbps  sha256 OK\n",
+               base, (unsigned long long)size, dt, mbps);
         fflush(stdout);
     }
     free(buf);
     return bad;
+}
+
+static void usage(const char *prog)
+{
+    fprintf(stderr, "usage: %s [--port 5000] [--outdir rx] [--once]\n", prog);
 }
 
 int main(int argc, char **argv)
@@ -174,17 +286,30 @@ int main(int argc, char **argv)
     int once = 0;
     const char *outdir = "rx";
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
-            port = atoi(argv[++i]);
-        } else if (strcmp(argv[i], "--outdir") == 0 && i + 1 < argc) {
-            outdir = argv[++i];
+        long vlong;
+        if (strcmp(argv[i], "--port") == 0) {
+            if (++i >= argc || parse_long_arg(argv[i], 1, 65535, &vlong) != 0) {
+                fprintf(stderr, "invalid or missing --port\n");
+                usage(argv[0]);
+                return 2;
+            }
+            port = (int)vlong;
+        } else if (strcmp(argv[i], "--outdir") == 0) {
+            if (++i >= argc || argv[i][0] == '\0') {
+                fprintf(stderr, "invalid or missing --outdir\n");
+                usage(argv[0]);
+                return 2;
+            }
+            outdir = argv[i];
         } else if (strcmp(argv[i], "--once") == 0) {
             once = 1;
         } else {
-            fprintf(stderr, "usage: imgrx [--port 5000] [--outdir rx] [--once]\n");
+            usage(argv[0]);
             return 2;
         }
     }
+
+    signal(SIGPIPE, SIG_IGN);
 
     struct stat st;
     if (stat(outdir, &st) != 0) {
@@ -192,6 +317,9 @@ int main(int argc, char **argv)
             fprintf(stderr, "cannot create outdir %s: %s\n", outdir, strerror(errno));
             return 1;
         }
+    } else if (!S_ISDIR(st.st_mode)) {
+        fprintf(stderr, "outdir %s exists and is not a directory\n", outdir);
+        return 1;
     }
 
     int srv = socket(AF_INET, SOCK_STREAM, 0);
@@ -207,10 +335,12 @@ int main(int argc, char **argv)
     addr.sin_port = htons((uint16_t)port);
     if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         perror("bind");
+        close(srv);
         return 1;
     }
     if (listen(srv, 1) != 0) {
         perror("listen");
+        close(srv);
         return 1;
     }
     printf("imgrx listening on :%d, writing to %s/\n", port, outdir);
@@ -224,6 +354,7 @@ int main(int argc, char **argv)
         if (conn < 0) {
             if (errno == EINTR) continue;
             perror("accept");
+            close(srv);
             return 1;
         }
         uint8_t *ip = (uint8_t *)&peer.sin_addr.s_addr;
@@ -232,7 +363,9 @@ int main(int argc, char **argv)
         int bad = handle_client(conn, outdir);
         close(conn);
         if (bad) rc = 1;
-        if (once)
+        if (once) {
+            close(srv);
             return rc;
+        }
     }
 }

@@ -131,6 +131,8 @@ python3 video_rx.py --rx-uri ip:192.168.5.200
 
 Expect TX alert **send video done done** after 30 s. Stop RX with Ctrl-C when finished.
 
+For `--source-mode net` (TCP JPEG input to the host TX), `video_tx.py` binds to `127.0.0.1:4701` by default. Pass `--android-bind <host-ip>` (or `0.0.0.0` explicitly) and `--android-token <secret>` (env `VIDEO_NET_BIND` / `VIDEO_NET_TOKEN`) when accepting remote connections; when a token is set, the sender must transmit the exact UTF-8 token bytes first, followed by `[4-byte !I length][JPEG bytes]` frames.
+
 Datapath detail (framing, CRC, demod chain): see `docs/live-video-datapath.md`
 in the monorepo, or the copy shipped inside the tarball as `DATAPATH.md`.
 
@@ -144,6 +146,8 @@ Minimum files for a portable kit:
 live-video-demo/
   DEMO-KIT.md                 ← this file (start here)
   DATAPATH.md                 ← optional but recommended
+  qpsk_video_common.py        ← shared wire protocol, I/O workers, Qt bridge
+  stage_monitor.py            ← GNU Radio probes & stage-inspector widgets
   TX/
     video_tx.py
     video_source_block.py

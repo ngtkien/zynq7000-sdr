@@ -10,14 +10,15 @@ need() {
     ok=0
   fi
 }
-need python3
+PYTHON="${PYTHON:-python3}"
+need "$PYTHON"
 if command -v ffmpeg >/dev/null 2>&1; then
   echo "OK  ffmpeg"
 else
   echo "MISS ffmpeg (optional; only needed to make sample.jpg from mp4)"
 fi
 
-python3 - <<'PY' || ok=0
+"$PYTHON" - <<'PY' || ok=0
 import importlib, sys
 mods = [
     ('gnuradio', 'GNU Radio'),

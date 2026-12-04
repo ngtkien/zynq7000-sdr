@@ -37,6 +37,9 @@ object WireProtocol {
     }
 
     fun crc32(data: ByteArray, offset: Int = 0, length: Int = data.size - offset): Long {
+        require(offset >= 0 && length >= 0 && offset <= data.size - length) {
+            "Invalid crc32 range: offset=$offset length=$length dataSize=${data.size}"
+        }
         val crc = CRC32()
         crc.update(data, offset, length)
         return crc.value and 0xFFFFFFFFL
@@ -53,6 +56,9 @@ object WireProtocol {
         payloadLength: Int = payload.size - payloadOffset,
     ): ByteArray {
         require(payloadLength in 0..PAYLOAD_SIZE) { "Payload too large: $payloadLength" }
+        require(payloadOffset >= 0 && payloadOffset <= payload.size - payloadLength) {
+            "Invalid payload slice: offset=$payloadOffset length=$payloadLength size=${payload.size}"
+        }
         val out = ByteArray(WIRE_SIZE)
         System.arraycopy(SYNC, 0, out, 0, SYNC.size)
 

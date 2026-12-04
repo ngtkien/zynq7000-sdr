@@ -66,6 +66,9 @@ class MainActivity : AppCompatActivity() {
     private var pendingUsbStart = false
     private var lastEncodeBytes = 0
     private var lastEncodeRes = "-"
+    private var txIp = DEFAULT_TX_IP
+    private var usbGadgetIp = DEFAULT_USB_GADGET_IP
+    private var editingUsbHost = true
 
     private val cameraPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -105,19 +108,32 @@ class MainActivity : AppCompatActivity() {
         statusView = findViewById(R.id.status)
 
         val prefs = getPreferences(MODE_PRIVATE)
-        hostField.setText(prefs.getString(PREF_HOST, DEFAULT_TX_IP))
+        txIp = prefs.getString(PREF_HOST, DEFAULT_TX_IP)?.trim().orEmpty().ifEmpty { DEFAULT_TX_IP }
+        usbGadgetIp = prefs.getString(PREF_USB_GADGET_IP, DEFAULT_USB_GADGET_IP)
+            ?.trim().orEmpty().ifEmpty { DEFAULT_USB_GADGET_IP }
         freqField.setText(prefs.getString(PREF_FREQ_MHZ, DEFAULT_FREQ_MHZ))
         val savedAtten = prefs.getInt(PREF_ATTEN_DB, DEFAULT_ATTEN_DB).coerceIn(0, 40)
         attenSeek.progress = savedAtten
         updateAttenLabel(savedAtten)
-        if (prefs.getBoolean(PREF_USE_USB, true)) {
+        val useUsb = prefs.getBoolean(PREF_USE_USB, true)
+        editingUsbHost = useUsb
+        if (useUsb) {
             modeUsbRadio.isChecked = true
         } else {
             modeIpRadio.isChecked = true
         }
-        updateHostFieldHint()
+        syncHostFieldForMode(useUsb)
 
-        transportGroup.setOnCheckedChangeListener { _, _ -> updateHostFieldHint() }
+        transportGroup.setOnCheckedChangeListener { _, checkedId ->
+            val currentText = hostField.text.toString().trim()
+            if (editingUsbHost) {
+                if (currentText.isNotEmpty()) usbGadgetIp = currentText
+            } else {
+                if (currentText.isNotEmpty()) txIp = currentText
+            }
+            editingUsbHost = (checkedId == R.id.modeUsb)
+            syncHostFieldForMode(editingUsbHost)
+        }
 
         flipCameraBtn.setOnClickListener {
             useFrontCamera = !useFrontCamera
@@ -168,9 +184,11 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun updateHostFieldHint() {
-        hostField.isEnabled = modeIpRadio.isChecked
-        hostField.alpha = if (modeIpRadio.isChecked) 1.0f else 0.55f
+    private fun syncHostFieldForMode(useUsb: Boolean) {
+        hostField.setHint(if (useUsb) R.string.usb_host_hint else R.string.host_hint)
+        hostField.setText(if (useUsb) usbGadgetIp else txIp)
+        hostField.isEnabled = !transmitting.get()
+        hostField.alpha = if (transmitting.get()) 0.55f else 1.0f
     }
 
     private fun updateAttenLabel(db: Int) {
@@ -179,7 +197,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun beginTransmission() {
         val useUsb = modeUsbRadio.isChecked
-        val host = hostField.text.toString().trim().ifEmpty { DEFAULT_TX_IP }
+        val enteredHost = hostField.text.toString().trim()
+        if (useUsb) {
+            usbGadgetIp = enteredHost.ifEmpty { DEFAULT_USB_GADGET_IP }
+        } else {
+            txIp = enteredHost.ifEmpty { DEFAULT_TX_IP }
+        }
+        if (enteredHost.isEmpty()) {
+            hostField.setText(if (useUsb) usbGadgetIp else txIp)
+        }
+        val activeTxIp = txIp
+        val activeUsbGadgetIp = usbGadgetIp
         val freqMhz = freqField.text.toString().trim().toDoubleOrNull()
         if (freqMhz == null || freqMhz < 70.0 || freqMhz > 6000.0) {
             setStatusText("Invalid frequency MHz (70..6000)")
@@ -189,7 +217,8 @@ class MainActivity : AppCompatActivity() {
         val attenDb = attenSeek.progress.toDouble()
 
         getPreferences(MODE_PRIVATE).edit()
-            .putString(PREF_HOST, host)
+            .putString(PREF_HOST, activeTxIp)
+            .putString(PREF_USB_GADGET_IP, activeUsbGadgetIp)
             .putString(PREF_FREQ_MHZ, freqField.text.toString().trim())
             .putInt(PREF_ATTEN_DB, attenSeek.progress)
             .putBoolean(PREF_USE_USB, useUsb)
@@ -220,16 +249,16 @@ class MainActivity : AppCompatActivity() {
                     UsbIiodTransport(usbManager, dev)
                 } else {
                     try {
-                        TcpIiodTransport(DEFAULT_USB_GADGET_IP)
+                        TcpIiodTransport(activeUsbGadgetIp)
                     } catch (tcpErr: Exception) {
                         throw IOException(
-                            "No PlutoSky USB OTG device found and $DEFAULT_USB_GADGET_IP unreachable (${tcpErr.message})",
+                            "No PlutoSky USB OTG device found and $activeUsbGadgetIp unreachable (${tcpErr.message})",
                             tcpErr,
                         )
                     }
                 }
             } else {
-                TcpIiodTransport(host)
+                TcpIiodTransport(activeTxIp)
             }
         }
 
@@ -239,12 +268,13 @@ class MainActivity : AppCompatActivity() {
         modeUsbRadio.isEnabled = false
         modeIpRadio.isEnabled = false
         hostField.isEnabled = false
+        hostField.alpha = 0.55f
         freqField.isEnabled = false
 
         val label = if (useUsb) {
-            if (usbDevice != null) "USB OTG" else "USB OTG / usb0 ($DEFAULT_USB_GADGET_IP)"
+            if (usbDevice != null) "USB OTG" else "USB OTG / usb0 ($activeUsbGadgetIp)"
         } else {
-            "TCP ip:${TcpIiodTransport.stripIpPrefix(host)}"
+            "TCP ip:${TcpIiodTransport.stripIpPrefix(activeTxIp)}"
         }
         setStatusText("Opening $label @ ${String.format(Locale.US, "%.1f", freqHz / 1e6)} MHz...")
 
@@ -269,7 +299,7 @@ class MainActivity : AppCompatActivity() {
             modeUsbRadio.isEnabled = true
             modeIpRadio.isEnabled = true
             freqField.isEnabled = true
-            updateHostFieldHint()
+            syncHostFieldForMode(modeUsbRadio.isChecked)
         }
     }
 
@@ -394,8 +424,9 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val ACTION_USB_PERMISSION = "lab.ofdm.livevideo.USB_PERMISSION"
+        // App is TX-only (host PC RX defaults to 192.168.5.200 per projects/ofdm-link/README.md).
         private const val DEFAULT_TX_IP = "192.168.5.201"
-        private const val DEFAULT_USB_GADGET_IP = "192.168.200.1"
+        private const val DEFAULT_USB_GADGET_IP = "192.168.2.1"
         private const val DEFAULT_FREQ_MHZ = "2450.0"
         private const val DEFAULT_ATTEN_DB = 10
 
@@ -407,6 +438,7 @@ class MainActivity : AppCompatActivity() {
         private const val FRAME_PERIOD_MS = 125L
 
         private const val PREF_HOST = "host"
+        private const val PREF_USB_GADGET_IP = "usb_gadget_ip"
         private const val PREF_FREQ_MHZ = "freq_mhz"
         private const val PREF_ATTEN_DB = "atten_db"
         private const val PREF_USE_USB = "use_usb"

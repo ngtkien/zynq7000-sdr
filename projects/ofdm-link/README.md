@@ -43,19 +43,21 @@ Every `./ofdm-link` command also has a `make` target (`make help`).
 | Check deps & probe boards | `./ofdm-link doctor` | `make doctor` |
 | Check deps offline | `./ofdm-link doctor --offline` | `make doctor-offline` |
 | Show active `bench.env` config | `./ofdm-link config` | `make config` |
-| File transfer (QPSK, one PC, 2 boards) | `./ofdm-link qpsk-file-demo` (alias: `file-demo`) | `make file-demo` |
-| File transfer (QPSK, split PC: RX / TX) | `./ofdm-link qpsk-file-rx` / `qpsk-file-tx` | `make file-rx` / `file-tx` |
-| Live video (QPSK, split PC: Mac RX first) | `./ofdm-link qpsk-video-rx` / `qpsk-video-tx` | `make video-rx` / `video-tx` |
-| Live video (QPSK, one PC, 2 boards) | `./ofdm-link qpsk-video-demo` (alias: `video-demo`) | `make video-demo` |
-| **802.11a OFDM OTA suite** (`ofdm_phy` v3.2) | `./ofdm-link ofdm-demo` (`ofdm-bench`, `ofdm-file`, `ofdm-video-rx`, `ofdm-video-tx`) | — |
-| Waveform-lab RF campaigns | `./ofdm-link waveform <basic\|mod-bench\|ofdm>` | `make waveform-basic` |
+| File transfer (QPSK, one PC, 2 boards) | `./ofdm-link qpsk-file-demo` (alias: `file-demo`) | `make qpsk-file-demo` (alias: `file-demo`) |
+| File transfer (QPSK, split PC: RX / TX) | `./ofdm-link qpsk-file-rx` / `qpsk-file-tx` | `make qpsk-file-rx` / `qpsk-file-tx` |
+| Live video (QPSK, split PC: Mac RX first) | `./ofdm-link qpsk-video-rx` / `qpsk-video-tx` | `make qpsk-video-rx` / `qpsk-video-tx` |
+| Live video (QPSK, one PC, 2 boards) | `./ofdm-link qpsk-video-demo` (alias: `video-demo`) | `make qpsk-video-demo` (alias: `video-demo`) |
+| Live video QPSK benchmark | `./ofdm-link qpsk-video-bench <name>` | `make qpsk-video-bench RUN=<name>` |
+| **802.11a OFDM OTA suite** (`ofdm_phy`) | `./ofdm-link ofdm-demo` (`ofdm-bench`, `ofdm-file`, `ofdm-video-rx`/`tx`/`headless`/`record`) | `make ofdm-demo` (`ofdm-bench`, `ofdm-file`, `ofdm-video-*`) |
+| Waveform-lab RF campaigns | `./ofdm-link waveform <basic\|mod-bench\|ofdm>` | `make waveform-basic` / `-mod` / `-ofdm` |
 | Octave 12/12 PHY loopback | `./ofdm-link sim` | `make sim` |
 | Octave full suite + plots | `./ofdm-link sim all` | `make sim-all` |
 | Python 7/7 golden decode | `./ofdm-link refdec` | `make refdec` |
-| Legacy C99 `IMG1`/`VID1` test | `./ofdm-link app test-img` | `make app-test` |
-| Build portable QPSK tarball | `./ofdm-link package <file\|video\|full>` | `make package-file` |
+| Legacy C99 `IMG1`/`VID1` test | `./ofdm-link app test-img` / `test-vid` | `make app-test` |
+| Offline unit tests (QPSK, FEC, env, C99, SD) | — | `make test-unit` |
+| Build portable QPSK tarball | `./ofdm-link package <file\|video\|full>` | `make package-file` / `-video` / `-full` |
 
-Runbook with parameters and expected outputs: [`EXAMPLES.md`](EXAMPLES.md).
+`scripts/lib/bench-env.sh` is the single source of truth for board addresses: it exports `TX_URI`/`RX_URI` (defaults `ip:192.168.5.201` / `ip:192.168.5.200`) and derived `TX_IP`/`RX_IP` (shown by `./ofdm-link config`). Runbook with parameters and expected outputs: [`EXAMPLES.md`](EXAMPLES.md).
 
 ---
 

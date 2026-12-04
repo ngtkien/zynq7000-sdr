@@ -28,10 +28,19 @@ interface IiodConnection : Closeable {
     val sharesDataPipeWithControl: Boolean
 }
 
-abstract class BufferedIiodPipe(bufSize: Int = 16384) : IiodPipe {
-    private val readBuf = ByteArray(bufSize)
+abstract class BufferedIiodPipe(
+    bufSize: Int = 16384,
+    private val maxLineBytes: Int = MAX_LINE_BYTES,
+) : IiodPipe {
+    private val readBuf: ByteArray
     private var bufPos = 0
     private var bufLimit = 0
+
+    init {
+        require(bufSize > 0) { "bufSize must be positive: $bufSize" }
+        require(maxLineBytes > 0) { "maxLineBytes must be positive: $maxLineBytes" }
+        readBuf = ByteArray(bufSize)
+    }
 
     protected abstract fun readChunk(dest: ByteArray): Int
 
@@ -43,6 +52,9 @@ abstract class BufferedIiodPipe(bufSize: Int = 16384) : IiodPipe {
     }
 
     override fun readExact(dest: ByteArray, offset: Int, length: Int) {
+        require(offset >= 0 && length >= 0 && offset <= dest.size - length) {
+            "Invalid readExact range: offset=$offset length=$length destSize=${dest.size}"
+        }
         var remaining = length
         var dstOff = offset
         while (remaining > 0) {
@@ -68,15 +80,27 @@ abstract class BufferedIiodPipe(bufSize: Int = 16384) : IiodPipe {
             }
             if (found >= 0) {
                 val len = found - bufPos
+                if (line.size() + len > maxLineBytes) {
+                    throw IOException("IIOD response line exceeds max $maxLineBytes bytes")
+                }
                 if (len > 0) line.write(readBuf, bufPos, len)
                 bufPos = found + 1
                 val s = line.toString(Charsets.UTF_8.name())
                 return if (s.endsWith("\r")) s.substring(0, s.length - 1) else s
             } else {
-                line.write(readBuf, bufPos, bufLimit - bufPos)
+                val len = bufLimit - bufPos
+                if (line.size() + len > maxLineBytes) {
+                    throw IOException("IIOD response line exceeds max $maxLineBytes bytes")
+                }
+                line.write(readBuf, bufPos, len)
                 bufPos = bufLimit
             }
         }
+    }
+
+    companion object {
+        /** Upper bound for single iiod status/length line to prevent OOM on unterminated streams. */
+        const val MAX_LINE_BYTES = 64 * 1024
     }
 }
 
@@ -99,6 +123,9 @@ class TcpIiodPipe(
     }
 
     override fun writeAll(data: ByteArray, offset: Int, length: Int) {
+        require(offset >= 0 && length >= 0 && offset <= data.size - length) {
+            "Invalid writeAll range: offset=$offset length=$length dataSize=${data.size}"
+        }
         output.write(data, offset, length)
         output.flush()
     }
@@ -118,7 +145,9 @@ class TcpIiodPipe(
 }
 
 class TcpIiodTransport(rawUri: String) : IiodConnection {
-    val host: String = stripIpPrefix(rawUri)
+    val host: String = stripIpPrefix(rawUri).also {
+        if (it.isBlank()) throw IOException("IIOD TCP host is blank")
+    }
     override val transportName: String = "TCP ip:$host"
     override val controlPipe: IiodPipe = TcpIiodPipe(host)
     override val dataPipe: IiodPipe = try {
@@ -281,6 +310,9 @@ class UsbIiodTransport(
         private val writeScratch = ByteArray(USB_CHUNK_BYTES)
 
         override fun writeAll(data: ByteArray, offset: Int, length: Int) {
+            require(offset >= 0 && length >= 0 && offset <= data.size - length) {
+                "Invalid writeAll range: offset=$offset length=$length dataSize=${data.size}"
+            }
             var pos = offset
             var remaining = length
             while (remaining > 0) {

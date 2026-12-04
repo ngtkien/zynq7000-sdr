@@ -9,7 +9,11 @@ export VIDEO_TX_DURATION="${VIDEO_TX_DURATION:-30}"
 # shellcheck source=lib/linux-gui-env.sh
 source "$ROOT/scripts/lib/linux-gui-env.sh"
 ofdm_detect_linux_gui
-ofdm_hypr_goto_workspace "$OFDM_DEMO_WS"
+if declare -F ofdm_resolve_gnuradio_python >/dev/null; then
+  ofdm_resolve_gnuradio_python
+else
+  PYTHON="${PYTHON:-python3}"
+fi
 
 RX_DIR="$ROOT/rf-demos/qpsk-live-video/RX"
 TX_DIR="$ROOT/rf-demos/qpsk-live-video/TX"
@@ -30,13 +34,11 @@ else
   SOURCE_MODE="$VIDEO_SOURCE_MODE"
 fi
 
-pkill -f "$RX_DIR/video_rx.py" 2>/dev/null || true
-pkill -f "$TX_DIR/video_tx.py" 2>/dev/null || true
-sleep 0.4
+ofdm_hypr_prepare_dual "$OFDM_DEMO_WS" "qpsk-video-rx" "video_rx.py" "qpsk-video-tx" "video_tx.py"
 
 (
   cd "$RX_DIR"
-  exec python3 video_rx.py --rx-uri "$RX_URI" --rx-gain "$RX_GAIN" --bit-rate "$BIT_RATE" --gain-mode "$GAIN_MODE"
+  exec "$PYTHON" video_rx.py --rx-uri "$RX_URI" --rx-gain "$RX_GAIN" --bit-rate "$BIT_RATE" --gain-mode "$GAIN_MODE"
 ) &
 RX_PID=$!
 sleep 4
@@ -55,11 +57,9 @@ sleep 4
     --credit-bytes "$CREDIT_BYTES"
   )
   [[ "$SOURCE_MODE" == file ]] && tx_args+=(--video-file "$DEFAULT_MP4")
-  exec python3 video_tx.py "${tx_args[@]}"
+  exec "$PYTHON" video_tx.py "${tx_args[@]}"
 ) &
 TX_PID=$!
-ofdm_hypr_pin_titles "$OFDM_DEMO_WS" "Live Video Transmitter A" "Live Video Receiver B" "Live video player" "PlutoSky live video" &
 echo "[ofdm-link] live-video ws$OFDM_DEMO_WS rx=$RX_PID tx=$TX_PID duration=${VIDEO_TX_DURATION}s"
-wait "$TX_PID" || true
-echo "[ofdm-link] TX finished; RX still running (Ctrl-C this script or close RX window)"
-wait "$RX_PID" || true
+ofdm_hypr_finish_dual "$OFDM_DEMO_WS" "$RX_PID" "qpsk-video-rx" "$TX_PID" "qpsk-video-tx" "tx_then_rx" \
+  "Live Video Transmitter A" "Live Video Receiver B" "Live video player" "PlutoSky live video"

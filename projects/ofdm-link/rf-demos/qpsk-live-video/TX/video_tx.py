@@ -13,10 +13,14 @@ from gnuradio.fft import window
 from PyQt5 import Qt, QtCore, QtWidgets
 import sip
 
-LIVE_VIDEO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+LIVE_VIDEO_ROOT = os.path.dirname(HERE)
 if LIVE_VIDEO_ROOT not in sys.path:
     sys.path.insert(0, LIVE_VIDEO_ROOT)
 
+from qpsk_video_common import DEFAULT_ANDROID_BIND, DEFAULT_ANDROID_PORT  # noqa: E402
 import stage_monitor  # noqa: E402
 import video_source_block as epy_block_1  # noqa: E402
 
@@ -60,6 +64,8 @@ class TxFlowgraph(gr.top_block):
             radio_bitrate=self.bit_rate,
             video_path=args.video_file,
             listen_port=args.listen_port,
+            listen_bind=args.android_bind,
+            listen_token=args.android_token,
         )
         self.digital_constellation_modulator_0 = digital.generic_mod(
             constellation=self.qpsk,
@@ -557,6 +563,27 @@ def default_mode():
     return 'camera' if glob.glob('/dev/video*') else 'test'
 
 
+def default_tx_uri():
+    if os.environ.get('TX_URI'):
+        return os.environ['TX_URI']
+    if os.environ.get('TX_IP'):
+        return f"ip:{os.environ['TX_IP']}"
+    return 'ip:192.168.5.201'
+
+
+def default_video_file():
+    here = os.path.dirname(os.path.abspath(__file__))
+    # TX/ -> qpsk-live-video -> rf-demos -> ofdm-link -> projects -> repo
+    projects = os.path.abspath(os.path.join(here, '..', '..', '..', '..'))
+    repo_sample = os.path.join(projects, 'samples', 'sample.mp4')
+    if os.path.isfile(repo_sample):
+        return repo_sample
+    pkg_sample = os.path.abspath(os.path.join(here, '..', 'samples', 'sample.mp4'))
+    if os.path.isfile(pkg_sample):
+        return pkg_sample
+    return repo_sample
+
+
 def resolve_video_file(path):
     if not path:
         return ''
@@ -565,6 +592,7 @@ def resolve_video_file(path):
         return os.path.abspath(path)
     here = os.path.dirname(os.path.abspath(__file__))
     # TX/ -> live-video -> rf-demos -> ofdm-link -> projects -> repo
+    live_root = os.path.abspath(os.path.join(here, '..'))
     ofdm_link = os.path.abspath(os.path.join(here, '..', '..', '..'))
     projects = os.path.abspath(os.path.join(ofdm_link, '..'))
     repo = os.path.abspath(os.path.join(projects, '..'))
@@ -572,13 +600,14 @@ def resolve_video_file(path):
     candidates = [
         path,
         os.path.join(os.getcwd(), path),
-        os.path.join(here, path),
-        os.path.join(here, base),
         os.path.join(projects, 'samples', base),
         os.path.join(projects, 'samples', path),
-        os.path.join(ofdm_link, path),
-        os.path.join(repo, path),
         os.path.join(repo, 'projects', 'samples', base),
+        os.path.join(repo, path),
+        os.path.join(live_root, 'samples', base),
+        os.path.join(ofdm_link, path),
+        os.path.join(here, path),
+        os.path.join(here, base),
     ]
     for cand in candidates:
         cand = os.path.abspath(cand)
@@ -589,7 +618,7 @@ def resolve_video_file(path):
 
 def main():
     parser = argparse.ArgumentParser(description='PlutoSky two-board live video transmitter')
-    parser.add_argument('--tx-uri', default='ip:192.168.5.201')
+    parser.add_argument('--tx-uri', default=default_tx_uri())
     parser.add_argument('--freq', type=float, default=2.45e9)
     parser.add_argument('--tx-attenuation', type=float,
                         default=float(os.environ.get('VIDEO_TX_ATTENUATION', '10.0')))
@@ -597,11 +626,15 @@ def main():
     parser.add_argument('--sps', type=int, default=4)
     parser.add_argument('--excess-bw', type=float, default=0.35)
     parser.add_argument('--source-mode', choices=('camera', 'test', 'file', 'net'), default=default_mode())
-    parser.add_argument('--listen-port', type=int, default=int(os.environ.get('VIDEO_NET_PORT', '4701')),
-                        help='TCP port for --source-mode net (Android app sends length-prefixed JPEGs)')
+    parser.add_argument('--listen-port', type=int, default=int(os.environ.get('VIDEO_NET_PORT', str(DEFAULT_ANDROID_PORT))),
+                        help='TCP port for --source-mode net (sends length-prefixed JPEGs)')
+    parser.add_argument('--android-bind', default=os.environ.get('VIDEO_NET_BIND', DEFAULT_ANDROID_BIND),
+                        help='Bind IP/interface for --source-mode net (default: 127.0.0.1; pass bench IP or 0.0.0.0 explicitly)')
+    parser.add_argument('--android-token', default=os.environ.get('VIDEO_NET_TOKEN', ''),
+                        help='Optional shared token required as the first bytes on --source-mode net connections')
     parser.add_argument('--camera-name', default='default')
-    parser.add_argument('--video-file', default=os.environ.get('VIDEO_FILE', 'sample.mp4'),
-                        help='MP4/media path for --source-mode file (default: sample.mp4 from projects/samples)')
+    parser.add_argument('--video-file', default=os.environ.get('VIDEO_FILE') or default_video_file(),
+                        help='MP4/media path for --source-mode file (default: projects/samples/sample.mp4)')
     parser.add_argument('--video-width', type=int, default=640)
     parser.add_argument('--video-height', type=int, default=360)
     parser.add_argument('--video-fps', type=int, default=8)
@@ -635,7 +668,7 @@ def main():
     win = LiveVideoTxWindow(args, app)
     extra = f' file={args.video_file}' if args.source_mode == 'file' else ''
     if args.source_mode == 'net':
-        extra = f' listen=0.0.0.0:{args.listen_port}'
+        extra = f' listen={args.android_bind}:{args.listen_port}' + (' (token auth)' if args.android_token else '')
     print(f"TX uri={args.tx_uri} freq={args.freq/1e9:.4f} GHz mode={args.source_mode}{extra} "
           f"video={args.video_width}x{args.video_height}@{args.video_fps} "
           f"max={args.max_frame_bytes} duration={args.duration or 'infinite'}s", flush=True)

@@ -1,1 +1,0 @@
-../legacy/openwifi-bench/ap-setup.sh

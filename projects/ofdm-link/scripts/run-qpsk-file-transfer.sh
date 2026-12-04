@@ -67,25 +67,25 @@ export AUTO_TX_DELAY="${AUTO_TX_DELAY:-12}"
 export TX_URI RX_URI TX_FILE RX_FILE
 
 if [[ ! -f "$TX_DIR/$TX_FILE" && ! -f "$TX_FILE" ]]; then
-  if [[ -f "$ROOT/../samples/sample.mp4" ]]; then
-    cp -a "$ROOT/../samples/sample.mp4" "$TX_DIR/sample.mp4"
-  fi
-  if [[ ! -f "$TX_DIR/sample.jpg" && -f "$TX_DIR/sample.mp4" ]] && command -v ffmpeg >/dev/null 2>&1; then
-    ffmpeg -y -ss 0.5 -i "$TX_DIR/sample.mp4" -frames:v 1 -update 1 -q:v 3 "$TX_DIR/sample.jpg" >/dev/null 2>&1 || true
+  SAMPLE_MP4="$ROOT/../samples/sample.mp4"
+  CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/ofdm-link/qpsk-file-transfer"
+  if [[ "$TX_FILE" == "sample.jpg" && -f "$SAMPLE_MP4" ]] && command -v ffmpeg >/dev/null 2>&1; then
+    mkdir -p "$CACHE_DIR"
+    if [[ ! -f "$CACHE_DIR/sample.jpg" ]]; then
+      ffmpeg -y -ss 0.5 -i "$SAMPLE_MP4" -frames:v 1 -update 1 -q:v 3 "$CACHE_DIR/sample.jpg" >/dev/null 2>&1 || true
+    fi
+    if [[ -f "$CACHE_DIR/sample.jpg" ]]; then
+      TX_FILE="$CACHE_DIR/sample.jpg"
+      export TX_FILE
+    fi
   fi
 fi
 if [[ ! -f "$TX_DIR/$TX_FILE" && ! -f "$TX_FILE" ]]; then
-  echo "Missing TX file: $TX_FILE (place it in $TX_DIR/)" >&2
+  echo "Missing TX file: $TX_FILE (place it in $TX_DIR/ or pass --file)" >&2
   exit 1
 fi
 
-if [[ -n "$WS" ]]; then
-  ofdm_hypr_goto_workspace "$WS"
-fi
-
-pkill -f "$RX_DIR/file_rx.py" 2>/dev/null || true
-pkill -f "$TX_DIR/file_tx.py" 2>/dev/null || true
-sleep 0.4
+ofdm_hypr_prepare_dual "$WS" "qpsk-file-rx" "file_rx.py" "qpsk-file-tx" "file_tx.py"
 
 (
   cd "$RX_DIR"
@@ -99,11 +99,8 @@ sleep 3
 ) &
 TX_PID=$!
 
-if [[ -n "$WS" ]]; then
-  ofdm_hypr_pin_titles "$WS" "PlutoSky R2 RX" "PlutoSky R2 TX" &
-fi
-
 echo "[ofdm-link] file-transfer started (rx=$RX_PID tx=$TX_PID)"
 echo "[ofdm-link] TX $TX_URI file=$TX_FILE | RX $RX_URI out=$RX_FILE"
 echo "[ofdm-link] TX auto-starts after ${AUTO_TX_DELAY}s; Qt alert on done (apps stay open)."
-wait
+ofdm_hypr_finish_dual "$WS" "$RX_PID" "qpsk-file-rx" "$TX_PID" "qpsk-file-tx" "all" \
+  "PlutoSky 7020 RX" "PlutoSky 7020 TX" "PlutoSky RX" "PlutoSky TX"

@@ -36,7 +36,7 @@ Maintenance:
 ```bash
 scripts/adi-kuiper-linux.sh fetch       # fetch only the pinned ADI source
 scripts/adi-kuiper-linux.sh clean-adi   # reset .cache/adi-linux to the pin
-scripts/fetch-arm-gnu-toolchain.sh      # local cross compiler, if needed
+scripts/fetch-arm-gnu-toolchain.sh      # local cross compiler, verified via pinned SHA-256
 scripts/sync-repos.py                   # clone/update pinned repos
 ```
 
@@ -72,6 +72,11 @@ scripts/sdcard-setup.sh network --dev /dev/sdX
 scripts/sdcard-setup.sh umount --dev /dev/sdX
 ```
 
+Safety guards refuse disks holding `/` or any mounted partition/swap, disks
+under LVM/LUKS/dm/md backing mounted filesystems, and non-removable disks
+(override only with `--allow-non-removable`). Passing `--yes` on the CLI is
+the only way to skip confirmation (`SDCARD_YES` in environment/env files is
+ignored). Use `--dry-run` to validate device checks without writing.
 See `docs/sdcard-flash.md` for details.
 
 ## Retired scripts

@@ -32,10 +32,12 @@ See `../rf-demos/qpsk-file-transfer/README.md`, `../rf-demos/qpsk-live-video/DEM
 
 ---
 
-## Blocked / legacy compatibility symlinks
+## Blocked / legacy openwifi bench scripts
 
-`ap-setup.sh`, `sta-setup.sh`, and `bench-test.sh` are compatibility symlinks to
-[`../legacy/openwifi-bench/`](../legacy/openwifi-bench/). They prepare and verify the two-PlutoSky openwifi `sdr0` bench link (currently blocked on `clg400` hardware; see [`../legacy/README.md`](../legacy/README.md)).
+The legacy openwifi `sdr0` bench scripts (`ap-setup.sh`, `sta-setup.sh`, and
+`bench-test.sh`) live in [`../legacy/openwifi-bench/`](../legacy/openwifi-bench/).
+Openwifi is blocked on `clg400` hardware (see [`../legacy/README.md`](../legacy/README.md));
+the duplicate compatibility symlinks in `scripts/` have been removed.
 
 ## Topology
 

@@ -109,6 +109,38 @@ python3 file_rx.py --rx-uri ip:192.168.5.200 --out received.jpg
 | `AUTO_TX_NOTIFY` / `AUTO_RX_NOTIFY` | `1` | Qt alert box on send/receive done |
 | `OFDM_DEMO_WS` | empty / `9` for ws9 wrapper | Hyprland workspace only |
 
+## Wire frame format (protocol v2)
+
+Pure-Python framing/deframing lives in [`qpsk_file_proto.py`](qpsk_file_proto.py)
+(no GNU Radio dependency; imported by `TX/file_framer_block.py` and
+`RX/file_deframer_block.py`).
+
+Each on-wire frame is `146` bytes by default (`repet=3`, `payload_data_len=36`):
+
+```text
+[preamble: 8 B] + repet * [magic: 1 B | version: 1 B | seq_num: 4 B | payload: 36 B | crc32: 4 B]
+```
+
+- `preamble`: `ac dd a4 e2 f2 8c 20 fc` (8 bytes, bit-correlated at RX).
+- `magic` / `version`: `0x51` (`'Q'`) and `0x02` (protocol v2). Legacy v1 frames
+  (which start with `0x00` high sequence bytes) or mismatched versions are
+  rejected cleanly before payload storage.
+- `seq_num`: big-endian `uint32`:
+  - `0`: debug/training frame (`0x00..0x23` pattern).
+  - `1`: file header (`encoded_len: 4B`, `encoded_crc32: 4B`, `raw_len: 4B`,
+    `raw_crc32: 4B`, padded with `0x55`).
+  - `>= 2`: zero-run-encoded file data chunk (`0x00` + `uint8` count).
+- `crc32`: big-endian `uint32` IEEE CRC-32 over `magic + version + seq_num + payload`.
+- RX deframer rules:
+  - Majority-votes across `repet` copies (with per-copy fallback if a burst hits
+    two copies), then verifies `magic`, `version`, and per-frame `crc32`.
+  - Frames failing CRC-32 or header/version checks are dropped and counted
+    (`crc_failed_frames`, `version_mismatch_frames`, `invalid_frames`).
+  - An already stored good frame is never overwritten by a differing copy unless
+    the new copy passes per-frame CRC-32 (and never replaced by a corrupted copy).
+  - Once all expected frames arrive, RX still verifies whole-file encoded
+    length/CRC-32 and decoded file length/CRC-32 before writing the output file.
+
 ## Package for another PC
 
 From the repo:

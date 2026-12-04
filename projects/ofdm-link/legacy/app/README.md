@@ -2,15 +2,23 @@
 
 D0/D1 applications for the PlutoSky<->PlutoSky openwifi link.
 
-## imgtx / imgrx (python reference implementation)
+## IMG1 TCP file transfer (`imgtx` / `imgrx`)
 
-Length-prefixed TCP file transfer with sha256 verification and throughput
-reporting. Protocol documented in `imgrx.py` docstring.
+Length-prefixed TCP file transfer with SHA-256 verification and throughput
+reporting.
 
-Tested on host loopback 2026-06-10:
-- correct transfer reports `sha256 OK` with per-file Mbps
-- corrupted-payload injection correctly reports `sha256 MISMATCH!`
-- files byte-identical after transfer (cmp-verified)
+### IMG1 wire format
+
+All integers are big-endian:
+
+| Offset | Size | Field | Meaning |
+|---:|---:|---|---|
+| 0 | 4 | magic | ASCII `IMG1` |
+| 4 | 2 | namelen | UTF-8 filename length `N` (`1..4096`, basename only) |
+| 6 | `N` | name | UTF-8 filename |
+| 6+N | 8 | size | payload byte count |
+| 14+N | 32 | sha256 | SHA-256 digest of payload |
+| 46+N | `size` | payload | raw file bytes |
 
 ## Deployment reality on the boards
 
@@ -33,10 +41,9 @@ ssh root@<receiver-ip> sha256sum /tmp/photo.jpg   # compare with sender's
 
 ### Custom-app path
 
-`imgtx.py`/`imgrx.py` run on the host or any python-capable peer. For
-on-board use there is a zero-dependency C99 port (`imgtx.c`, `imgrx.c`,
-`sha256.c`/`sha256.h`) speaking the exact same `IMG1` wire protocol, so C
-and python endpoints interoperate in both directions.
+For on-board use (no Python required), `imgtx.c` and `imgrx.c` (with shared
+`sha256.c`/`sha256.h`) implement the `IMG1` wire protocol as zero-dependency
+C99 binaries.
 
 D1 uses the standalone C99 `vidtx`/`vidrx` pair below. It needs no Python,
 cameras, codecs, or external libraries on the boards.
@@ -58,8 +65,6 @@ make static CROSS_COMPILE=/path/to/host/bin/arm-buildroot-linux-gnueabihf-
 
 ## IMG1 image transfer usage
 
-Usage (identical CLI shape to the python versions):
-
 ```sh
 # receiver board:
 ./imgrx --port 5000 --outdir rx           # add --once for a single session
@@ -68,9 +73,17 @@ Usage (identical CLI shape to the python versions):
 ```
 
 Both binaries stream payloads in 64 KiB chunks (constant memory, any file
-size), verify per-file SHA-256, and print per-file Mbps. `imgrx` strips
-directory prefixes from filenames and rejects empty / `.` / `..` /
-NUL-containing names.
+size), verify per-file SHA-256, and print per-file Mbps:
+
+- `imgrx` strips directory prefixes from filenames, rejects empty / `.` /
+  `..` / NUL-containing names, writes into a temporary file created with
+  `O_CREAT | O_EXCL | O_NOFOLLOW`, checks `fwrite`/`fflush`/`fclose`, hashes
+  the written bytes, deletes the temporary file on any write error, truncation,
+  or SHA-256 mismatch, and publishes atomically via `link()` so existing files
+  or symlinks in `--outdir` are never overwritten.
+- `imgtx` ignores `SIGPIPE`, checks `ferror()` on file reads, and aborts if an
+  input file's metadata (`st_dev`/`st_ino`/`st_size`/`st_mtim`) or SHA-256
+  changes between pass 1 and pass 2.
 
 ## VID1 video streaming transport
 
@@ -128,10 +141,28 @@ Useful test modes:
 complete/incomplete frame counts, terminal fragment loss/corruption
 percentages, payload bitrate, and mean jitter of frame-completion intervals.
 The final summary is printed both for `--duration` expiry and for early EOF.
+`vidrx` bounds `--window` to `1..64`, caps per-frame buffering (`16 MiB` /
+`16384` fragments) and total buffered bytes (`64 MiB`), and locks onto the
+first active `VID1` sender so datagrams and EOF markers from unexpected
+senders are ignored.
 After a clean transport run `vidrx` exits with status 0 even when the link
 dropped or corrupted frames; non-zero statuses are for local usage, socket,
 memory, or polling errors. Lossy network results are data in the summary,
 not local application failures.
+
+### Offline tests
+
+Run the offline loopback and error-handling suite from the repository root:
+
+```sh
+python3 projects/ofdm-link/tests/cimg/test_cimg.py
+```
+
+This rebuilds all four C tools with `-Wall -Wextra -Werror` and verifies CLI
+validation, multi-file `IMG1` round-trip, corrupted/truncated/unsafe-filename
+rejection, no-overwrite guarantees, `/dev/full`-style `ENOSPC`/`EFBIG` write
+failure cleanup, `imgtx` `SIGPIPE` tolerance and pass-change abort, and `VID1`
+round-trip, unexpected-sender filtering, and memory caps.
 
 ### Deterministic test pattern
 

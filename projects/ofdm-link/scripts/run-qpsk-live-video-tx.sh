@@ -10,6 +10,11 @@ PROJECTS="$(cd "$ROOT/.." && pwd)"
 # shellcheck source=lib/linux-gui-env.sh
 source "$ROOT/scripts/lib/linux-gui-env.sh"
 ofdm_detect_linux_gui
+if declare -F ofdm_resolve_gnuradio_python >/dev/null; then
+  ofdm_resolve_gnuradio_python
+else
+  PYTHON="${PYTHON:-python3}"
+fi
 
 TX_DIR="$ROOT/rf-demos/qpsk-live-video/TX"
 TX_URI="${TX_URI:-ip:192.168.5.201}"
@@ -28,6 +33,8 @@ JPEG_QUALITY="${VIDEO_JPEG_QUALITY:-82}"
 MAX_FRAME_BYTES="${VIDEO_MAX_FRAME_BYTES:-22000}"
 CREDIT_BYTES="${VIDEO_CREDIT_BYTES:-8192}"
 LISTEN_PORT="${VIDEO_NET_PORT:-4701}"
+ANDROID_BIND="${VIDEO_NET_BIND:-127.0.0.1}"
+ANDROID_TOKEN="${VIDEO_NET_TOKEN:-}"
 NO_FPGA_TELEMETRY="${VIDEO_NO_FPGA_TELEMETRY:-0}"
 AUTO_EXIT="${VIDEO_TX_AUTO_EXIT:-0}"
 NO_AUTOSTART="${VIDEO_TX_NO_AUTOSTART:-0}"
@@ -58,6 +65,8 @@ while [[ $# -gt 0 ]]; do
     --duration) DURATION="$2"; shift 2 ;;
     --source-mode) SOURCE_MODE="$2"; shift 2 ;;
     --listen-port) LISTEN_PORT="$2"; shift 2 ;;
+    --android-bind) ANDROID_BIND="$2"; shift 2 ;;
+    --android-token) ANDROID_TOKEN="$2"; shift 2 ;;
     --video-file) VIDEO_FILE="$2"; SOURCE_MODE=file; shift 2 ;;
     --metrics-log) METRICS_LOG="$2"; shift 2 ;;
     --tx-attenuation) TX_ATTEN="$2"; shift 2 ;;
@@ -69,19 +78,13 @@ while [[ $# -gt 0 ]]; do
     --no-autostart) NO_AUTOSTART=1; shift ;;
     --workspace) WS="$2"; shift 2 ;;
     -h|--help)
-      echo "Usage: $0 [--tx-uri ip:...] [--duration SEC] [--source-mode test|camera|file|net] [--listen-port PORT] [--video-file PATH] [--tx-attenuation DB] [--bit-rate BPS] [--jpeg-quality Q] [--max-frame-bytes BYTES] [--auto-exit] [--no-autostart] [--no-fpga-telemetry] [--metrics-log PATH] [--workspace WS]"
+      echo "Usage: $0 [--tx-uri ip:...] [--duration SEC] [--source-mode test|camera|file|net] [--listen-port PORT] [--android-bind IP] [--android-token TOK] [--video-file PATH] [--tx-attenuation DB] [--bit-rate BPS] [--jpeg-quality Q] [--max-frame-bytes BYTES] [--auto-exit] [--no-autostart] [--no-fpga-telemetry] [--metrics-log PATH] [--workspace WS]"
       exit 0 ;;
     *) echo "Unknown: $1" >&2; exit 1 ;;
   esac
 done
 
 [[ -n "$WS" ]] && ofdm_hypr_goto_workspace "$WS"
-
-if declare -F ofdm_resolve_gnuradio_python >/dev/null; then
-  ofdm_resolve_gnuradio_python
-else
-  PYTHON="${PYTHON:-python3}"
-fi
 
 if [[ "$SOURCE_MODE" == file ]]; then
   VIDEO_FILE="$(resolve_video_path "$VIDEO_FILE")"
@@ -98,7 +101,7 @@ fi
 
 echo "[ofdm-link] live-video TX $TX_URI duration=${DURATION}s atten=${TX_ATTEN}dB bitrate=${BIT_RATE}bps q=${JPEG_QUALITY} max=${MAX_FRAME_BYTES}B mode=$SOURCE_MODE"
 [[ "$SOURCE_MODE" == file ]] && echo "[ofdm-link] video-file=$VIDEO_FILE"
-[[ "$SOURCE_MODE" == net ]] && echo "[ofdm-link] android-listen=0.0.0.0:$LISTEN_PORT"
+[[ "$SOURCE_MODE" == net ]] && echo "[ofdm-link] android-listen=$ANDROID_BIND:$LISTEN_PORT"
 [[ -n "$METRICS_LOG" ]] && echo "[ofdm-link] metrics-log=$METRICS_LOG"
 echo "[ofdm-link] Ensure RX is already running on the RX host"
 
@@ -108,6 +111,7 @@ args=(
   --tx-attenuation "$TX_ATTEN"
   --source-mode "$SOURCE_MODE"
   --listen-port "$LISTEN_PORT"
+  --android-bind "$ANDROID_BIND"
   --duration "$DURATION"
   --bit-rate "$BIT_RATE"
   --video-fps 8
@@ -116,6 +120,9 @@ args=(
   --iio-buffer-size 32768
   --credit-bytes "$CREDIT_BYTES"
 )
+if [[ -n "$ANDROID_TOKEN" ]]; then
+  args+=(--android-token "$ANDROID_TOKEN")
+fi
 if [[ "$NO_FPGA_TELEMETRY" == "1" ]]; then
   args+=(--no-fpga-telemetry)
 fi

@@ -26,9 +26,12 @@
 #define VID1_HEADER_LEN 26
 #define DEFAULT_PORT 5001
 #define DEFAULT_WINDOW 8
+#define MAX_WINDOW 64
 #define RXBUF_SIZE 65536
 #define RCVBUF_BYTES (4 * 1024 * 1024)
-#define MAX_FRAME_BYTES (64u * 1024u * 1024u)
+#define MAX_FRAME_BYTES (16u * 1024u * 1024u)
+#define MAX_FRAGS_PER_FRAME 16384u
+#define MAX_TOTAL_BYTES (64u * 1024u * 1024u)
 
 typedef struct {
     int in_use;
@@ -42,6 +45,7 @@ typedef struct {
     uint32_t valid_count;
     uint32_t corrupt_count;
     uint64_t valid_bytes;
+    size_t meta_bytes;
 } frame_slot;
 
 typedef struct {
@@ -52,6 +56,7 @@ typedef struct {
     uint64_t malformed;
     uint64_t inconsistent;
     uint64_t too_late;
+    uint64_t unexpected_sender;
     uint64_t frames_seen;
     uint64_t complete;
     uint64_t incomplete;
@@ -76,9 +81,12 @@ typedef struct {
 typedef struct {
     frame_slot *slots;
     size_t slot_count;
+    size_t total_bytes;
     uint32_t window;
     int have_max_frame_id;
     uint32_t max_frame_id;
+    int have_peer;
+    struct sockaddr_in peer_addr;
     const char *outdir;
     rx_stats stats;
 } rx_ctx;
@@ -120,7 +128,7 @@ static int64_t frame_delta(uint32_t a, uint32_t b)
     return (int64_t)diff - 4294967296LL;
 }
 
-static void release_fragment_storage(frame_slot *slot)
+static void release_fragment_storage(rx_ctx *ctx, frame_slot *slot)
 {
     if (slot->fragments) {
         for (uint32_t i = 0; i < slot->frag_count; i++)
@@ -132,29 +140,45 @@ static void release_fragment_storage(frame_slot *slot)
     slot->fragments = NULL;
     slot->state = NULL;
     slot->lens = NULL;
+    size_t used = (size_t)slot->valid_bytes + slot->meta_bytes;
+    ctx->total_bytes = ctx->total_bytes >= used ? ctx->total_bytes - used : 0;
+    slot->valid_bytes = 0;
+    slot->meta_bytes = 0;
 }
 
-static void slot_clear(frame_slot *slot)
+static void slot_clear(rx_ctx *ctx, frame_slot *slot)
 {
-    release_fragment_storage(slot);
+    release_fragment_storage(ctx, slot);
     memset(slot, 0, sizeof(*slot));
 }
 
-static int slot_init(frame_slot *slot, uint32_t frame_id, uint16_t frag_count,
-                     uint64_t timestamp_us)
+/* Returns 0 on success, -1 on allocation failure, -2 when memory caps forbid the slot. */
+static int slot_init(rx_ctx *ctx, frame_slot *slot, uint32_t frame_id,
+                     uint16_t frag_count, uint64_t timestamp_us)
 {
     memset(slot, 0, sizeof(*slot));
+    size_t per_frag = sizeof(*slot->state) + sizeof(*slot->fragments) + sizeof(*slot->lens);
+    if ((uint32_t)frag_count > MAX_FRAGS_PER_FRAME)
+        return -2;
+    size_t meta_bytes = (size_t)frag_count * per_frag;
+    if (meta_bytes > MAX_FRAME_BYTES ||
+        ctx->total_bytes > MAX_TOTAL_BYTES ||
+        meta_bytes > MAX_TOTAL_BYTES - ctx->total_bytes) {
+        return -2;
+    }
     slot->state = calloc(frag_count, sizeof(*slot->state));
     slot->fragments = calloc(frag_count, sizeof(*slot->fragments));
     slot->lens = calloc(frag_count, sizeof(*slot->lens));
     if (!slot->state || !slot->fragments || !slot->lens) {
-        slot_clear(slot);
+        slot_clear(ctx, slot);
         return -1;
     }
     slot->in_use = 1;
     slot->frame_id = frame_id;
     slot->frag_count = frag_count;
     slot->timestamp_us = timestamp_us;
+    slot->meta_bytes = meta_bytes;
+    ctx->total_bytes += meta_bytes;
     return 0;
 }
 
@@ -198,7 +222,7 @@ static void expire_slot(rx_ctx *ctx, frame_slot *slot)
         return;
     if (!slot->complete)
         account_incomplete(slot, &ctx->stats);
-    slot_clear(slot);
+    slot_clear(ctx, slot);
 }
 
 static void expire_ahead(rx_ctx *ctx, uint32_t new_frame_id)
@@ -270,10 +294,9 @@ static void write_complete_frame(rx_ctx *ctx, frame_slot *slot, double now)
     ctx->stats.complete_bytes += total;
     note_completion(&ctx->stats, now);
 
-    release_fragment_storage(slot);
+    release_fragment_storage(ctx, slot);
     slot->valid_count = 0;
     slot->corrupt_count = 0;
-    slot->valid_bytes = 0;
     slot->complete = 1;
 }
 
@@ -297,6 +320,13 @@ static void handle_valid_fragment(rx_ctx *ctx, frame_slot *slot,
         stats->malformed++;
         return;
     }
+    if (ctx->total_bytes > MAX_TOTAL_BYTES ||
+        (size_t)payload_len > MAX_TOTAL_BYTES - ctx->total_bytes) {
+        fprintf(stderr, "receiver buffer exceeds the %u byte safety limit; dropping fragment\n",
+                MAX_TOTAL_BYTES);
+        stats->malformed++;
+        return;
+    }
 
     uint8_t *copy = NULL;
     if (payload_len > 0) {
@@ -316,6 +346,7 @@ static void handle_valid_fragment(rx_ctx *ctx, frame_slot *slot,
     slot->lens[frag_id] = payload_len;
     slot->valid_count++;
     slot->valid_bytes += payload_len;
+    ctx->total_bytes += payload_len;
     stats->fragments_valid++;
     stats->payload_bytes += payload_len;
     stats->interval_payload_bytes += payload_len;
@@ -324,10 +355,24 @@ static void handle_valid_fragment(rx_ctx *ctx, frame_slot *slot,
         write_complete_frame(ctx, slot, now);
 }
 
+static int same_sender(const struct sockaddr_in *a, const struct sockaddr_in *b)
+{
+    return a->sin_family == b->sin_family &&
+           a->sin_addr.s_addr == b->sin_addr.s_addr &&
+           a->sin_port == b->sin_port;
+}
+
 static void handle_datagram(rx_ctx *ctx, const uint8_t *buf, size_t len,
+                            const struct sockaddr_in *src_addr,
                             double now, int *eof, int *fatal)
 {
     rx_stats *stats = &ctx->stats;
+
+    if (ctx->have_peer && !same_sender(&ctx->peer_addr, src_addr)) {
+        stats->unexpected_sender++;
+        return;
+    }
+
     stats->wire_bytes += len;
 
     if (len < VID1_HEADER_LEN) {
@@ -352,15 +397,25 @@ static void handle_datagram(rx_ctx *ctx, const uint8_t *buf, size_t len,
     }
 
     if (frag_count == 0) {
-        if (payload_len == 0)
+        if (payload_len == 0) {
+            if (!ctx->have_peer) {
+                stats->unexpected_sender++;
+                return;
+            }
             *eof = 1;
-        else
+        } else {
             stats->malformed++;
+        }
         return;
     }
-    if (frag_id >= frag_count) {
+    if (frag_id >= frag_count || (uint32_t)frag_count > MAX_FRAGS_PER_FRAME) {
         stats->malformed++;
         return;
+    }
+
+    if (!ctx->have_peer) {
+        ctx->peer_addr = *src_addr;
+        ctx->have_peer = 1;
     }
 
     stats->fragments_received++;
@@ -387,7 +442,14 @@ static void handle_datagram(rx_ctx *ctx, const uint8_t *buf, size_t len,
         expire_slot(ctx, slot);
     }
     if (!slot->in_use) {
-        if (slot_init(slot, frame_id, frag_count, timestamp_us) != 0) {
+        int sret = slot_init(ctx, slot, frame_id, frag_count, timestamp_us);
+        if (sret == -2) {
+            fprintf(stderr, "frame %u exceeds receiver memory limit; dropping fragment\n",
+                    frame_id);
+            stats->malformed++;
+            return;
+        }
+        if (sret != 0) {
             fprintf(stderr, "out of memory while allocating frame %u\n", frame_id);
             *fatal = 1;
             return;
@@ -470,10 +532,10 @@ static void print_final_stats(const rx_ctx *ctx, double elapsed, int eof)
 
     printf("final: elapsed=%.3fs eof=%d frames_seen=%llu complete=%llu incomplete=%llu "
            "fragments_received=%llu valid=%llu duplicate=%llu crc_mismatch=%llu "
-           "malformed=%llu inconsistent=%llu too_late=%llu missing_fragments=%llu "
-           "corrupt_fragments=%llu loss=%.2f%% corrupt=%.2f%% payload_bytes=%llu "
-           "complete_bytes=%llu wire_bytes=%llu avg_bitrate=%.2fMbps avg_fps=%.2f "
-           "mean_jitter=%.2fms write_errors=%llu\n",
+           "malformed=%llu inconsistent=%llu too_late=%llu unexpected_sender=%llu "
+           "missing_fragments=%llu corrupt_fragments=%llu loss=%.2f%% corrupt=%.2f%% "
+           "payload_bytes=%llu complete_bytes=%llu wire_bytes=%llu avg_bitrate=%.2fMbps "
+           "avg_fps=%.2f mean_jitter=%.2fms write_errors=%llu\n",
            elapsed, eof,
            (unsigned long long)stats->frames_seen,
            (unsigned long long)stats->complete,
@@ -485,6 +547,7 @@ static void print_final_stats(const rx_ctx *ctx, double elapsed, int eof)
            (unsigned long long)stats->malformed,
            (unsigned long long)stats->inconsistent,
            (unsigned long long)stats->too_late,
+           (unsigned long long)stats->unexpected_sender,
            (unsigned long long)stats->terminal_missing,
            (unsigned long long)stats->terminal_corrupt,
            loss_pct(stats), corrupt_pct(stats),
@@ -566,8 +629,8 @@ int main(int argc, char **argv)
             }
             duration = vdouble;
         } else if (strcmp(argv[i], "--window") == 0) {
-            if (++i >= argc || parse_long_arg(argv[i], 1, 1024, &vlong) != 0) {
-                fprintf(stderr, "invalid or missing --window\n");
+            if (++i >= argc || parse_long_arg(argv[i], 1, MAX_WINDOW, &vlong) != 0) {
+                fprintf(stderr, "invalid or missing --window (1..%d)\n", MAX_WINDOW);
                 usage(argv[0]);
                 return 2;
             }
@@ -675,17 +738,26 @@ int main(int argc, char **argv)
              * one poll() per datagram materially reduces loopback loss.
              */
             for (int budget = 0; budget < 512 && !eof && !fatal; budget++) {
-                ssize_t n = recv(srv, buf, RXBUF_SIZE, 0);
+                struct sockaddr_in src_addr;
+                socklen_t src_len = sizeof(src_addr);
+                ssize_t n = recvfrom(srv, buf, RXBUF_SIZE, 0,
+                                     (struct sockaddr *)&src_addr, &src_len);
                 if (n < 0) {
                     if (errno == EINTR)
                         continue;
                     if (errno == EAGAIN || errno == EWOULDBLOCK)
                         break;
-                    perror("recv");
+                    perror("recvfrom");
                     fatal = 1;
                     break;
                 }
-                handle_datagram(&ctx, buf, (size_t)n, now_monotonic(), &eof, &fatal);
+                if (src_len < (socklen_t)sizeof(src_addr) ||
+                    src_addr.sin_family != AF_INET) {
+                    ctx.stats.unexpected_sender++;
+                    continue;
+                }
+                handle_datagram(&ctx, buf, (size_t)n, &src_addr,
+                                now_monotonic(), &eof, &fatal);
             }
         } else if (pr > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
             fprintf(stderr, "socket error reported by poll\n");
@@ -708,7 +780,7 @@ int main(int argc, char **argv)
     print_final_stats(&ctx, now_monotonic() - t_start, eof);
 
     for (size_t i = 0; i < ctx.slot_count; i++)
-        slot_clear(&ctx.slots[i]);
+        slot_clear(&ctx, &ctx.slots[i]);
     free(ctx.slots);
     free(buf);
     close(srv);

@@ -39,9 +39,34 @@ ofdm_load_bench_env() {
     OFDM_BENCH_ENV_LOADED=1
   fi
 
+  if [[ -z "${TX_URI:-}" && -n "${TX_IP:-}" ]]; then
+    TX_URI="ip:${TX_IP}"
+  fi
+  if [[ -z "${RX_URI:-}" && -n "${RX_IP:-}" ]]; then
+    RX_URI="ip:${RX_IP}"
+  fi
   export TX_URI="${TX_URI:-ip:192.168.5.201}"
   export RX_URI="${RX_URI:-ip:192.168.5.200}"
+  if [[ -z "${TX_IP:-}" && "$TX_URI" == ip:* ]]; then
+    TX_IP="${TX_URI#ip:}"
+  fi
+  if [[ -z "${RX_IP:-}" && "$RX_URI" == ip:* ]]; then
+    RX_IP="${RX_URI#ip:}"
+  fi
+  export TX_IP="${TX_IP:-}" RX_IP="${RX_IP:-}"
   export OFDM_BENCH_ENV_LOADED OFDM_BENCH_ENV_FILE
+}
+
+ofdm_resolve_python() {
+  if [[ -n "${PYTHON:-}" ]]; then
+    if [[ "$PYTHON" == */* ]]; then
+      _ofdm_prepend_path_dir "$(dirname "$PYTHON")"
+    fi
+    export PYTHON
+    return 0
+  fi
+  export PYTHON="python3"
+  return 0
 }
 
 _ofdm_prepend_path_dir() {

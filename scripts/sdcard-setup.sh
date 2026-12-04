@@ -16,10 +16,12 @@
 #   scripts/sdcard-setup.sh erase             [--dev /dev/sdb]   # umount + wipe partition tables (sudo)
 #
 # Options:
-#   --dev /dev/sdX     SD block device (default: auto-detect BOOT+rootfs)
-#   --image FILE       Raw image for write-image (.img or .img.xz)
-#   --no-disable-wp    Skip ZedBoard SDIO disable-wp DTB patch
-#   --yes              Skip confirmation (or set SDCARD_YES=1 in build-machine.env)
+#   --dev /dev/sdX          SD block device (default: auto-detect BOOT+rootfs)
+#   --image FILE            Raw image for write-image (.img or .img.xz)
+#   --no-disable-wp         Skip ZedBoard SDIO disable-wp DTB patch
+#   --yes                   Skip confirmation (CLI only; env SDCARD_YES is ignored)
+#   --allow-non-removable   Allow targeting a non-removable disk (still refuses mounted/system disks)
+#   --dry-run               Run safety checks and print actions without writing to any device
 #
 # `flash kuiper` and `kuiper-full` remain as aliases for the openwifi forms.
 # See docs/sdcard-flash.md
@@ -49,10 +51,12 @@ _sd_need_cmd() {
 }
 
 # Load optional SDCARD_* defaults from build-machine.env (local, not committed).
+# SDCARD_YES is intentionally ignored from env files and the process environment.
 _sd_load_env() {
   if [[ -f "$REPO_ROOT/build-machine.env" ]]; then
     while IFS= read -r line; do
       [[ "$line" =~ ^SDCARD_[A-Za-z0-9_]+= ]] || continue
+      [[ "$line" =~ ^SDCARD_YES= ]] && continue
       # shellcheck disable=SC2163
       export "$line"
     done < <(grep -E '^SDCARD_[A-Za-z0-9_]+=' "$REPO_ROOT/build-machine.env" 2>/dev/null || true)
@@ -65,7 +69,34 @@ _sd_load_env() {
   : "${SDCARD_IP:=192.168.5.168}"
   : "${SDCARD_GW:=192.168.5.1}"
   : "${SDCARD_NETMASK:=255.255.255.0}"
-  : "${SDCARD_YES:=0}"
+}
+
+_sd_lsblk() {
+  local cmd=${SDCARD_LSBLK_CMD:-lsblk}
+  "$cmd" "$@"
+}
+
+_sd_norm_dev() {
+  local d=${1:-}
+  if [[ -z "$d" ]]; then
+    return 0
+  fi
+  if [[ "$d" == /* ]]; then
+    printf '%s' "$d"
+  else
+    printf '/dev/%s' "$d"
+  fi
+}
+
+_sd_is_block_device() {
+  local dev=$1
+  [[ -b "$dev" ]] && return 0
+  if [[ "${DRY_RUN:-0}" -eq 1 ]]; then
+    local out
+    out=$(_sd_lsblk -d -n -p -o NAME "$dev" 2>/dev/null || true)
+    [[ -n "$out" ]] && return 0
+  fi
+  return 1
 }
 
 # Partition index from /dev/sdb3 or /dev/mmcblk0p3.
@@ -86,42 +117,53 @@ _sd_part_number() {
 # Sets SDCARD_BOOT_PART_DEV, SDCARD_ROOT_PART_DEV, SDCARD_ROOT_PARTNUM, SDCARD_LAYOUT.
 _sd_find_partitions() {
   local dev=$1
-  local boot="" root="" part typ fstype label partlabel
+  local boot="" root="" line part typ fstype label partlabel
 
-  while read -r part typ fstype label partlabel; do
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    _sd_lsblk_field "$line" NAME; part=$(_sd_norm_dev "$REPLY")
+    _sd_lsblk_field "$line" TYPE; typ=$REPLY
+    _sd_lsblk_field "$line" FSTYPE; fstype=$REPLY
+    _sd_lsblk_field "$line" LABEL; label=$REPLY
+    _sd_lsblk_field "$line" PARTLABEL; partlabel=$REPLY
     [[ "$typ" == "part" ]] || continue
-    if [[ -z "$boot" && "$fstype" == "vfat" ]]; then
+    if [[ -z "$boot" && "$fstype" =~ ^vfat ]]; then
       if [[ "$label" == "BOOT" || "$label" == "esp" || "$partlabel" == "ESP" ]]; then
         boot=$part
       fi
     fi
-    if [[ "$fstype" == "ext4" ]]; then
+    if [[ -z "$root" && "$fstype" =~ ^ext4 ]]; then
       if [[ "$label" == "rootfs" || "$label" == "root" ]]; then
         root=$part
       fi
     fi
-  done < <(lsblk -nrpo NAME,TYPE,FSTYPE,LABEL,PARTLABEL "$dev" 2>/dev/null)
+  done < <(_sd_lsblk -P -p -o NAME,TYPE,FSTYPE,LABEL,PARTLABEL "$dev" 2>/dev/null || true)
 
-  if [[ -z "$boot" ]]; then
-    boot=$(lsblk -nrpo NAME,TYPE,FSTYPE "$dev" | awk '$2 == "part" && $3 ~ /^vfat/ { print $1; exit }')
-  fi
-  if [[ -z "$root" ]]; then
-    root=$(lsblk -nrpo NAME,TYPE,FSTYPE,LABEL "$dev" | awk '$2 == "part" && $3 ~ /^ext4/ { print $1; exit }')
+  if [[ -z "$boot" || -z "$root" ]]; then
+    while IFS= read -r line; do
+      [[ -n "$line" ]] || continue
+      _sd_lsblk_field "$line" NAME; part=$(_sd_norm_dev "$REPLY")
+      _sd_lsblk_field "$line" TYPE; typ=$REPLY
+      _sd_lsblk_field "$line" FSTYPE; fstype=$REPLY
+      [[ "$typ" == "part" ]] || continue
+      [[ -z "$boot" && "$fstype" =~ ^vfat ]] && boot=$part
+      [[ -z "$root" && "$fstype" =~ ^ext4 ]] && root=$part
+    done < <(_sd_lsblk -P -p -o NAME,TYPE,FSTYPE "$dev" 2>/dev/null || true)
   fi
 
   if [[ -n "${SDCARD_BOOT_PART_NUM:-}" ]]; then
     boot="${dev}${SDCARD_BOOT_PART_NUM}"
-    [[ -b "$boot" ]] || boot="${dev}p${SDCARD_BOOT_PART_NUM}"
-    [[ -b "$boot" ]] || _sd_die "no partition ${SDCARD_BOOT_PART_NUM} on $dev"
+    _sd_is_block_device "$boot" || boot="${dev}p${SDCARD_BOOT_PART_NUM}"
+    _sd_is_block_device "$boot" || _sd_die "no partition ${SDCARD_BOOT_PART_NUM} on $dev"
   fi
   if [[ -n "${SDCARD_ROOT_PART_NUM:-}" ]]; then
     root="${dev}${SDCARD_ROOT_PART_NUM}"
-    [[ -b "$root" ]] || root="${dev}p${SDCARD_ROOT_PART_NUM}"
-    [[ -b "$root" ]] || _sd_die "no partition ${SDCARD_ROOT_PART_NUM} on $dev"
+    _sd_is_block_device "$root" || root="${dev}p${SDCARD_ROOT_PART_NUM}"
+    _sd_is_block_device "$root" || _sd_die "no partition ${SDCARD_ROOT_PART_NUM} on $dev"
   fi
 
-  [[ -n "$boot" && -b "$boot" ]] || _sd_die "no FAT boot partition (label BOOT or esp) on $dev"
-  [[ -n "$root" && -b "$root" ]] || _sd_die "no ext4 root partition (label root or rootfs) on $dev"
+  [[ -n "$boot" ]] && _sd_is_block_device "$boot" || _sd_die "no FAT boot partition (label BOOT or esp) on $dev"
+  [[ -n "$root" ]] && _sd_is_block_device "$root" || _sd_die "no ext4 root partition (label root or rootfs) on $dev"
 
   SDCARD_BOOT_PART_DEV=$boot
   SDCARD_ROOT_PART_DEV=$root
@@ -133,25 +175,296 @@ _sd_find_partitions() {
   esac
 }
 
-# Return 0 if $1 is the block device backing / or /home (refuse destructive ops).
+_sd_lsblk_field() {
+  local line=$1 key=$2
+  REPLY=""
+  if [[ "$line" =~ (^|[[:space:]])${key}=\"([^\"]*)\" ]]; then
+    REPLY=${BASH_REMATCH[2]}
+  fi
+}
+
+_sd_load_lsblk_rows() {
+  _SD_LSBLK_ROWS=()
+  local line
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    _SD_LSBLK_ROWS+=("$line")
+  done < <(_sd_lsblk -P -p -o NAME,KNAME,TYPE,PKNAME,MOUNTPOINT,RM,TRAN 2>/dev/null || true)
+  [[ ${#_SD_LSBLK_ROWS[@]} -gt 0 ]]
+}
+
+_sd_is_layered_type() {
+  case "${1:-}" in
+    lvm|crypt|dm|md|linear|multipath|raid*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+_sd_is_internal_transport() {
+  local tran=${1,,}
+  case "$tran" in
+    sata|ata|nvme|sas|virtio|iscsi|fc|xen|vbd) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+_sd_is_system_mountpoint() {
+  local mnt=${1:-}
+  case "$mnt" in
+    "/"|"[SWAP]"|/boot|/boot/*|/efi|/efi/*|/home|/home/*|/usr|/usr/*|/var|/var/*|/etc|/etc/*|/opt|/opt/*|/srv|/srv/*|/root|/root/*|/bin|/sbin|/lib|/lib64|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/nix|/nix/*|/snap|/snap/*|/tmp)
+      return 0 ;;
+    *)
+      return 1 ;;
+  esac
+}
+
+# Resolve any block device (partition, LVM/LUKS/dm/md, symlink) up the lsblk PKNAME chain
+# to its root parent disk(s). Prints one normalized device path per line.
+_sd_resolve_parent_disks() {
+  local dev=$1
+  local target
+  target=$(_sd_norm_dev "$dev")
+  if [[ -L "$dev" && "${DRY_RUN:-0}" -eq 0 ]]; then
+    local resolved
+    resolved=$(_sd_lsblk -d -n -p -o NAME "$dev" 2>/dev/null | head -1 || true)
+    if [[ -n "$resolved" ]]; then
+      target=$(_sd_norm_dev "$resolved")
+    elif resolved=$(readlink -f "$dev" 2>/dev/null || true); then
+      [[ -n "$resolved" ]] && target=$resolved
+    fi
+  fi
+
+  local -A visited=()
+  local -A roots=()
+  local -a queue=("$target")
+  local -a root_list=()
+  local qi=0 found_any=0
+
+  while [[ $qi -lt ${#queue[@]} ]]; do
+    local cur=${queue[$qi]}
+    qi=$((qi + 1))
+    [[ -n "${visited[$cur]:-}" ]] && continue
+    visited["$cur"]=1
+
+    local matched=0 line n kn pk
+    for line in "${_SD_LSBLK_ROWS[@]}"; do
+      _sd_lsblk_field "$line" NAME; n=$(_sd_norm_dev "$REPLY")
+      _sd_lsblk_field "$line" KNAME; kn=$(_sd_norm_dev "$REPLY")
+      if [[ "$n" == "$cur" || ( -n "$kn" && "$kn" == "$cur" ) ]]; then
+        matched=1
+        found_any=1
+        _sd_lsblk_field "$line" PKNAME; pk=$(_sd_norm_dev "$REPLY")
+        if [[ -n "$pk" ]]; then
+          if [[ -z "${visited[$pk]:-}" ]]; then
+            queue+=("$pk")
+          fi
+        else
+          if [[ -z "${roots[$n]:-}" ]]; then
+            roots["$n"]=1
+            root_list+=("$n")
+          fi
+        fi
+      fi
+    done
+    # Fail closed if the initial target itself was not found in lsblk.
+    if [[ $qi -eq 1 && $matched -eq 0 ]]; then
+      return 1
+    fi
+  done
+
+  [[ $found_any -eq 1 && ${#root_list[@]} -gt 0 ]] || return 1
+  printf '%s\n' "${root_list[@]}"
+}
+
+# Get the lsblk TYPE of a single device from _SD_LSBLK_ROWS.
+_sd_device_type() {
+  local target
+  target=$(_sd_norm_dev "$1")
+  local line n kn typ
+  for line in "${_SD_LSBLK_ROWS[@]}"; do
+    _sd_lsblk_field "$line" NAME; n=$(_sd_norm_dev "$REPLY")
+    _sd_lsblk_field "$line" KNAME; kn=$(_sd_norm_dev "$REPLY")
+    if [[ "$n" == "$target" || ( -n "$kn" && "$kn" == "$target" ) ]]; then
+      _sd_lsblk_field "$line" TYPE; typ=$REPLY
+      printf '%s' "$typ"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Return 0 if $1 MUST BE REFUSED (system disk, mounted partition, LVM/LUKS/dm/md
+# backing mounted fs, non-removable disk without --allow-non-removable, or unresolvable).
+# Sets SDCARD_GUARD_REASON when returning 0.
+# Mode ($2): "strict" (default; refuses any mountpoint/swap) or "allow-mounted-removable".
 _sd_is_system_disk() {
   local dev=$1
-  local base
-  base=$(lsblk -no PKNAME "$(findmnt -n -o SOURCE /)" 2>/dev/null | head -1)
-  if [[ -z "$base" ]]; then
-    return 1
+  local mode=${2:-strict}
+  SDCARD_GUARD_REASON=""
+
+  if ! _sd_load_lsblk_rows; then
+    SDCARD_GUARD_REASON="lsblk returned no block devices (fail-closed)"
+    return 0
   fi
-  [[ "/dev/$base" == "$dev" ]]
+
+  local -a root_disks=()
+  local rd
+  while IFS= read -r rd; do
+    [[ -n "$rd" ]] && root_disks+=("$rd")
+  done < <(_sd_resolve_parent_disks "$dev" || true)
+
+  if [[ ${#root_disks[@]} -eq 0 ]]; then
+    SDCARD_GUARD_REASON="cannot resolve $dev to a parent disk in lsblk (fail-closed)"
+    return 0
+  fi
+
+  local root_disk
+  for root_disk in "${root_disks[@]}"; do
+    local root_type="" root_rm="" root_tran=""
+    local line n kn typ pk mnt rm tran
+    for line in "${_SD_LSBLK_ROWS[@]}"; do
+      _sd_lsblk_field "$line" NAME; n=$(_sd_norm_dev "$REPLY")
+      _sd_lsblk_field "$line" KNAME; kn=$(_sd_norm_dev "$REPLY")
+      if [[ "$n" == "$root_disk" || ( -n "$kn" && "$kn" == "$root_disk" ) ]]; then
+        _sd_lsblk_field "$line" TYPE; root_type=$REPLY
+        _sd_lsblk_field "$line" RM; root_rm=$REPLY
+        _sd_lsblk_field "$line" TRAN; root_tran=$REPLY
+        break
+      fi
+    done
+
+    if [[ "$root_type" != "disk" ]]; then
+      SDCARD_GUARD_REASON="$dev resolves to $root_disk with unsupported root type '${root_type:-?}' (fail-closed)"
+      return 0
+    fi
+
+    # Walk the entire downward PKNAME subtree from root_disk (partitions, LVM, LUKS, dm, md).
+    local -A sub_seen=()
+    local -A sub_layered=()
+    local -a sub_queue=("$root_disk")
+    sub_seen["$root_disk"]=1
+    sub_layered["$root_disk"]=0
+    local si=0
+    local best_prio=0 best_reason=""
+
+    while [[ $si -lt ${#sub_queue[@]} ]]; do
+      local parent=${sub_queue[$si]}
+      local parent_layered=${sub_layered[$parent]:-0}
+      si=$((si + 1))
+
+      # Collect aliases (NAME and KNAME) for parent so PKNAME matches either.
+      local -a parent_aliases=("$parent")
+      for line in "${_SD_LSBLK_ROWS[@]}"; do
+        _sd_lsblk_field "$line" NAME; n=$(_sd_norm_dev "$REPLY")
+        _sd_lsblk_field "$line" KNAME; kn=$(_sd_norm_dev "$REPLY")
+        if [[ "$n" == "$parent" && -n "$kn" && "$kn" != "$parent" ]]; then
+          parent_aliases+=("$kn")
+        fi
+        if [[ "$n" == "$parent" || ( -n "$kn" && "$kn" == "$parent" ) ]]; then
+          _sd_lsblk_field "$line" TYPE; typ=$REPLY
+          _sd_lsblk_field "$line" MOUNTPOINT; mnt=$REPLY
+          local is_layered=$parent_layered
+          if _sd_is_layered_type "$typ"; then
+            is_layered=1
+          fi
+          if [[ -n "$mnt" ]]; then
+            if [[ "$mnt" == "/" ]]; then
+              SDCARD_GUARD_REASON="disk $root_disk holds root filesystem / ($n)"
+              return 0
+            elif [[ "$mnt" == "[SWAP]" && $best_prio -lt 4 ]]; then
+              best_prio=4
+              best_reason="disk $root_disk holds active swap ($n)"
+            elif [[ "$is_layered" -eq 1 && $best_prio -lt 3 ]]; then
+              best_prio=3
+              best_reason="disk $root_disk backs mounted ${typ:-layered} volume $n ($mnt)"
+            elif _sd_is_system_mountpoint "$mnt" && [[ $best_prio -lt 2 ]]; then
+              best_prio=2
+              best_reason="disk $root_disk holds system mount $mnt ($n)"
+            elif [[ "$mode" == "strict" && $best_prio -lt 1 ]]; then
+              best_prio=1
+              best_reason="disk $root_disk has mounted partition $n at $mnt (unmount first)"
+            fi
+          fi
+        fi
+      done
+
+      for line in "${_SD_LSBLK_ROWS[@]}"; do
+        _sd_lsblk_field "$line" NAME; n=$(_sd_norm_dev "$REPLY")
+        _sd_lsblk_field "$line" TYPE; typ=$REPLY
+        _sd_lsblk_field "$line" PKNAME; pk=$(_sd_norm_dev "$REPLY")
+        [[ -n "$pk" ]] || continue
+        local alias_match=0 a
+        for a in "${parent_aliases[@]}"; do
+          if [[ "$pk" == "$a" ]]; then
+            alias_match=1
+            break
+          fi
+        done
+        [[ $alias_match -eq 1 ]] || continue
+
+        local child_layered=$parent_layered
+        if _sd_is_layered_type "$typ"; then
+          child_layered=1
+        fi
+        if [[ -z "${sub_seen[$n]:-}" ]]; then
+          sub_seen["$n"]=1
+          sub_layered["$n"]=$child_layered
+          sub_queue+=("$n")
+        elif [[ "$child_layered" -eq 1 && "${sub_layered[$n]:-0}" -eq 0 ]]; then
+          sub_layered["$n"]=1
+          sub_queue+=("$n")
+        fi
+      done
+    done
+
+    if [[ $best_prio -gt 0 ]]; then
+      SDCARD_GUARD_REASON=$best_reason
+      return 0
+    fi
+
+    if [[ "${ALLOW_NON_REMOVABLE:-0}" -ne 1 ]]; then
+      if _sd_is_internal_transport "$root_tran"; then
+        SDCARD_GUARD_REASON="disk $root_disk uses internal transport '${root_tran}' (rm=${root_rm:-?}); pass --allow-non-removable to override"
+        return 0
+      fi
+      if [[ "$root_rm" != "1" ]]; then
+        SDCARD_GUARD_REASON="disk $root_disk is non-removable (rm=${root_rm:-?}, tran=${root_tran:-none}); pass --allow-non-removable to override"
+        return 0
+      fi
+    fi
+  done
+
+  return 1
 }
 
 # Find a removable disk with FAT boot (BOOT/esp) and ext4 root (rootfs/root).
 _sd_guess_dev() {
-  lsblk -nrpo NAME,TYPE,LABEL,FSTYPE | awk '
-    $2 == "disk" { disk=$1; has_boot=0; has_root=0 }
-    $2 == "part" && $4 ~ /^vfat/ && ($3 == "BOOT" || $3 == "esp") { has_boot=1 }
-    $2 == "part" && $4 ~ /^ext4/ && ($3 == "rootfs" || $3 == "root") { has_root=1 }
-    has_boot && has_root && disk != "" { print disk; has_boot=0; has_root=0 }
-  ' | head -1
+  local line n typ label fstype rm tran disk="" has_boot=0 has_root=0
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    _sd_lsblk_field "$line" NAME; n=$(_sd_norm_dev "$REPLY")
+    _sd_lsblk_field "$line" TYPE; typ=$REPLY
+    _sd_lsblk_field "$line" LABEL; label=$REPLY
+    _sd_lsblk_field "$line" FSTYPE; fstype=$REPLY
+    _sd_lsblk_field "$line" RM; rm=$REPLY
+    _sd_lsblk_field "$line" TRAN; tran=$REPLY
+    if [[ "$typ" == "disk" ]]; then
+      if [[ "$rm" == "1" ]] && ! _sd_is_internal_transport "$tran"; then
+        disk=$n
+      else
+        disk=""
+      fi
+      has_boot=0
+      has_root=0
+    elif [[ "$typ" == "part" && -n "$disk" ]]; then
+      [[ "$fstype" =~ ^vfat && ( "$label" == "BOOT" || "$label" == "esp" ) ]] && has_boot=1
+      [[ "$fstype" =~ ^ext4 && ( "$label" == "rootfs" || "$label" == "root" ) ]] && has_root=1
+      if [[ $has_boot -eq 1 && $has_root -eq 1 ]]; then
+        printf '%s\n' "$disk"
+        return 0
+      fi
+    fi
+  done < <(_sd_lsblk -P -p -o NAME,TYPE,LABEL,FSTYPE,RM,TRAN 2>/dev/null || true)
 }
 
 _sd_sysfs_ro() {
@@ -194,9 +507,20 @@ _sd_resolve_mounts() {
   fi
 }
 
+_sd_prompt_yes() {
+  if [[ "${ASSUME_YES:-0}" -eq 1 ]]; then
+    return 0
+  fi
+  local ans=""
+  if ! read -r -p "Type YES to continue: " ans; then
+    ans=""
+  fi
+  [[ "$ans" == "YES" ]] || _sd_die "aborted"
+}
+
 _sd_confirm() {
   local dev=$1
-  if [[ "${SDCARD_YES:-0}" == "1" ]]; then
+  if [[ "${ASSUME_YES:-0}" -eq 1 ]]; then
     return 0
   fi
   local ro
@@ -205,8 +529,7 @@ _sd_confirm() {
   echo "layout -> ${SDCARD_LAYOUT:-?}  root=/dev/mmcblk0p${SDCARD_ROOT_PARTNUM:-?}"
   echo "boot   -> ${BOOT_MNT:-?}  (${SDCARD_BOOT_PART_DEV:-?})"
   echo "root   -> ${ROOTFS_MNT:-?}  (${SDCARD_ROOT_PART_DEV:-?})"
-  read -r -p "Type YES to continue: " ans
-  [[ "$ans" == "YES" ]] || _sd_die "aborted"
+  _sd_prompt_yes
 }
 
 _sd_run_root() {
@@ -265,56 +588,47 @@ _sd_umount_dev() {
     if findmnt -rn -S "$part" >/dev/null 2>&1; then
       udisksctl unmount -b "$part" >/dev/null 2>&1 || true
     fi
-  done < <(lsblk -nrpo NAME,TYPE "$dev" | awk '$2 == "part" { print $1 }')
+  done < <(_sd_lsblk -nrpo NAME,TYPE "$dev" | awk '$2 == "part" { print $1 }')
 }
 
 # ---------------------------------------------------------------------------
-# Arguments
+# Globals & Arguments
 # ---------------------------------------------------------------------------
 
-_sd_load_env
-_sd_need_cmd lsblk findmnt udisksctl sync dtc tar
-
-DEV="${SDCARD_DEV:-}"
+DEV=""
 IMG=""
 NO_DISABLE_WP=0
-POSITIONAL=()
+ASSUME_YES=0
+ALLOW_NON_REMOVABLE=0
+DRY_RUN=0
+SDCARD_GUARD_REASON=""
+declare -a _SD_LSBLK_ROWS=()
 
 usage() {
-  sed -n '3,24p' "$0" | sed 's/^# \?//'
+  awk 'NR>=3 && /^#/ { sub(/^# ?/, ""); print; next } NR>=3 { exit }' "$0"
   exit "${1:-0}"
 }
 
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --dev)
-      [[ $# -ge 2 && -n "${2:-}" ]] || _sd_die "$1 requires a value"
-      DEV=$2; shift 2 ;;
-    --image)
-      [[ $# -ge 2 && -n "${2:-}" ]] || _sd_die "$1 requires a value"
-      IMG=$2; shift 2 ;;
-    --no-disable-wp) NO_DISABLE_WP=1; shift ;;
-    --yes) SDCARD_YES=1; shift ;;
-    -h|--help) usage 0 ;;
-    *) POSITIONAL+=("$1"); shift ;;
-  esac
-done
-set -- "${POSITIONAL[@]}"
-CMD=${1:-}
-shift || true
-
 _pick_dev() {
+  local mode=${1:-strict}
   if [[ -n "$DEV" ]]; then
-    [[ -b "$DEV" ]] || _sd_die "not a block device: $DEV"
-    if _sd_is_system_disk "$DEV"; then
-      _sd_die "refusing system disk $DEV"
+    _sd_is_block_device "$DEV" || _sd_die "not a block device: $DEV"
+    if _sd_is_system_disk "$DEV" "$mode"; then
+      _sd_die "refusing $DEV: $SDCARD_GUARD_REASON"
+    fi
+    local dev_type
+    dev_type=$(_sd_device_type "$DEV" || true)
+    if [[ "$dev_type" != "disk" ]]; then
+      local parent_hint
+      parent_hint=$(_sd_resolve_parent_disks "$DEV" 2>/dev/null | head -1 || true)
+      _sd_die "refusing $DEV (type '${dev_type:-?}'); pass the whole disk${parent_hint:+ (e.g. $parent_hint)}"
     fi
     return 0
   fi
   DEV=$(_sd_guess_dev)
-  [[ -n "$DEV" ]] || _sd_die "no SD with esp/BOOT FAT + root/rootfs ext4; use --dev /dev/sdX"
-  if _sd_is_system_disk "$DEV"; then
-    _sd_die "refusing system disk $DEV"
+  [[ -n "$DEV" ]] || _sd_die "no removable SD with esp/BOOT FAT + root/rootfs ext4; use --dev /dev/sdX"
+  if _sd_is_system_disk "$DEV" "$mode"; then
+    _sd_die "refusing $DEV: $SDCARD_GUARD_REASON"
   fi
 }
 
@@ -323,14 +637,19 @@ _pick_dev() {
 # ---------------------------------------------------------------------------
 
 _cmd_status() {
-  _pick_dev
+  _pick_dev allow-mounted-removable
   _sd_find_partitions "$DEV"
   local ro
   ro=$(_sd_sysfs_ro "$DEV")
   echo "Device: $DEV  (sysfs ro=$ro)"
   echo "layout: $SDCARD_LAYOUT  boot=$SDCARD_BOOT_PART_DEV  root=$SDCARD_ROOT_PART_DEV  mmcblk0p$SDCARD_ROOT_PARTNUM"
-  lsblk -o NAME,SIZE,RO,FSTYPE,LABEL,PARTLABEL,MOUNTPOINT "$DEV"
+  _sd_lsblk -o NAME,SIZE,RO,FSTYPE,LABEL,PARTLABEL,MOUNTPOINT "$DEV"
   echo "---"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    _sd_info "[dry-run] status check complete for $DEV"
+    return 0
+  fi
+  _sd_need_cmd findmnt
   if findmnt -rn -S "$SDCARD_BOOT_PART_DEV" >/dev/null 2>&1; then
     b=$(findmnt -rn -o TARGET -S "$SDCARD_BOOT_PART_DEV")
     echo "uEnv.txt:"
@@ -352,47 +671,64 @@ _cmd_status() {
 }
 
 _cmd_mount() {
-  _pick_dev
+  _pick_dev allow-mounted-removable
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    _sd_find_partitions "$DEV"
+    _sd_info "[dry-run] would mount $SDCARD_BOOT_PART_DEV and $SDCARD_ROOT_PART_DEV"
+    return 0
+  fi
+  _sd_need_cmd findmnt udisksctl
   _sd_resolve_mounts "$DEV"
   _sd_info "BOOT at $BOOT_MNT"
   _sd_info "rootfs at $ROOTFS_MNT"
 }
 
 _cmd_umount() {
-  _pick_dev
+  _pick_dev allow-mounted-removable
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    _sd_info "[dry-run] would unmount partitions on $DEV"
+    return 0
+  fi
+  _sd_need_cmd findmnt udisksctl
   _sd_umount_dev "$DEV"
   _sd_info "unmounted partitions on $DEV"
 }
 
 _cmd_erase() {
-  _pick_dev
-  _sd_umount_dev "$DEV"
-  if [[ "${SDCARD_YES:-0}" != "1" ]]; then
+  _pick_dev strict
+  if [[ "$ASSUME_YES" -ne 1 ]]; then
     echo "This removes all partitions on $DEV (wipefs -a)."
-    lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL "$DEV"
-    read -r -p "Type YES to continue: " ans
-    [[ "$ans" == "YES" ]] || _sd_die "aborted"
+    _sd_lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL "$DEV"
+    _sd_prompt_yes
   fi
-  _sd_need_cmd wipefs
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    _sd_info "[dry-run] would run wipefs -a $DEV"
+    return 0
+  fi
+  _sd_need_cmd wipefs sync findmnt udisksctl
+  _sd_umount_dev "$DEV"
   _sd_run_root wipefs -a "$DEV"
   sync
   _sd_info "erased $DEV — next: $0 write-image --dev $DEV --image <file.img[.xz]>"
 }
 
 _cmd_write_image() {
-  _pick_dev
-  _sd_need_cmd dd
+  _pick_dev strict
   [[ -n "$IMG" && -f "$IMG" ]] || _sd_die "set --image to a readable .img or .img.xz"
 
-  _sd_umount_dev "$DEV"
-
-  if [[ "${SDCARD_YES}" != "1" ]]; then
+  if [[ "$ASSUME_YES" -ne 1 ]]; then
     echo "This will DESTROY all data on $DEV and write:"
     echo "  $IMG"
-    lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL "$DEV"
-    read -r -p "Type YES to continue: " ans
-    [[ "$ans" == "YES" ]] || _sd_die "aborted"
+    _sd_lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL "$DEV"
+    _sd_prompt_yes
   fi
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    _sd_info "[dry-run] would write $IMG to $DEV"
+    return 0
+  fi
+  _sd_need_cmd dd sync findmnt udisksctl
+  _sd_umount_dev "$DEV"
 
   if [[ "$IMG" == *.xz ]]; then
     _sd_need_cmd unxz
@@ -409,7 +745,14 @@ _cmd_write_image() {
 }
 
 _cmd_flash_ramdisk() {
-  _pick_dev
+  _pick_dev allow-mounted-removable
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    _sd_find_partitions "$DEV"
+    _sd_confirm "$DEV"
+    _sd_info "[dry-run] would flash ramdisk artifacts to $DEV ($SDCARD_BOOT_PART_DEV)"
+    return 0
+  fi
+  _sd_need_cmd findmnt udisksctl sync
   _sd_resolve_mounts "$DEV"
   _sd_confirm "$DEV"
   local src=$REPO_ROOT/output/petalinux
@@ -467,7 +810,14 @@ _sd_install_openwifi_rootfs() {
 }
 
 _cmd_flash_openwifi() {
-  _pick_dev
+  _pick_dev allow-mounted-removable
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    _sd_find_partitions "$DEV"
+    _sd_confirm "$DEV"
+    _sd_info "[dry-run] would flash openwifi artifacts to $DEV ($SDCARD_BOOT_PART_DEV, $SDCARD_ROOT_PART_DEV)"
+    return 0
+  fi
+  _sd_need_cmd findmnt udisksctl dtc tar sync
   _sd_resolve_mounts "$DEV"
   _sd_confirm "$DEV"
   local src=$REPO_ROOT/output/openwifi-boot
@@ -499,7 +849,14 @@ _cmd_flash_openwifi() {
 }
 
 _cmd_patch_disable_wp() {
-  _pick_dev
+  _pick_dev allow-mounted-removable
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    _sd_find_partitions "$DEV"
+    _sd_confirm "$DEV"
+    _sd_info "[dry-run] would patch disable-wp on $DEV ($SDCARD_BOOT_PART_DEV)"
+    return 0
+  fi
+  _sd_need_cmd findmnt udisksctl dtc sync
   _sd_resolve_mounts "$DEV"
   _sd_confirm "$DEV"
   [[ -f "$BOOT_MNT/devicetree.dtb" ]] || _sd_die "no devicetree.dtb on BOOT"
@@ -518,11 +875,20 @@ _cmd_network() {
   shift 2 2>/dev/null || true
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --dev) DEV=$2; shift 2 ;;
+      --dev)
+        [[ $# -ge 2 && -n "${2:-}" ]] || _sd_die "$1 requires a value"
+        DEV=$2; shift 2 ;;
       *) shift ;;
     esac
   done
-  _pick_dev
+  _pick_dev allow-mounted-removable
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    _sd_find_partitions "$DEV"
+    _sd_confirm "$DEV"
+    _sd_info "[dry-run] would write eth0 ($ip via $gw) on $DEV ($SDCARD_ROOT_PART_DEV)"
+    return 0
+  fi
+  _sd_need_cmd findmnt udisksctl sync
   _sd_resolve_mounts "$DEV"
   _sd_confirm "$DEV"
   _sd_run_root mkdir -p "$ROOTFS_MNT/etc/network/interfaces.d"
@@ -543,24 +909,64 @@ _cmd_openwifi_full() {
   _sd_info "done. Run: $0 umount --dev ${DEV:-?}  then boot the board."
 }
 
-case "${CMD:-}" in
-  status) _cmd_status ;;
-  mount) _cmd_mount ;;
-  umount) _cmd_umount ;;
-  erase) _cmd_erase ;;
-  write-image) _cmd_write_image ;;
-  flash)
-    sub=${1:-}
-    shift || true
-    case "$sub" in
-      openwifi|kuiper) _cmd_flash_openwifi ;;
-      ramdisk) _cmd_flash_ramdisk ;;
-      *) usage 1 ;;
+_sd_main() {
+  if [[ -n "${SDCARD_YES:-}" && "${SDCARD_YES}" != "0" ]]; then
+    echo "sdcard: warning: ignoring SDCARD_YES from environment; pass --yes on the CLI to skip confirmation" >&2
+  fi
+  _sd_load_env
+  _sd_need_cmd "${SDCARD_LSBLK_CMD:-lsblk}"
+
+  DEV="${SDCARD_DEV:-}"
+  IMG=""
+  NO_DISABLE_WP=0
+  ASSUME_YES=0
+  ALLOW_NON_REMOVABLE=0
+  DRY_RUN=0
+  local -a positional=()
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dev)
+        [[ $# -ge 2 && -n "${2:-}" ]] || _sd_die "$1 requires a value"
+        DEV=$2; shift 2 ;;
+      --image)
+        [[ $# -ge 2 && -n "${2:-}" ]] || _sd_die "$1 requires a value"
+        IMG=$2; shift 2 ;;
+      --no-disable-wp) NO_DISABLE_WP=1; shift ;;
+      --yes) ASSUME_YES=1; shift ;;
+      --allow-non-removable) ALLOW_NON_REMOVABLE=1; shift ;;
+      --dry-run) DRY_RUN=1; shift ;;
+      -h|--help) usage 0 ;;
+      *) positional+=("$1"); shift ;;
     esac
-    ;;
-  patch-disable-wp) _cmd_patch_disable_wp ;;
-  network) _cmd_network "$@" ;;
-  openwifi-full|kuiper-full) _cmd_openwifi_full ;;
-  ""|-h|--help) usage 0 ;;
-  *) _sd_die "unknown command: $CMD (use --help)" ;;
-esac
+  done
+  set -- "${positional[@]}"
+  local cmd=${1:-}
+  shift || true
+
+  case "${cmd:-}" in
+    status) _cmd_status ;;
+    mount) _cmd_mount ;;
+    umount) _cmd_umount ;;
+    erase) _cmd_erase ;;
+    write-image) _cmd_write_image ;;
+    flash)
+      local sub=${1:-}
+      shift || true
+      case "$sub" in
+        openwifi|kuiper) _cmd_flash_openwifi ;;
+        ramdisk) _cmd_flash_ramdisk ;;
+        *) usage 1 ;;
+      esac
+      ;;
+    patch-disable-wp) _cmd_patch_disable_wp ;;
+    network) _cmd_network "$@" ;;
+    openwifi-full|kuiper-full) _cmd_openwifi_full ;;
+    ""|-h|--help) usage 0 ;;
+    *) _sd_die "unknown command: $cmd (use --help)" ;;
+  esac
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+  _sd_main "$@"
+fi

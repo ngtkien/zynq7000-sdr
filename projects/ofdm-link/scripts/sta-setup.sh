@@ -1,1 +1,0 @@
-../legacy/openwifi-bench/sta-setup.sh

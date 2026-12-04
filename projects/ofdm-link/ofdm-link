@@ -89,6 +89,8 @@ BENCH_ENV_FILE=$OFDM_BENCH_ENV_FILE
 BENCH_ENV_LOADED=$OFDM_BENCH_ENV_LOADED
 TX_URI=$TX_URI
 RX_URI=$RX_URI
+TX_IP=$TX_IP
+RX_IP=$RX_IP
 TX_FILE=${TX_FILE:-sample.jpg}
 RX_FILE=${RX_FILE:-received.jpg}
 AUTO_TX_DELAY=${AUTO_TX_DELAY:-12}
@@ -199,6 +201,12 @@ PY
     printf "  [OK]   sample.jpg\n"
   else
     printf "  [WARN] sample.jpg missing in rf-demos/qpsk-file-transfer/TX/\n"
+  fi
+  local ofdm_bit="$REPO/output/fpga-platform/plutosky_7020-ofdm_phy/release/system_top.bit.bin"
+  if [[ -f "$ofdm_bit" ]]; then
+    printf "  [OK]   ofdm_phy bitstream (%s)\n" "$ofdm_bit"
+  else
+    printf "  [WARN] ofdm_phy bitstream not present (%s); expected for ofdm-* OTA demos (QPSK demos use stock vendor v0.38)\n" "$ofdm_bit"
   fi
 
   if [[ "$offline" -eq 0 ]]; then
@@ -313,16 +321,11 @@ cmd_video_demo() {
   source "$ROOT/scripts/lib/linux-gui-env.sh"
   ofdm_detect_linux_gui
   ofdm_resolve_gnuradio_python
-  [[ -n "$ws" ]] && ofdm_hypr_goto_workspace "$ws"
-
-  local rx_dir="$ROOT/rf-demos/qpsk-live-video/RX"
-  pkill -f "$rx_dir/video_rx.py" 2>/dev/null || true
-  pkill -f "$ROOT/rf-demos/qpsk-live-video/TX/video_tx.py" 2>/dev/null || true
-  sleep 0.4
+  ofdm_hypr_prepare_dual "$ws" "qpsk-video-rx" "video_rx.py" "qpsk-video-tx" "video_tx.py"
 
   (
-    cd "$rx_dir"
-    exec "$PYTHON" video_rx.py --rx-uri "$rx_uri"
+    export RX_URI="$rx_uri"
+    exec "$ROOT/scripts/run-qpsk-live-video-rx.sh" --rx-uri "$rx_uri"
   ) &
   local rx_pid=$!
   sleep 4
@@ -332,13 +335,9 @@ cmd_video_demo() {
   ) &
   local tx_pid=$!
 
-  if [[ -n "$ws" ]]; then
-    ofdm_hypr_pin_titles "$ws" "Live Video Receiver B" "Live video player" "PlutoSky live video" &
-  fi
   echo "[ofdm-link] qpsk-video-demo rx=$rx_pid ($rx_uri) tx=$tx_pid ($tx_uri) duration=${duration}s"
-  wait "$tx_pid" || true
-  echo "[ofdm-link] TX finished; RX still running (Ctrl-C or close RX window)"
-  wait "$rx_pid" || true
+  ofdm_hypr_finish_dual "$ws" "$rx_pid" "qpsk-video-rx" "$tx_pid" "qpsk-video-tx" "tx_then_rx" \
+    "Live Video Transmitter A" "Live Video Receiver B" "Live video player" "PlutoSky live video"
 }
 
 cmd_video_bench() {
@@ -417,13 +416,41 @@ cmd_sim() {
     plots) exec "${oct[@]}" plot_evidence.m ;;
     gui) exec flatpak run org.octave.Octave ;;
     all)
+      local -a scripts=() results=()
+      local f base rc=0 failed=0 passed=0 log
+      while IFS= read -r f; do
+        scripts+=("$(basename "$f")")
+      done < <(LC_ALL=C find "$oct_dir" -maxdepth 1 -type f -name 'test_*.m' | sort)
+      if [[ -f "$oct_dir/plot_evidence.m" ]]; then
+        scripts+=("plot_evidence.m")
+      fi
+      [[ ${#scripts[@]} -gt 0 ]] || die "No Octave test scripts found in $oct_dir"
+      log="$(mktemp)"
+      trap 'rm -f "${log:-}"' RETURN
       local t
-      for t in test_loopback test_mapper test_viterbi test_ofdm_tx test_multipath test_e2e_image test_dfe_rf test_golden_11a_fcs test_phase_c_sync_fxp plot_evidence; do
+      for t in "${scripts[@]}"; do
         echo "======== $t ========"
-        "${oct[@]}" "${t}.m"
+        set +e
+        "${oct[@]}" "$t" 2>&1 | tee "$log"
+        rc=${PIPESTATUS[0]}
+        set -e
+        if [[ "$rc" -ne 0 ]] || grep -Eq '(^|[[:space:]])FAIL([[:space:]:!]|$)' "$log"; then
+          results+=("FAIL  $t (exit=$rc)")
+          failed=$((failed + 1))
+        else
+          results+=("PASS  $t")
+          passed=$((passed + 1))
+        fi
       done
+      echo
+      echo "======== sim all summary: $passed passed, $failed failed ========"
+      printf '  %s\n' "${results[@]}"
+      [[ "$failed" -eq 0 ]] || return 1
       ;;
     *.m)
+      if [[ "$target" == */* || "$target" == *..* || ! "$target" =~ ^[A-Za-z0-9_.-]+\.m$ ]]; then
+        die "Invalid Octave script name (must be a plain filename in sim/octave/): $target"
+      fi
       [[ -f "$oct_dir/$target" ]] || die "Octave script not found: $oct_dir/$target"
       exec "${oct[@]}" "$target"
       ;;
@@ -442,10 +469,11 @@ cmd_refdec() {
         ;;
     esac
   fi
+  ofdm_resolve_python
   if [[ "$mode" == "full" ]]; then
-    exec python3 "$ROOT/sim/refdec/validate_frames.py" "$@"
+    exec "$PYTHON" "$ROOT/sim/refdec/validate_frames.py" "$@"
   else
-    exec python3 "$ROOT/sim/refdec/validate_signal_field.py" "$@"
+    exec "$PYTHON" "$ROOT/sim/refdec/validate_signal_field.py" "$@"
   fi
 }
 
@@ -472,35 +500,85 @@ cmd_app() {
     [[ -z "$action" ]] && return 1 || return 0
   fi
   shift
+  ofdm_resolve_python
   local app_dir="$ROOT/legacy/app"
+  _app_free_port() {
+    local kind="$1"
+    "$PYTHON" - "$kind" <<'PY'
+import socket, sys
+stype = socket.SOCK_STREAM if sys.argv[1] == "tcp" else socket.SOCK_DGRAM
+with socket.socket(socket.AF_INET, stype) as s:
+    s.bind(("127.0.0.1", 0))
+    print(s.getsockname()[1])
+PY
+  }
+  _app_wait_listen() {
+    local kind="$1" port="$2" pid="$3" log="$4"
+    local i=0
+    while [[ "$i" -lt 100 ]]; do
+      if ! kill -0 "$pid" 2>/dev/null; then
+        echo "[ofdm-link] ERROR: receiver (pid=$pid) exited early:" >&2
+        cat "$log" >&2 || true
+        return 1
+      fi
+      if grep -q "listening on" "$log" 2>/dev/null; then
+        return 0
+      fi
+      if "$PYTHON" - "$kind" "$port" <<'PY' 2>/dev/null
+import sys
+kind, port = sys.argv[1], int(sys.argv[2])
+path = "/proc/net/tcp" if kind == "tcp" else "/proc/net/udp"
+want_state = "0A" if kind == "tcp" else "07"
+want_hex = f":{port:04X}"
+with open(path, "r") as f:
+    for line in f.readlines()[1:]:
+        cols = line.split()
+        if len(cols) >= 4 and cols[1].endswith(want_hex) and cols[3] == want_state:
+            sys.exit(0)
+sys.exit(1)
+PY
+      then
+        return 0
+      fi
+      sleep 0.05
+      i=$((i + 1))
+    done
+    echo "[ofdm-link] ERROR: timed out waiting for $kind:$port listener" >&2
+    cat "$log" >&2 || true
+    return 1
+  }
   case "$action" in
     build) exec make -C "$app_dir" "$@" ;;
     clean) exec make -C "$app_dir" clean "$@" ;;
     test-img)
       make -C "$app_dir" imgtx imgrx
-      local rx_pid port=15000
+      local rx_pid port
+      port="$(_app_free_port tcp)"
       _OFDM_APP_TMP="$(mktemp -d)"
-      trap 'rm -rf "${_OFDM_APP_TMP:-}"' EXIT
-      "$app_dir/imgrx" --port "$port" --outdir "$_OFDM_APP_TMP/out" --once &
+      trap '[[ -n "${rx_pid:-}" ]] && kill "$rx_pid" 2>/dev/null || true; rm -rf "${_OFDM_APP_TMP:-}"' EXIT
+      "$app_dir/imgrx" --port "$port" --outdir "$_OFDM_APP_TMP/out" --once >"$_OFDM_APP_TMP/rx.log" 2>&1 &
       rx_pid=$!
-      sleep 0.3
+      _app_wait_listen tcp "$port" "$rx_pid" "$_OFDM_APP_TMP/rx.log"
       "$app_dir/imgtx" 127.0.0.1 --port "$port" "$ROOT/sim/octave/testimg.png"
       wait "$rx_pid"
+      rx_pid=""
       cmp "$ROOT/sim/octave/testimg.png" "$_OFDM_APP_TMP/out/testimg.png"
       rm -rf "$_OFDM_APP_TMP"
       echo "[ofdm-link] app test-img: PASS (byte-identical)"
       ;;
     test-vid)
       make -C "$app_dir" vidtx vidrx
-      local rx_pid port=15001
+      local rx_pid port
+      port="$(_app_free_port udp)"
       _OFDM_APP_TMP="$(mktemp -d)"
-      trap 'rm -rf "${_OFDM_APP_TMP:-}"' EXIT
-      "$app_dir/vidrx" --port "$port" --outdir "$_OFDM_APP_TMP/vrx" --duration 5 &
+      trap '[[ -n "${rx_pid:-}" ]] && kill "$rx_pid" 2>/dev/null || true; rm -rf "${_OFDM_APP_TMP:-}"' EXIT
+      "$app_dir/vidrx" --port "$port" --outdir "$_OFDM_APP_TMP/vrx" --duration 5 >"$_OFDM_APP_TMP/rx.log" 2>&1 &
       rx_pid=$!
-      sleep 0.3
+      _app_wait_listen udp "$port" "$rx_pid" "$_OFDM_APP_TMP/rx.log"
       "$app_dir/vidtx" 127.0.0.1 --port "$port" --fps 15 --width 320 --height 240 --frames 10
       wait "$rx_pid"
-      python3 "$app_dir/verify_vid_pattern.py" "$_OFDM_APP_TMP/vrx/frame_00000000.rgb24" --width 320 --height 240 --frame-id 0
+      rx_pid=""
+      "$PYTHON" "$app_dir/verify_vid_pattern.py" "$_OFDM_APP_TMP/vrx/frame_00000000.rgb24" --width 320 --height 240 --frame-id 0
       rm -rf "$_OFDM_APP_TMP"
       echo "[ofdm-link] app test-vid: PASS"
       ;;
@@ -523,12 +601,12 @@ main() {
     qpsk-video-demo|video-demo) cmd_video_demo "$@" ;;
     qpsk-video-bench|video-bench) cmd_video_bench "$@" ;;
     ofdm-demo) exec "$ROOT/scripts/run-ofdm-ota-demo.sh" "$@" ;;
-    ofdm-bench) exec python3 "$ROOT/rf-demos/ofdm-ota/iio_burst_link.py" --benchmark "$@" ;;
+    ofdm-bench) ofdm_resolve_python; exec "$PYTHON" "$ROOT/rf-demos/ofdm-ota/iio_burst_link.py" --benchmark "$@" ;;
     ofdm-file) exec "$ROOT/scripts/run-ofdm-ota-file-transfer.sh" "$@" ;;
     ofdm-video-rx) exec "$ROOT/scripts/run-ofdm-ota-live-video-rx.sh" "$@" ;;
     ofdm-video-tx) exec "$ROOT/scripts/run-ofdm-ota-live-video-tx.sh" "$@" ;;
-    ofdm-video-headless) exec python3 "$ROOT/rf-demos/ofdm-ota/ofdm_live_video.py" --headless "$@" ;;
-    ofdm-video-record) exec python3 "$ROOT/rf-demos/ofdm-ota/record_ofdm_gui_demo.py" "$@" ;;
+    ofdm-video-headless) ofdm_resolve_python; exec "$PYTHON" "$ROOT/rf-demos/ofdm-ota/ofdm_live_video.py" --headless "$@" ;;
+    ofdm-video-record) ofdm_resolve_python; exec "$PYTHON" "$ROOT/rf-demos/ofdm-ota/record_ofdm_gui_demo.py" "$@" ;;
     waveform) cmd_waveform "$@" ;;
     sim) cmd_sim "$@" ;;
     refdec) cmd_refdec "$@" ;;

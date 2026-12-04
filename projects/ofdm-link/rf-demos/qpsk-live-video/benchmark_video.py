@@ -5,8 +5,11 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
+
+PYTHON = os.environ.get('PYTHON') or sys.executable or 'python3'
 
 ROOT = Path(__file__).resolve().parent
 RESULTS = ROOT.parent.parent / 'results' / 'gnuradio-live-video-2026-11-27'
@@ -79,7 +82,7 @@ def main():
     args = ap.parse_args()
 
     RESULTS.mkdir(parents=True, exist_ok=True)
-    subprocess.run(['python3', '-m', 'py_compile', str(RXDIR / 'video_rx.py')], check=True)
+    subprocess.run([PYTHON, '-m', 'py_compile', str(RXDIR / 'video_rx.py')], check=True)
 
     rx_log = RESULTS / f'{args.name}-rx.log'
     tx_log = RESULTS / f'{args.name}-tx.log'
@@ -102,12 +105,12 @@ def main():
         env.setdefault('VIDEO_TX_NOTIFY', '0')
     with rx_log.open('wb') as rf:
         rx = subprocess.Popen(
-            ['python3', 'video_rx.py', '--rx-uri', args.rx_uri, '--bit-rate', str(args.bit_rate)],
+            [PYTHON, 'video_rx.py', '--rx-uri', args.rx_uri, '--bit-rate', str(args.bit_rate)],
             cwd=RXDIR, stdout=rf, stderr=subprocess.STDOUT, env=env)
     time.sleep(max(2.0, args.rx_warmup))
     with tx_log.open('wb') as tf:
         tx = subprocess.Popen([
-            'python3', 'video_tx.py', '--source-mode', 'test',
+            PYTHON, 'video_tx.py', '--source-mode', 'test',
             '--tx-uri', args.tx_uri,
             '--bit-rate', str(args.bit_rate), '--video-fps', str(args.video_fps),
             '--max-frame-bytes', str(args.max_frame_bytes),

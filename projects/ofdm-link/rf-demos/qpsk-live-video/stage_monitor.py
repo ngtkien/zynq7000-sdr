@@ -1,8 +1,10 @@
 """Shared GNU Radio probes and PyQt5 stage-inspector widgets for QPSK live-video demo."""
+import atexit
 import collections
 import math
 import os
 import re
+import shlex
 import stat
 import subprocess
 import tempfile
@@ -385,6 +387,24 @@ class FramePartsGrid(QtWidgets.QWidget):
                 )
 
 
+def _known_hosts_path():
+    """Return a user-private known_hosts path under XDG_CACHE_HOME/ofdm-link."""
+    cache_root = os.environ.get('XDG_CACHE_HOME') or os.path.join(os.path.expanduser('~'), '.cache')
+    cache_dir = os.path.join(cache_root, 'ofdm-link')
+    try:
+        os.makedirs(cache_dir, mode=0o700, exist_ok=True)
+        os.chmod(cache_dir, 0o700)
+    except OSError:
+        cache_dir = os.path.join(tempfile.gettempdir(), f'ofdm-link-{os.getuid()}')
+        os.makedirs(cache_dir, mode=0o700, exist_ok=True)
+        os.chmod(cache_dir, 0o700)
+    kh_path = os.path.join(cache_dir, 'known_hosts')
+    if not os.path.exists(kh_path):
+        fd = os.open(kh_path, os.O_CREAT | os.O_WRONLY, 0o600)
+        os.close(fd)
+    return kh_path
+
+
 class FpgaTelemetryPoller(threading.Thread):
     """Daemon thread maintaining one persistent SSH shell for AD9361 & dfe_rf telemetry."""
 
@@ -464,6 +484,7 @@ class FpgaTelemetryPoller(threading.Thread):
         self._wake_ev = threading.Event()
         self._proc = None
         self._askpass_path = None
+        self._atexit_registered = False
         self._failures = 0
         self._snapshot = {
             'connected': False,
@@ -474,34 +495,52 @@ class FpgaTelemetryPoller(threading.Thread):
             'updated_mono': 0.0,
         }
 
+    def _cleanup_askpass(self):
+        path = getattr(self, '_askpass_path', None)
+        self._askpass_path = None
+        if path:
+            try:
+                if os.path.isfile(path):
+                    os.unlink(path)
+            except Exception:
+                pass
+
+    def __del__(self):
+        try:
+            self._cleanup_askpass()
+        except Exception:
+            pass
+
     def _ensure_askpass(self):
         if self._askpass_path and os.path.isfile(self._askpass_path):
             return self._askpass_path
         fd, path = tempfile.mkstemp(prefix='pluto-askpass-', suffix='.sh')
-        os.write(fd, f'#!/bin/sh\necho "{self.password}"\n'.encode())
-        os.close(fd)
+        try:
+            os.write(fd, f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(self.password)}\n".encode('utf-8'))
+        finally:
+            os.close(fd)
         os.chmod(path, stat.S_IRUSR | stat.S_IXUSR)
         self._askpass_path = path
+        if not self._atexit_registered:
+            atexit.register(self._cleanup_askpass)
+            self._atexit_registered = True
         return path
 
     def _ssh_env(self):
         env = os.environ.copy()
         env['SSH_ASKPASS'] = self._ensure_askpass()
         env['SSH_ASKPASS_REQUIRE'] = 'force'
-        env['DISPLAY'] = env.get('DISPLAY') or ':0'
         return env
 
     def _ssh_base_cmd(self):
         return [
             'ssh',
-            '-o', 'StrictHostKeyChecking=no',
-            '-o', 'UserKnownHostsFile=/dev/null',
+            '-o', 'StrictHostKeyChecking=accept-new',
+            '-o', f'UserKnownHostsFile={_known_hosts_path()}',
             '-o', 'ConnectTimeout=2',
             '-o', 'ServerAliveInterval=2',
             '-o', 'ServerAliveCountMax=2',
             '-o', 'LogLevel=ERROR',
-            '-o', 'PreferredAuthentications=password',
-            '-o', 'PubkeyAuthentication=no',
             f'{self.user}@{self.board_ip}',
         ]
 
@@ -512,7 +551,7 @@ class FpgaTelemetryPoller(threading.Thread):
             env=self._ssh_env(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
             bufsize=1,
             start_new_session=True,
@@ -564,14 +603,10 @@ class FpgaTelemetryPoller(threading.Thread):
     def stop(self):
         self._stop_ev.set()
         self._wake_ev.set()
-        self.join(timeout=1.5)
+        if self.is_alive():
+            self.join(timeout=1.5)
         self._close_proc()
-        if self._askpass_path and os.path.isfile(self._askpass_path):
-            try:
-                os.unlink(self._askpass_path)
-            except OSError:
-                pass
-            self._askpass_path = None
+        self._cleanup_askpass()
 
     def get_snapshot(self):
         with self._lock:

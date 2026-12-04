@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: GPL-3.0
 #
 # GNU Radio Python Flow Graph
-# Title: PlutoSky R2 RX
+# Title: PlutoSky 7020 RX
 # GNU Radio version: 3.10.12.0
 
 from PyQt5 import Qt
@@ -29,14 +29,19 @@ import sip
 import threading
 import time
 
+_PROTO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _PROTO_DIR not in sys.path:
+    sys.path.insert(0, _PROTO_DIR)
+import qpsk_file_proto as proto
+
 
 
 class r2_two_pc_rx_(gr.top_block, Qt.QWidget):
 
     def __init__(self):
-        gr.top_block.__init__(self, "PlutoSky R2 RX ", catch_exceptions=True)
+        gr.top_block.__init__(self, "PlutoSky 7020 RX", catch_exceptions=True)
         Qt.QWidget.__init__(self)
-        self.setWindowTitle("PlutoSky R2 RX ")
+        self.setWindowTitle("PlutoSky 7020 RX")
         qtgui.util.check_set_qss()
         try:
             self.setWindowIcon(Qt.QIcon.fromTheme('gnuradio-grc'))
@@ -67,10 +72,10 @@ class r2_two_pc_rx_(gr.top_block, Qt.QWidget):
         ##################################################
         # Variables
         ##################################################
-        self.repet = repet = 3
-        self.preamble = preamble = [0xac, 0xdd, 0xa4, 0xe2, 0xf2, 0x8c, 0x20, 0xfc]
-        self.payload_data_len = payload_data_len = 36
-        self.one_frame_data = one_frame_data = len(preamble)+4*repet+(payload_data_len)*repet
+        self.repet = repet = proto.DEFAULT_REPET
+        self.preamble = preamble = list(proto.DEFAULT_PREAMBLE)
+        self.payload_data_len = payload_data_len = proto.DEFAULT_PAYLOAD_DATA_LEN
+        self.one_frame_data = one_frame_data = proto.frame_byte_len(len(preamble), payload_data_len, repet)
         self.bit_rate = bit_rate = 1000*one_frame_data*8
         self.symbol_rate = symbol_rate = bit_rate/2
         self.sps = sps = 4
@@ -117,7 +122,7 @@ class r2_two_pc_rx_(gr.top_block, Qt.QWidget):
             self.top_grid_layout.setRowStretch(r, 1)
         for c in range(0, 4):
             self.top_grid_layout.setColumnStretch(c, 1)
-        self.epy_block_0 = epy_block_0.blk_cal_error(preamble=preamble, payload_data_len=payload_data_len, risks=0.1, repet=repet, file_name=output_file_name, debug=False)
+        self.epy_block_0 = epy_block_0.file_deframer_block(preamble=preamble, payload_data_len=payload_data_len, risks=0.1, repet=repet, file_name=output_file_name, debug=False)
         def _rx_status_probe_probe():
           self.flowgraph_started.wait()
           while True:
@@ -524,7 +529,7 @@ class r2_two_pc_rx_(gr.top_block, Qt.QWidget):
 
     def set_repet(self, repet):
         self.repet = repet
-        self.set_one_frame_data(len(self.preamble)+4*self.repet+(self.payload_data_len)*self.repet)
+        self.set_one_frame_data(proto.frame_byte_len(len(self.preamble), self.payload_data_len, self.repet))
         self.epy_block_0.repet = self.repet
 
     def get_preamble(self):
@@ -532,7 +537,7 @@ class r2_two_pc_rx_(gr.top_block, Qt.QWidget):
 
     def set_preamble(self, preamble):
         self.preamble = preamble
-        self.set_one_frame_data(len(self.preamble)+4*self.repet+(self.payload_data_len)*self.repet)
+        self.set_one_frame_data(proto.frame_byte_len(len(self.preamble), self.payload_data_len, self.repet))
         self.epy_block_0.preamble = self.preamble
 
     def get_payload_data_len(self):
@@ -540,7 +545,7 @@ class r2_two_pc_rx_(gr.top_block, Qt.QWidget):
 
     def set_payload_data_len(self, payload_data_len):
         self.payload_data_len = payload_data_len
-        self.set_one_frame_data(len(self.preamble)+4*self.repet+(self.payload_data_len)*self.repet)
+        self.set_one_frame_data(proto.frame_byte_len(len(self.preamble), self.payload_data_len, self.repet))
         self.epy_block_0.payload_data_len = self.payload_data_len
 
     def get_one_frame_data(self):

@@ -62,9 +62,20 @@ When `--duration` finishes, TX stops RF transmission and **keeps the GUI window 
 
 Requires host `ffmpeg` for `--source-mode file`.
 
-### Phone camera
+### Phone camera / TCP JPEG input
 
-The standalone Android app in [`../../android/live-video`](../../android/live-video) captures camera frames, modulates QPSK + RRC, and drives the PlutoSky TX board directly over USB-C OTG (`IIOUSBD`) or IP/Wi-Fi (`:30431`) with no host TX PC required. (`--source-mode net` on the host TX also remains available.)
+The standalone Android app in [`../../android/live-video`](../../android/live-video) captures camera frames, modulates QPSK + RRC, and drives the PlutoSky TX board directly over USB-C OTG (`IIOUSBD`) or IP/Wi-Fi (`:30431`) with no host TX PC required (using the 796-byte `WireProtocol.kt` RF format).
+
+For host-side `--source-mode net` (which listens for length-prefixed JPEGs over TCP), the receiver defaults to loopback (`127.0.0.1:4701`) for safety. To accept frames from another host or phone on the bench network, bind to a specific interface and/or require a shared token:
+
+```bash
+python3 projects/ofdm-link/rf-demos/qpsk-live-video/TX/video_tx.py \
+  --source-mode net --listen-port 4701 \
+  --android-bind 192.168.5.10 --android-token my-secret
+```
+
+- `--android-bind` (env `VIDEO_NET_BIND`, default `127.0.0.1`): bind address for the TCP listener; pass `0.0.0.0` only if you explicitly want all interfaces.
+- `--android-token` (env `VIDEO_NET_TOKEN`, default empty): when set, the client must send the exact UTF-8 token bytes at the start of the TCP connection before `[4-byte big-endian uint32 length][JPEG bytes]` frames.
 
 ## One-host / Hyprland
 

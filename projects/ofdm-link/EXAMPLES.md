@@ -34,9 +34,9 @@ cd projects/ofdm-link
 cp bench.env.example bench.env
 ```
 
-Default bench settings:
-- **TX board:** `ip:192.168.5.201`
-- **RX board:** `ip:192.168.5.200`
+Default bench settings (exported by `scripts/lib/bench-env.sh`; verify with `./ofdm-link config`):
+- **TX board:** `TX_URI=ip:192.168.5.201` (`TX_IP=192.168.5.201`)
+- **RX board:** `RX_URI=ip:192.168.5.200` (`RX_IP=192.168.5.200`)
 - **RF defaults:** `2.45 GHz`, TX attenuation `10 dB`, RX manual gain `35 dB`, antennas connected on `TX1` / `RX1`.
 
 Explicit environment variables (`TX_URI=... ./ofdm-link ...`) and CLI flags override `bench.env`.
@@ -59,7 +59,7 @@ Explicit environment variables (`TX_URI=... ./ofdm-link ...`) and CLI flags over
 
 ### 1.1 QPSK File Transfer (`rf-demos/qpsk-file-transfer/`)
 
-Transfers any binary file over QPSK with 3× frame repetition and CRC-32 verification (no source editing required).
+Transfers any binary file over QPSK with 3× frame repetition, per-frame CRC-32 (protocol v2), and whole-file CRC-32 verification (no source editing required).
 
 **One Linux PC (both boards):**
 
@@ -102,9 +102,10 @@ Streams 640×360 @ 8 fps Motion JPEG over `1.024 Mbps` differential QPSK (`614 k
 
 # 2. TX host (Linux) — streams projects/samples/sample.mp4 for 30 s (requires ffmpeg):
 ./ofdm-link qpsk-video-tx --duration 30
-# Or use the software test pattern (no ffmpeg needed) or USB camera:
+# Or use the software test pattern (no ffmpeg needed), USB camera, or Android TCP feed:
 ./ofdm-link qpsk-video-tx --duration 30 --source-mode test
 ./ofdm-link qpsk-video-tx --duration 30 --source-mode camera
+./ofdm-link qpsk-video-tx --duration 30 --source-mode net --android-bind 127.0.0.1 --listen-port 4701
 ```
 
 **One Linux PC (both boards):**
@@ -153,7 +154,7 @@ Outputs land under `results/waveform-lab-2026-11-27/` (`.cf32` captures are giti
 
 ### 1.4 802.11a OFDM OTA Link (`rf-demos/ofdm-ota/`)
 
-Requires `ofdm_phy` v3.2 loaded on both PlutoSky boards (`.200` TX -> `.201` RX).
+Requires `ofdm_phy` loaded on both PlutoSky boards (`.201` TX -> `.200` RX, per `scripts/lib/bench-env.sh`).
 
 ```bash
 ./ofdm-link ofdm-demo              # full suite: benchmark + >=256 KB file + 720p video
@@ -176,7 +177,7 @@ See [`rf-demos/ofdm-ota/README.md`](rf-demos/ofdm-ota/README.md) and [`reports/r
 ./ofdm-link sim            # primary regression: expect "== 12/12 gates passed =="
 ./ofdm-link sim tx         # TX preamble/occupancy checks vs results/ref_*_openofdm.csv
 ./ofdm-link sim e2e        # end-to-end PNG over CFO + multipath + AWGN -> sim/octave/rximg.png
-./ofdm-link sim all        # full sequence + offline plots under results/mc0b_*.png
+./ofdm-link sim all        # run all test_*.m + plot_evidence.m with pass/fail summary (non-zero on any failure)
 ./ofdm-link sim gui        # open interactive Octave GUI in sim/octave/
 ```
 
@@ -213,10 +214,11 @@ Build self-contained bundles to copy to another machine:
 
 ## 4. Legacy / Reference (`legacy/`)
 
-Openwifi on these PlutoSky 7020 (`clg400`) boards is **blocked** (`legacy/README.md`). The standalone C99/Python `IMG1` and `VID1` IP transfer apps under `legacy/app/` remain host-verified over `127.0.0.1` loopback:
+Openwifi on these PlutoSky 7020 (`clg400`) boards is **blocked** (`legacy/README.md`). The standalone C99 `IMG1` and `VID1` IP transfer apps under `legacy/app/` remain host-verified over `127.0.0.1` loopback:
 
 ```bash
 ./ofdm-link app build      # compile imgtx, imgrx, vidtx, vidrx
-./ofdm-link app test-img   # localhost TCP IMG1 transfer + cmp verification
-./ofdm-link app test-vid   # localhost UDP VID1 transfer + deterministic pattern check
+./ofdm-link app test-img   # localhost TCP IMG1 transfer + cmp verification (ephemeral port)
+./ofdm-link app test-vid   # localhost UDP VID1 transfer + deterministic pattern check (ephemeral port)
+make test-unit             # offline unit tests (QPSK file/video, OVID+GF256, bench-env, C99, sdcard)
 ```

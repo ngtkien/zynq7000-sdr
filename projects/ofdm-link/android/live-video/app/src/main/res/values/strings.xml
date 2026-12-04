@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">PlutoSky Live Video TX</string>
-    <string name="host_hint">PlutoSky IP (e.g. 192.168.5.201)</string>
+    <string name="host_hint">PlutoSky TX IP (e.g. 192.168.5.201)</string>
+    <string name="usb_host_hint">USB fallback IP (e.g. 192.168.2.1)</string>
     <string name="freq_hint">Freq MHz (2450)</string>
     <string name="mode_usb">USB-C OTG</string>
     <string name="mode_ip">IP / Wi-Fi</string>

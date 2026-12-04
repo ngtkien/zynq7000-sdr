@@ -15,12 +15,23 @@ from gnuradio.fft import window
 from gnuradio.filter import firdes
 import sip
 
-LIVE_VIDEO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+LIVE_VIDEO_ROOT = os.path.dirname(HERE)
 if LIVE_VIDEO_ROOT not in sys.path:
     sys.path.insert(0, LIVE_VIDEO_ROOT)
 
 import stage_monitor  # noqa: E402
 import video_receiver_block as epy_block_0  # noqa: E402
+
+
+def _default_rx_uri():
+    if os.environ.get('RX_URI'):
+        return os.environ['RX_URI']
+    if os.environ.get('RX_IP'):
+        return f"ip:{os.environ['RX_IP']}"
+    return 'ip:192.168.5.200'
 
 
 def _clear_layout(layout):
@@ -259,7 +270,7 @@ class LiveVideoRxWindow(Qt.QWidget):
                  frame_dump_dir=None, no_fpga_telemetry=False, app=None):
         super().__init__()
         self._app = app
-        self.rx_uri = rx_uri or os.environ.get('RX_URI', 'ip:192.168.5.200')
+        self.rx_uri = rx_uri or _default_rx_uri()
         self.bit_rate = int(bit_rate or os.environ.get('VIDEO_BIT_RATE', '2048000'))
         self.symbol_rate = self.bit_rate / 2.0
         self.sps = 4
@@ -846,7 +857,7 @@ r2_camera_only_rx = LiveVideoRxWindow
 
 def main(top_block_cls=LiveVideoRxWindow, options=None):
     parser = ArgumentParser(description='PlutoSky live video RX')
-    parser.add_argument('--rx-uri', default=os.environ.get('RX_URI', 'ip:192.168.5.200'))
+    parser.add_argument('--rx-uri', default=_default_rx_uri())
     parser.add_argument('--bit-rate', type=int, default=int(os.environ.get('VIDEO_BIT_RATE', '2048000')))
     parser.add_argument('--rx-gain', type=float, default=float(os.environ.get('VIDEO_RX_GAIN', '35.0')))
     parser.add_argument('--gain-mode', choices=('manual', 'slow_attack'),

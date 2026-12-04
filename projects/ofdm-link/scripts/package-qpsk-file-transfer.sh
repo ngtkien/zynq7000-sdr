@@ -11,6 +11,7 @@ STAGE="$DIST/$NAME"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/TX" "$STAGE/RX" "$STAGE/scripts/lib"
 
+cp -a "$ROOT/rf-demos/qpsk-file-transfer/qpsk_file_proto.py" "$STAGE/"
 cp -a "$ROOT/rf-demos/qpsk-file-transfer/TX/file_tx.py" "$STAGE/TX/"
 cp -a "$ROOT/rf-demos/qpsk-file-transfer/TX/file_framer_block.py" "$STAGE/TX/"
 cp -a "$ROOT/rf-demos/qpsk-file-transfer/TX/sample.jpg" "$STAGE/TX/"
@@ -18,6 +19,7 @@ cp -a "$ROOT/rf-demos/qpsk-file-transfer/RX/file_rx.py" "$STAGE/RX/"
 cp -a "$ROOT/rf-demos/qpsk-file-transfer/RX/file_deframer_block.py" "$STAGE/RX/"
 cp -a "$ROOT/rf-demos/qpsk-file-transfer/check-deps.sh" "$STAGE/"
 cp -a "$ROOT/rf-demos/qpsk-file-transfer/README.md" "$STAGE/"
+cp -a "$ROOT/scripts/lib/bench-env.sh" "$STAGE/scripts/lib/"
 cp -a "$ROOT/scripts/lib/linux-gui-env.sh" "$STAGE/scripts/lib/"
 cp -a "$ROOT/scripts/run-qpsk-file-transfer.sh" "$STAGE/scripts/"
 cp -a "$ROOT/scripts/run-qpsk-file-transfer-ws9.sh" "$STAGE/scripts/"
@@ -39,8 +41,8 @@ EOF
 
 cat > "$STAGE/config.example.env" <<'EOF'
 # Copy to config.env and:  set -a; source ./config.env; set +a; ./run.sh
-# TX_URI=ip:192.168.2.1
-# RX_URI=ip:192.168.2.2
+# TX_URI=ip:192.168.5.201
+# RX_URI=ip:192.168.5.200
 # TX_FILE=sample.jpg
 # AUTO_TX_DELAY=12
 EOF

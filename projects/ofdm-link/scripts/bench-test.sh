@@ -1,1 +1,0 @@
-../legacy/openwifi-bench/bench-test.sh

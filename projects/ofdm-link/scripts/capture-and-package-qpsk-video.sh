@@ -7,6 +7,11 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$ROOT/../.." && pwd)"
 # shellcheck source=lib/bench-env.sh
 [[ -f "$ROOT/scripts/lib/bench-env.sh" ]] && { source "$ROOT/scripts/lib/bench-env.sh"; ofdm_load_bench_env "$ROOT"; }
+if declare -F ofdm_resolve_gnuradio_python >/dev/null; then
+  ofdm_resolve_gnuradio_python
+else
+  PYTHON="${PYTHON:-python3}"
+fi
 STAMP="$(date +%Y%m%d)"
 RUN_NAME="delivery-${STAMP}"
 RESULTS="$ROOT/results/gnuradio-live-video-2026-11-27"
@@ -27,7 +32,7 @@ if iio_info -u "$TX_URI" >/tmp/iio-tx.txt 2>&1 && iio_info -u "$RX_URI" >/tmp/ii
   cd "$ROOT/rf-demos/qpsk-live-video"
   # Patch harness uses hardcoded RX script URI via env in rx file — set RX_URI env
   # which video_rx.py already reads.
-  python3 benchmark_video.py "$RUN_NAME" \
+  "$PYTHON" benchmark_video.py "$RUN_NAME" \
     --bit-rate 1024000 \
     --video-fps 8 \
     --max-frame-bytes 10000 \
@@ -37,7 +42,7 @@ if iio_info -u "$TX_URI" >/tmp/iio-tx.txt 2>&1 && iio_info -u "$RX_URI" >/tmp/ii
     --rx-warmup "${VIDEO_RX_WARMUP:-12}" \
     --tx-uri "$TX_URI" \
     --rx-uri "$RX_URI"
-  python3 analyze_benchmark.py "$RUN_NAME" \
+  "$PYTHON" analyze_benchmark.py "$RUN_NAME" \
     --output "$RESULTS/${RUN_NAME}-analyzed.json"
   CAPTURED=1
 else
@@ -53,7 +58,7 @@ ANALYZE_NAMES=(bitrate1024-fps8-credit4 bitrate1024-fps8-credit4-rep2)
 if [[ "$CAPTURED" -eq 1 ]]; then
   ANALYZE_NAMES+=("$RUN_NAME")
 fi
-python3 analyze_benchmark.py "${ANALYZE_NAMES[@]}" \
+"$PYTHON" analyze_benchmark.py "${ANALYZE_NAMES[@]}" \
   --output "$RESULTS/delivery-metrics-refresh.json"
 
 echo "==> rebuild full output package (includes evidence)"
