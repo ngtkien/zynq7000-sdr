@@ -220,7 +220,7 @@ module ofdm_chan_eq (
   wire signed [15:0] hp_rd_q = h_pilot_word[15:0];
 
   // -------------------------------------------------------------------------
-  // 3. Sym 0 (T1) & Sym 1 (T2): Channel Est + 2-Engine Iterative Radix-4 Divider
+  // 3. Sym 0 (T1) & Sym 1 (T2): Channel Est + 4-Engine Iterative Radix-4 Divider
   // -------------------------------------------------------------------------
   wire signed [16:0] t2_avg_i_w = ($signed({t1_rd_i[15], t1_rd_i}) + $signed({fft_i[15], fft_i})) >>> 1;
   wire signed [16:0] t2_avg_q_w = ($signed({t1_rd_q[15], t1_rd_q}) + $signed({fft_q[15], fft_q})) >>> 1;

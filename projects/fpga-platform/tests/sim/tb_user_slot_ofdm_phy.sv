@@ -1765,13 +1765,131 @@ module tb_user_slot_ofdm_phy;
       if (total_errors == g_errs) $display("PASS: TC-OFDM-SIM-16 Frequency-selective notch CSI LLR erasure");
     end
 
+    // -----------------------------------------------------------------------
+    // TC-OFDM-SIM-17: Mid-burst close_only=1 abort -> RX_IDLE recovery -> strm_mode=2'b10 pushout
+    // -----------------------------------------------------------------------
+    begin
+      logic [31:0] dma_words [0:511];
+      int dma_cnt, exp_words, hdr_idx, w_idx;
+      int wait_idle, close_only_seen;
+
+      g_errs = total_errors;
+      axi_write(12'h058, 32'h00A00320, 4'hF, cyc);
+      axi_write(12'h050, 32'h00000507, 4'hF, cyc); // mon | gate | cfo_comp | dec_en | strm_mode=2'b10
+      clear_stats();
+      close_only_seen = 0;
+
+      // 1) Feed partial stim2 burst until ofdm_rx_decoder enters RX_ACTIVE
+      for (int k = 0; k < 800; k++) begin
+        push_rx_sample(stim2_mem[k][31:16], stim2_mem[k][15:0], 0, dump_cnt, first_tag_i, early_vld, late_vld, k, 0, 800);
+        if (dut.u_rx_decoder.rx_state == 3'd1) break;
+      end
+      if (dut.u_rx_decoder.rx_state !== 3'd1) begin
+        for (wait_idle = 0; wait_idle < 200; wait_idle++) begin
+          @(posedge s_axi_aclk);
+          if (dut.u_rx_decoder.rx_state == 3'd1) break;
+        end
+      end
+      if (dut.u_rx_decoder.rx_state !== 3'd1) begin
+        fail_msg($sformatf("SIM-17 expected RX_ACTIVE before abort, got state=%0d", dut.u_rx_decoder.rx_state));
+      end
+
+      // 2) Abort mid-burst via gate_en=0, dec_en=0 -> frame_gate ST_WAIT_TAIL emits close_only=1 dummy is_last word
+      fork
+        begin : close_mon
+          while (1) begin
+            @(posedge s_axi_aclk);
+            if (dut.u_rx_decoder.in_fifo_rd_valid && dut.u_rx_decoder.in_is_last_w && dut.u_rx_decoder.in_close_only_w) begin
+              close_only_seen++;
+            end
+          end
+        end
+      join_none
+
+      axi_write(12'h050, 32'h00000401, 4'hF, cyc); // drop gate_en & dec_en (mon_en=1, strm_mode=2'b10)
+      for (wait_idle = 0; wait_idle < 512; wait_idle++) begin
+        @(posedge s_axi_aclk);
+        if (dut.u_rx_decoder.rx_state == 3'd0 && close_only_seen > 0) break;
+      end
+      disable close_mon;
+
+      if (close_only_seen == 0) begin
+        fail_msg("SIM-17 close_only=1 dummy word not observed during mid-burst abort");
+      end
+      if (dut.u_rx_decoder.rx_state !== 3'd0) begin
+        fail_msg($sformatf("SIM-17 rx_state stuck at %0d after close_only=1 abort", dut.u_rx_decoder.rx_state));
+      end
+      if (dut.u_rx_decoder.strm_state !== 3'd0) begin
+        fail_msg($sformatf("SIM-17 strm_state stuck at %0d after close_only=1 abort", dut.u_rx_decoder.strm_state));
+      end
+
+      // 3) Re-enable dec_en + strm_mode=2'b10 and decode full stim2 packet end-to-end
+      drive_idle_tail(64, 0, dump_cnt, first_tag_i, late_vld, 64);
+      axi_write(12'h050, 32'h00000507, 4'hF, cyc);
+      clear_stats();
+
+      dma_cnt = 0;
+      for (int k = 0; k < N_STIM2; k++) begin
+        @(posedge l_clk);
+        rx_in_valid_i0  <= 1'b1; rx_in_enable_i0 <= 1'b1; rx_in_data_i0 <= stim2_mem[k][31:16];
+        rx_in_valid_q0  <= 1'b1; rx_in_enable_q0 <= 1'b1; rx_in_data_q0 <= stim2_mem[k][15:0];
+        if (rx_out_valid_i0 && dma_cnt < 512) begin dma_words[dma_cnt] = {rx_out_data_i0, rx_out_data_q0}; dma_cnt++; end
+        @(posedge l_clk);
+        rx_in_valid_i0 <= 1'b0; rx_in_valid_q0 <= 1'b0;
+        if (rx_out_valid_i0 && dma_cnt < 512) begin dma_words[dma_cnt] = {rx_out_data_i0, rx_out_data_q0}; dma_cnt++; end
+        repeat (10) begin
+          @(posedge l_clk);
+          if (rx_out_valid_i0 && dma_cnt < 512) begin dma_words[dma_cnt] = {rx_out_data_i0, rx_out_data_q0}; dma_cnt++; end
+        end
+      end
+      for (int k = 0; k < 512; k++) begin
+        @(posedge l_clk);
+        rx_in_valid_i0 <= 1'b1; rx_in_data_i0 <= 16'sd0;
+        rx_in_valid_q0 <= 1'b1; rx_in_data_q0 <= 16'sd0;
+        if (rx_out_valid_i0 && dma_cnt < 512) begin dma_words[dma_cnt] = {rx_out_data_i0, rx_out_data_q0}; dma_cnt++; end
+        @(posedge l_clk);
+        rx_in_valid_i0 <= 1'b0; rx_in_valid_q0 <= 1'b0;
+        if (rx_out_valid_i0 && dma_cnt < 512) begin dma_words[dma_cnt] = {rx_out_data_i0, rx_out_data_q0}; dma_cnt++; end
+        repeat (10) begin
+          @(posedge l_clk);
+          if (rx_out_valid_i0 && dma_cnt < 512) begin dma_words[dma_cnt] = {rx_out_data_i0, rx_out_data_q0}; dma_cnt++; end
+        end
+      end
+
+      axi_read(12'h078, rdata, cyc);
+      if (rdata !== 32'd1) fail_msg($sformatf("SIM-17 post-abort FCS_OK_CNT=%0d expected 1", rdata));
+      hdr_idx = -1;
+      for (int idx = 0; idx < dma_cnt; idx++) begin
+        if (dma_words[idx][31:16] == 16'h0FD4) begin
+          hdr_idx = idx;
+          break;
+        end
+      end
+      if (hdr_idx < 0 || (hdr_idx + 2 + N_PSDU2) > dma_cnt) begin
+        fail_msg($sformatf("SIM-17 strm_mode=2'b10 0x0FD4 header missing (dma_cnt=%0d hdr_idx=%0d)", dma_cnt, hdr_idx));
+      end else begin
+        if (dma_words[hdr_idx+1][27:16] !== 12'd40) begin
+          fail_msg($sformatf("SIM-17 strm_mode=2'b10 len=%0d expected 40", dma_words[hdr_idx+1][27:16]));
+        end
+        for (int w = 0; w < N_PSDU2; w++) begin
+          logic [31:0] wexp_s;
+          wexp_s = {stim2_psdu_mem[w][15:0], stim2_psdu_mem[w][31:16]};
+          if (dma_words[hdr_idx + 2 + w] !== wexp_s) begin
+            fail_msg($sformatf("SIM-17 strm_mode=2'b10 word[%0d]=0x%08x expected 0x%08x", w, dma_words[hdr_idx + 2 + w], wexp_s));
+          end
+        end
+      end
+
+      if (total_errors == g_errs) $display("PASS: TC-OFDM-SIM-17 close_only=1 abort -> RX_IDLE recovery -> strm_mode=2'b10");
+    end
+
     // Restore defaults before exit
     axi_write(12'h00C, 32'h00000083, 4'hF, cyc);
     axi_write(12'h050, 32'h00000101, 4'hF, cyc);
     wait_cdc();
 
     if (total_errors == 0) begin
-      $display("PASS: TC-OFDM-SIM-01..16 ALL GATES PASSED");
+      $display("PASS: TC-OFDM-SIM-01..17 ALL GATES PASSED");
       $finish;
     end else begin
       $display("FAIL: total_errors=%0d", total_errors);

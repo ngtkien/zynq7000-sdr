@@ -316,6 +316,7 @@ module ofdm_rx_decoder (
   reg  [15:0] saved_first_q_r;
   reg         saved_second_v_r;
   reg         saved_second_last_r;
+  reg         saved_second_close_r;
   reg  [15:0] saved_second_i_r;
   reg  [15:0] saved_second_q_r;
 
@@ -410,9 +411,10 @@ module ofdm_rx_decoder (
       saved_first_he_r    <= 1'b0;
       saved_first_i_r     <= 16'd0;
       saved_first_q_r     <= 16'd0;
-      saved_second_v_r    <= 1'b0;
-      saved_second_last_r <= 1'b0;
-      saved_second_i_r    <= 16'd0;
+      saved_second_v_r     <= 1'b0;
+      saved_second_last_r  <= 1'b0;
+      saved_second_close_r <= 1'b0;
+      saved_second_i_r     <= 16'd0;
       saved_second_q_r    <= 16'd0;
       rx_sym_idx          <= 16'd0;
       rx_smp_in_sym       <= 7'd0;
@@ -461,8 +463,9 @@ module ofdm_rx_decoder (
         last_sig_info       <= 32'd0;
         pkt_seq_cnt         <= 16'd0;
         strm_state          <= STRM_IDLE;
-        saved_first_v_r     <= 1'b0;
-        saved_second_v_r    <= 1'b0;
+        saved_first_v_r      <= 1'b0;
+        saved_second_v_r     <= 1'b0;
+        saved_second_close_r <= 1'b0;
         fft_syms_fed        <= 16'd0;
         fft_syms_out        <= 16'd0;
         eq_syms_out         <= 16'd0;
@@ -588,18 +591,7 @@ module ofdm_rx_decoder (
                 strm_words_rem      <= ({1'b0, strm_pend_len[11:2]} + (|strm_pend_len[1:0] ? 10'd1 : 10'd0));
                 if (strm_pend_len == 12'd0) begin
                   strm_state <= STRM_IDLE;
-                end else if (in_is_last_w && in_close_only_w) begin
-                // Closing dummy word from frame_gate ST_WAIT_TAIL: do not feed FFT
-                if (!(pkt_lsig_done_r && pkt_lsig_ok_r && pkt_data_done_r)) begin
-                  pkt_trunc_r <= 1'b1;
-                end
-                if (!burst_done_sent_r) begin
-                  dec_burst_done_tog <= ~dec_burst_done_tog;
-                  burst_done_sent_r  <= 1'b1;
-                end
-                wait_pipe_cnt <= 12'd0;
-                rx_state      <= RX_WAIT_PIPE;
-              end else begin
+                end else begin
                   strm_bram_rd_en <= 1'b1;
                   strm_state      <= STRM_RD_WAIT;
                 end
@@ -617,18 +609,7 @@ module ofdm_rx_decoder (
                 skid_wr_data_r <= {strm_bram_rd_data[15:0], strm_bram_rd_data[31:16]};
                 if (strm_words_rem <= 10'd1) begin
                   strm_state <= STRM_IDLE;
-                end else if (in_is_last_w && in_close_only_w) begin
-                // Closing dummy word from frame_gate ST_WAIT_TAIL: do not feed FFT
-                if (!(pkt_lsig_done_r && pkt_lsig_ok_r && pkt_data_done_r)) begin
-                  pkt_trunc_r <= 1'b1;
-                end
-                if (!burst_done_sent_r) begin
-                  dec_burst_done_tog <= ~dec_burst_done_tog;
-                  burst_done_sent_r  <= 1'b1;
-                end
-                wait_pipe_cnt <= 12'd0;
-                rx_state      <= RX_WAIT_PIPE;
-              end else begin
+                end else begin
                   strm_words_rem      <= strm_words_rem - 10'd1;
                   strm_bram_word_addr <= strm_bram_word_addr + 9'd1;
                   strm_bram_rd_en     <= 1'b1;
@@ -675,19 +656,9 @@ module ofdm_rx_decoder (
                 fft_in_i_r          <= saved_first_i_r;
                 fft_in_q_r          <= saved_first_q_r;
                 rx_state            <= saved_second_v_r ? RX_FEED_SECOND : RX_ACTIVE;
-              end else if (in_is_last_w && in_close_only_w) begin
-                // Closing dummy word from frame_gate ST_WAIT_TAIL: do not feed FFT
-                if (!(pkt_lsig_done_r && pkt_lsig_ok_r && pkt_data_done_r)) begin
-                  pkt_trunc_r <= 1'b1;
-                end
-                if (!burst_done_sent_r) begin
-                  dec_burst_done_tog <= ~dec_burst_done_tog;
-                  burst_done_sent_r  <= 1'b1;
-                end
-                wait_pipe_cnt <= 12'd0;
-                rx_state      <= RX_WAIT_PIPE;
               end else begin
-                saved_second_v_r <= 1'b0;
+                saved_second_v_r     <= 1'b0;
+                saved_second_close_r <= 1'b0;
               end
             end else if (in_fifo_rd_valid && in_is_first_w && !in_is_last_w && dec_pipe_active_w) begin
               pkt_start_r         <= 1'b1;
@@ -717,12 +688,15 @@ module ofdm_rx_decoder (
           end
 
           RX_FEED_SECOND: begin
-            saved_second_v_r <= 1'b0;
-            fft_in_valid_r   <= 1'b1;
-            fft_sym_start_r  <= 1'b0;
-            fft_in_i_r       <= saved_second_i_r;
-            fft_in_q_r       <= saved_second_q_r;
-            rx_smp_in_sym    <= 7'd2;
+            saved_second_v_r     <= 1'b0;
+            saved_second_close_r <= 1'b0;
+            if (!saved_second_close_r) begin
+              fft_in_valid_r  <= 1'b1;
+              fft_sym_start_r <= 1'b0;
+              fft_in_i_r      <= saved_second_i_r;
+              fft_in_q_r      <= saved_second_q_r;
+              rx_smp_in_sym   <= 7'd2;
+            end
             if (saved_second_last_r) begin
               pkt_trunc_r <= 1'b1;
               if (!burst_done_sent_r) begin
@@ -755,31 +729,22 @@ module ofdm_rx_decoder (
               if (in_is_first_w) begin
                 // Unexpected back-to-back new burst without is_last: reset FFT/Eq/Demap/Vit/FCS first
                 if (in_is_last_w) begin
-                  saved_first_v_r  <= 1'b0;
-                  saved_second_v_r <= 1'b0;
-                  dec_pipe_rst_r   <= 1'b1;
-                  rst_hold_cnt     <= 2'd1;
-                  rx_state         <= RX_CLEAN_PIPE;
-                end else if (in_is_last_w && in_close_only_w) begin
-                // Closing dummy word from frame_gate ST_WAIT_TAIL: do not feed FFT
-                if (!(pkt_lsig_done_r && pkt_lsig_ok_r && pkt_data_done_r)) begin
-                  pkt_trunc_r <= 1'b1;
-                end
-                if (!burst_done_sent_r) begin
-                  dec_burst_done_tog <= ~dec_burst_done_tog;
-                  burst_done_sent_r  <= 1'b1;
-                end
-                wait_pipe_cnt <= 12'd0;
-                rx_state      <= RX_WAIT_PIPE;
-              end else begin
-                  saved_first_v_r  <= 1'b1;
-                  saved_first_he_r <= in_he_flag_w;
-                  saved_first_i_r  <= in_i16_w;
-                  saved_first_q_r  <= in_q16_w;
-                  saved_second_v_r <= 1'b0;
-                  dec_pipe_rst_r   <= 1'b1;
-                  rst_hold_cnt     <= 2'd1;
-                  rx_state         <= RX_RESTART_PIPE;
+                  saved_first_v_r      <= 1'b0;
+                  saved_second_v_r     <= 1'b0;
+                  saved_second_close_r <= 1'b0;
+                  dec_pipe_rst_r       <= 1'b1;
+                  rst_hold_cnt         <= 2'd1;
+                  rx_state             <= RX_CLEAN_PIPE;
+                end else begin
+                  saved_first_v_r      <= 1'b1;
+                  saved_first_he_r     <= in_he_flag_w;
+                  saved_first_i_r      <= in_i16_w;
+                  saved_first_q_r      <= in_q16_w;
+                  saved_second_v_r     <= 1'b0;
+                  saved_second_close_r <= 1'b0;
+                  dec_pipe_rst_r       <= 1'b1;
+                  rst_hold_cnt         <= 2'd1;
+                  rx_state             <= RX_RESTART_PIPE;
                 end
               end else if (in_is_last_w && in_close_only_w) begin
                 // Closing dummy word from frame_gate ST_WAIT_TAIL: do not feed FFT
@@ -803,32 +768,10 @@ module ofdm_rx_decoder (
                     fft_syms_fed  <= fft_syms_fed + 16'd1;
                     rx_smp_in_sym <= 7'd0;
                     rx_sym_idx    <= rx_sym_idx + 16'd1;
-                  end else if (in_is_last_w && in_close_only_w) begin
-                // Closing dummy word from frame_gate ST_WAIT_TAIL: do not feed FFT
-                if (!(pkt_lsig_done_r && pkt_lsig_ok_r && pkt_data_done_r)) begin
-                  pkt_trunc_r <= 1'b1;
-                end
-                if (!burst_done_sent_r) begin
-                  dec_burst_done_tog <= ~dec_burst_done_tog;
-                  burst_done_sent_r  <= 1'b1;
-                end
-                wait_pipe_cnt <= 12'd0;
-                rx_state      <= RX_WAIT_PIPE;
-              end else begin
+                  end else begin
                     rx_smp_in_sym <= rx_smp_in_sym + 7'd1;
                   end
-                end else if (in_is_last_w && in_close_only_w) begin
-                // Closing dummy word from frame_gate ST_WAIT_TAIL: do not feed FFT
-                if (!(pkt_lsig_done_r && pkt_lsig_ok_r && pkt_data_done_r)) begin
-                  pkt_trunc_r <= 1'b1;
-                end
-                if (!burst_done_sent_r) begin
-                  dec_burst_done_tog <= ~dec_burst_done_tog;
-                  burst_done_sent_r  <= 1'b1;
-                end
-                wait_pipe_cnt <= 12'd0;
-                rx_state      <= RX_WAIT_PIPE;
-              end else begin
+                end else begin
                   // L-SIG (sym 2) & DATA (sym >= 3): 80 samples, strip 16-sample CP
                   if (rx_smp_in_sym >= 7'd16) begin
                     fft_in_valid_r  <= 1'b1;
@@ -849,18 +792,7 @@ module ofdm_rx_decoder (
                       wait_pipe_cnt <= 12'd0;
                       rx_state      <= in_is_last_w ? RX_WAIT_PIPE : RX_DRAIN_SKIP;
                     end
-                  end else if (in_is_last_w && in_close_only_w) begin
-                // Closing dummy word from frame_gate ST_WAIT_TAIL: do not feed FFT
-                if (!(pkt_lsig_done_r && pkt_lsig_ok_r && pkt_data_done_r)) begin
-                  pkt_trunc_r <= 1'b1;
-                end
-                if (!burst_done_sent_r) begin
-                  dec_burst_done_tog <= ~dec_burst_done_tog;
-                  burst_done_sent_r  <= 1'b1;
-                end
-                wait_pipe_cnt <= 12'd0;
-                rx_state      <= RX_WAIT_PIPE;
-              end else begin
+                  end else begin
                     rx_smp_in_sym <= rx_smp_in_sym + 7'd1;
                   end
                 end
@@ -888,26 +820,16 @@ module ofdm_rx_decoder (
                 rx_state      <= RX_WAIT_PIPE;
               end else if (in_is_first_w) begin
                 if (dec_pipe_active_w) begin
-                  saved_first_v_r  <= 1'b1;
-                  saved_first_he_r <= in_he_flag_w;
-                  saved_first_i_r  <= in_i16_w;
-                  saved_first_q_r  <= in_q16_w;
-                  saved_second_v_r <= 1'b0;
-                  dec_pipe_rst_r   <= 1'b1;
-                  rst_hold_cnt     <= 2'd1;
-                  rx_state         <= RX_RESTART_PIPE;
-                end else if (in_is_last_w && in_close_only_w) begin
-                // Closing dummy word from frame_gate ST_WAIT_TAIL: do not feed FFT
-                if (!(pkt_lsig_done_r && pkt_lsig_ok_r && pkt_data_done_r)) begin
-                  pkt_trunc_r <= 1'b1;
-                end
-                if (!burst_done_sent_r) begin
-                  dec_burst_done_tog <= ~dec_burst_done_tog;
-                  burst_done_sent_r  <= 1'b1;
-                end
-                wait_pipe_cnt <= 12'd0;
-                rx_state      <= RX_WAIT_PIPE;
-              end else begin
+                  saved_first_v_r      <= 1'b1;
+                  saved_first_he_r     <= in_he_flag_w;
+                  saved_first_i_r      <= in_i16_w;
+                  saved_first_q_r      <= in_q16_w;
+                  saved_second_v_r     <= 1'b0;
+                  saved_second_close_r <= 1'b0;
+                  dec_pipe_rst_r       <= 1'b1;
+                  rst_hold_cnt         <= 2'd1;
+                  rx_state             <= RX_RESTART_PIPE;
+                end else begin
                   dec_pipe_rst_r   <= 1'b1;
                   rst_hold_cnt     <= 2'd1;
                   rx_state         <= RX_CLEAN_PIPE;
@@ -940,17 +862,6 @@ module ofdm_rx_decoder (
                 dec_pipe_rst_r <= 1'b1;
                 rst_hold_cnt   <= 2'd1;
                 rx_state       <= RX_CLEAN_PIPE;
-              end else if (in_is_last_w && in_close_only_w) begin
-                // Closing dummy word from frame_gate ST_WAIT_TAIL: do not feed FFT
-                if (!(pkt_lsig_done_r && pkt_lsig_ok_r && pkt_data_done_r)) begin
-                  pkt_trunc_r <= 1'b1;
-                end
-                if (!burst_done_sent_r) begin
-                  dec_burst_done_tog <= ~dec_burst_done_tog;
-                  burst_done_sent_r  <= 1'b1;
-                end
-                wait_pipe_cnt <= 12'd0;
-                rx_state      <= RX_WAIT_PIPE;
               end else begin
                 rx_state <= RX_IDLE;
               end
@@ -960,10 +871,11 @@ module ofdm_rx_decoder (
           RX_RESTART_PIPE: begin
             // Capture any 1-cycle in-flight T1[1] while holding 2-cycle pipeline reset
             if (in_fifo_rd_valid && !saved_second_v_r) begin
-              saved_second_v_r    <= 1'b1;
-              saved_second_last_r <= in_is_last_w;
-              saved_second_i_r    <= in_i16_w;
-              saved_second_q_r    <= in_q16_w;
+              saved_second_v_r     <= 1'b1;
+              saved_second_last_r  <= in_is_last_w;
+              saved_second_close_r <= in_is_last_w && in_close_only_w;
+              saved_second_i_r     <= in_i16_w;
+              saved_second_q_r     <= in_q16_w;
             end
             if (rst_hold_cnt == 2'd0) begin
               dec_pipe_rst_r <= 1'b0;
@@ -976,17 +888,19 @@ module ofdm_rx_decoder (
           RX_CLEAN_PIPE: begin
             if (in_fifo_rd_valid && in_is_first_w && !in_is_last_w) begin
               if (!saved_first_v_r) begin
-                saved_first_v_r  <= 1'b1;
-                saved_first_he_r <= in_he_flag_w;
-                saved_first_i_r  <= in_i16_w;
-                saved_first_q_r  <= in_q16_w;
-                saved_second_v_r <= 1'b0;
+                saved_first_v_r      <= 1'b1;
+                saved_first_he_r     <= in_he_flag_w;
+                saved_first_i_r      <= in_i16_w;
+                saved_first_q_r      <= in_q16_w;
+                saved_second_v_r     <= 1'b0;
+                saved_second_close_r <= 1'b0;
               end
             end else if (in_fifo_rd_valid && saved_first_v_r && !saved_second_v_r) begin
-              saved_second_v_r    <= 1'b1;
-              saved_second_last_r <= in_is_last_w;
-              saved_second_i_r    <= in_i16_w;
-              saved_second_q_r    <= in_q16_w;
+              saved_second_v_r     <= 1'b1;
+              saved_second_last_r  <= in_is_last_w;
+              saved_second_close_r <= in_is_last_w && in_close_only_w;
+              saved_second_i_r     <= in_i16_w;
+              saved_second_q_r     <= in_q16_w;
             end
             if (rst_hold_cnt == 2'd0) begin
               dec_pipe_rst_r <= 1'b0;

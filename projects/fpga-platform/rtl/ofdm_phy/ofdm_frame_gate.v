@@ -67,6 +67,7 @@ module ofdm_frame_gate #(
   localparam [2:0] ST_TAG       = 3'd3;
   localparam [2:0] ST_DRAIN     = 3'd4;
   localparam [2:0] ST_WAIT_TAIL = 3'd5;
+  localparam [2:0] ST_PREP3     = 3'd6;
 
   localparam [16:0] DEC_MAX_SAMPLES = 17'd56000;
 
@@ -167,6 +168,9 @@ module ofdm_frame_gate #(
   reg [9:0]            lookback_snap;
   reg [BUF_ADDR_W-1:0] rd_ptr_p1;
   reg [10:0]           max_pre_p1;
+  reg                  ovf_p2;
+  reg [16:0]           clamped_total_iq_p2;
+  reg [16:0]           clamped_dec_rem_p2;
 
   reg signed [19:0]    dphi_raw_latched;
   reg signed [19:0]    neg_dphi_latched;
@@ -264,6 +268,9 @@ module ofdm_frame_gate #(
       lookback_snap            <= 10'd0;
       rd_ptr_p1                <= {BUF_ADDR_W{1'b0}};
       max_pre_p1               <= 11'd0;
+      ovf_p2                   <= 1'b0;
+      clamped_total_iq_p2      <= 17'd0;
+      clamped_dec_rem_p2       <= 17'd0;
       pre_ltf_ovf              <= 1'b0;
       state                    <= ST_IDLE;
       tag_idx                  <= 2'd0;
@@ -456,28 +463,31 @@ module ofdm_frame_gate #(
           end
 
           ST_PREP2: begin
-            if ({1'b0, cfg_pre_latched} > max_pre_p1) begin : blk_clamp_pre
-              reg [9:0]  clamped_pre;
-              reg [16:0] clamped_total_iq;
-              clamped_pre      = max_pre_p1[9:0];
-              clamped_total_iq = {1'b0, cfg_frame_latched} + {7'd0, clamped_pre};
-              pre_ltf_ovf      <= 1'b1;
-              cfg_pre_latched  <= clamped_pre;
-              rd_ptr           <= rd_ptr_p1 - clamped_pre;
-              pre_out_rem      <= gate_en_latched ? {7'd0, clamped_pre} : 17'd0;
-              pre_out_zero_r   <= (!gate_en_latched) || (clamped_pre == 10'd0);
+            ovf_p2              <= ({1'b0, cfg_pre_latched} > max_pre_p1);
+            clamped_total_iq_p2 <= {1'b0, cfg_frame_latched} + {7'd0, max_pre_p1[9:0]};
+            clamped_dec_rem_p2  <= (gate_en_latched ? {7'd0, max_pre_p1[9:0]} : 17'd0) + DEC_MAX_SAMPLES;
+            if ({1'b0, cfg_pre_latched} > max_pre_p1) begin
+              pre_ltf_ovf     <= 1'b1;
+              cfg_pre_latched <= max_pre_p1[9:0];
+            end
+            state <= ST_PREP3;
+          end
+
+          ST_PREP3: begin
+            rd_ptr <= rd_ptr_p1 - cfg_pre_latched;
+            if (ovf_p2) begin
+              pre_out_rem    <= gate_en_latched ? {7'd0, cfg_pre_latched} : 17'd0;
+              pre_out_zero_r <= (!gate_en_latched) || (cfg_pre_latched == 10'd0);
               if (iq_active_latched) begin
-                iq_bram_rem    <= clamped_total_iq;
-                iq_bram_zero_r <= (clamped_total_iq == 17'd0);
-                iq_bram_le1_r  <= (clamped_total_iq <= 17'd1);
-                iq_rot_rem     <= clamped_total_iq;
-                iq_rot_zero_r  <= (clamped_total_iq == 17'd0);
+                iq_bram_rem    <= clamped_total_iq_p2;
+                iq_bram_zero_r <= (clamped_total_iq_p2 == 17'd0);
+                iq_bram_le1_r  <= (clamped_total_iq_p2 <= 17'd1);
+                iq_rot_rem     <= clamped_total_iq_p2;
+                iq_rot_zero_r  <= (clamped_total_iq_p2 == 17'd0);
               end
               if (dec_active_latched) begin
-                dec_bram_rem <= (gate_en_latched ? {7'd0, clamped_pre} : 17'd0) + DEC_MAX_SAMPLES;
+                dec_bram_rem <= clamped_dec_rem_p2;
               end
-            end else begin
-              rd_ptr <= rd_ptr_p1 - cfg_pre_latched;
             end
             ret_drain_en_r <= ret_active_latched && !tag_en_latched;
             state          <= tag_en_latched ? ST_TAG : ST_DRAIN;
