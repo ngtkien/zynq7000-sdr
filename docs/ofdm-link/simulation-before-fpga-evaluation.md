@@ -260,22 +260,48 @@ on disk (or linked report).
 
 ---
 
-## 11. Current baseline snapshot (2026-12-04)
+## 11. Current evaluation scorecard (2026-12-05)
 
-| Stage | Status | Notes |
+| Field | Value |
+|---|---|
+| Git commit | `45a0985` (merged host/sim/RTL/docs hardening; live HW evidence predates v4.1 / v2.1 / QPSK-v2) |
+| Boards / PL | PlutoSky 7020 (`xc7z020clg400-2`, vendor Linux `v0.38`): TX `.201`, RX `.200` (`bypass`, `dfe_rf` v2.0, `ofdm_phy` v3.2/v4.0 on bench; `dfe_rf` v2.1 / `ofdm_phy` v4.1 in RTL/sim) |
+| Verification scope | Offline sim/unit/codec gates re-run on `45a0985`; Vivado `ofdm_phy` v4.1 impl run pre-merge (`74c1eb1`); live RF/HW evidence from `2026-11-27`–`2026-12-04` |
+
+### Verdicts
+
+| Stage | Verdict | Notes |
 |---|---|---|
-| S1 | **PASS** (upgraded & verified 2026-12-04) | `test_loopback` 12/12; `test_dfe_rf` 5/5 (IRR +61.4 dB, 54 Mbps OFF FAIL → ON PASS −35.7 dB EVM); `test_golden_11a_fcs` 7/7; `test_phase_c_sync_fxp` 20/20 (worst noiseless EVM −54.5 dB, 7/7 golden FCS); `refdec` 7/7 |
-| S2 | **PASS** (campaign 2026-11-27) | AM PARTIAL; rest PASS — see waveform-lab report |
-| S3 | **PASS** (bypass + `dfe_rf`) | Both boards FPGA-manager load; HW-01/02/04/07; DDS 9.02.b |
-| S4 | **PASS (partial set)** | Live-video on bypass both boards: delivery ≈ **99%**, ≈ **7.7 fps**, median latency ≈ **165 ms** (`e2e-bypass-metrics.json`). Full S4-03 waveform matrix on bypass still open |
-| S5 | **SIMULATED + HW DIGITAL PASS; RF SESSION B NEXT** | Phase B `dfe_rf` v2.0 passed S1-08 + Tier-1 `xsim` 8/8; over-the-air Session B RF A/B curve next |
-| S6 | **PASS** on vendor path & bypass/dfe_rf video | File/video GR demos complete on vendor; bypass & `dfe_rf` video evidenced |
+| S0 | **PASS** | Target rates (`1.024` / `10`–`20` MSPS), FDD bench duplex, 1R1T `ch0` slot alignment, amplitude/PAPR headroom, and non-regression contracts documented in `system-specification.md`, `fpga-platform-plan.md`, `block-design.md`, `dfe-rf-slot.md`, and `ofdm-phy-slot.md`. |
+| S1 | **PASS** | Verified on `45a0985`: `./projects/ofdm-link/ofdm-link sim` (`12/12` gates), `sim all` (`12/12` scripts incl. `test_dfe_rf` 5/5, `test_golden_11a_fcs` 7/7, `test_golden_all_captures`, `test_phase_c_sync_fxp` 20/20, `test_robustness`), `./projects/ofdm-link/ofdm-link refdec` (`7/7` captures), `test_tx_external_decode.py` (`8/8` rates), `test_ofdm_ota.py` (`15/15`), `make -C projects/ofdm-link test-unit` (`40` sdcard + `48` Python tests), `app test-img`/`test-vid` PASS. |
+| S2 | **PASS** | Vendor-PL baseline (`2026-11-27`): S2-01 OOK PASS, S2-02 NBFM PASS (`0.9989`), S2-03 AM **PARTIAL** (`0.398`, allowed per §5.3), S2-04 2-FSK PASS (`31/31` CRC-OK), S2-05 PSK/QAM PASS (`0` err BPSK/QPSK/16-QAM; `1/3072` 8-PSK), S2-06 OFDM PASS (`94/94 B`), S2-07 GR file PASS, S2-08 GR video PASS (`100%`/`98.11%` delivery, `7.99`/`7.84` fps, `161.4`/`164.5` ms median). Note: `qpsk_file_proto` v2 and hardened wrappers have offline tests only (not yet re-flown on vendor PL). |
+| S3 | **PARTIAL** | Offline `xsim` on `45a0985`: `run-sim.sh` `8/8` (`TC-SIM-01..08`) and `run-sim-ofdm.sh` `17/17` (`TC-OFDM-SIM-01..17` incl. 17-vector `output/ofdm_phy_tv/tv_manifest.txt`) PASS. Vivado 2026.1: `bypass` (`WNS +0.139 ns`), `dfe_rf` v2.0 (`WNS +0.132 ns`), `ofdm_phy` v4.1 (`74c1eb1`: `WNS +0.011 ns`, `WHS +0.038 ns`, `no_clock=0`, 0 user CDC Unsafe/Unknown). **Gaps:** `dfe_rf` v2.1 (`0x00020101`) full Vivado rebuild **pending** (`--project-only` only); `ofdm_phy` v4.1 (`0x00040102`) & `dfe_rf` v2.1 **pending** live HW load/`TC-HW-*` retest (prior HW passes were on `bypass`, `dfe_rf` v2.0, `ofdm_phy` v3.2/v4.0); `TC-HW-05b` (4h soak) & live `TC-HW-06` (`l_clk` loss on hardware) **missing** from disk logs. |
+| S4 | **PARTIAL** | S4-01 & S4-02 live-video parity PASS on `bypass` (`e2e-bypass-metrics.json`: ~`99%`, ~`7.2`–`7.7` fps, ~`165` ms) and `dfe_rf` v2.0 (`video-e2e-v2-{bypass,dsp-on}-2026-12-04`: `98.28%`/`97.89%`, `7.86`/`7.81` fps). **Missing:** S4-03 (`waveform-lab` subset on custom PL) has **no** runs on disk; S4-04 coax interleaved vendor-vs-candidate CW/IM3 is **missing** (only preliminary OTA `tc-rf-cw-ota-bypass.json` on `bypass`); parity on `ofdm_phy` v4.1 / `dfe_rf` v2.1 **pending**. |
+| S5 | **PARTIAL** | S1-08 (`test_dfe_rf.m` 5/5) + `xsim` (`TC-SIM-01..08` 8/8) + internal digital loopback `tc-hw-dfe-dsp.py` (`IRR +80.82/+80.56 dB`, Polar CFR `0.062 deg` vs `11.298 deg` hard clip) + `TC-E2E-03` A/B QPSK video PASS on `dfe_rf` v2.0. **Missing:** S5-01..S5-03 (`TC-RF-04..07` Session B coax/OTA RF A/B image rejection, CFR EVM/ACLR curve, burst ramp splatter, ENSM timing) have **no** measurements on disk (`test-plan.md` remains `[P]`); `dfe_rf` v2.1 HW retest **pending**. |
+| S6 | **PARTIAL** | Vendor QPSK file (`M-D0-GR`) & video (`M-D1-GR`) PASS (`2026-11-27`), and hybrid 802.11a `ofdm-ota` PASS on `ofdm_phy` v3.2 & v4.0 (`2026-12-04`: 256 KiB SHA-256 file transfer `413.6`/`567.7` kbps; 720p MJPEG `202/202` frames, `13.45` fps, 0 CRC err, `4.398` Mbps @ `2.495` GHz). **Pending / Blocked:** live RF retest of `ofdm_phy` v4.1 (`0x00040102`) + hardened `ofdm-ota` & QPSK-v2 wrappers is **pending**; original openwifi `M-D0`/`M-D1` (`IMG1`/`VID1` over `sdr0`) remain **blocked/FAIL** on `clg400` hardware (`clg400-vs-clg484-rootcause.md`, host loopback only). |
+
+### Mandatory IDs (tick)
+
+- [x] S1-01 … S1-10 (all Octave `test_*.m` + `refdec` 7/7 + `test_tx_external_decode.py` 8/8 verified on `45a0985`)
+- [x] S2-01,02,04,05,06 (+ S2-07/S2-08 vendor baseline `2026-11-27`; S2-03 AM PARTIAL)
+- [ ] S3-01 … S3-07 (`xsim` 8/8 + 17/17 PASS on `45a0985`; `bypass`/`dfe_rf` v2.0/`ofdm_phy` v4.0 HW passed `2026-12-04`; `dfe_rf` v2.1 Vivado rebuild + v4.1/v2.1 live HW retest pending)
+- [ ] S4-01, S4-02 (live-video parity PASS on `bypass` & `dfe_rf` v2.0; S4-03 waveform subset & S4-04 coax interleaved missing; v4.1/v2.1 parity pending)
+- [ ] S5-* (`dfe_rf` v2.0 S1-08 + `xsim` + digital loopback PASS; Session B RF `TC-RF-04..07` missing on disk)
+- [x] Evidence paths listed below
+
+### Evidence paths
+
+- **S0 (specs & slot docs):** `docs/ofdm-link/system-specification.md`, `docs/ofdm-link/fpga-platform-plan.md`, `projects/fpga-platform/docs/{block-design,dfe-rf-slot,ofdm-phy-slot,test-plan}.md`
+- **S1 (Octave + refdec + TVs):** `projects/ofdm-link/sim/octave/{test_loopback,test_dfe_rf,test_golden_11a_fcs,test_golden_all_captures,test_phase_c_sync_fxp,test_robustness}.m`, `projects/ofdm-link/sim/octave/rximg.png`, `projects/ofdm-link/results/{mc0b_constellation.png,mc0b_waveform_spectrum.png,ref_stf16_openofdm.csv,ref_ltf_openofdm.csv}`, `projects/ofdm-link/sim/refdec/{validate_frames,test_tx_external_decode}.py`, `output/ofdm_phy_tv/tv_manifest.txt`
+- **S2 (vendor-PL RF baseline):** `projects/ofdm-link/reports/rf-demos/{waveform-lab-campaign,file-transfer-qpsk,live-video-qpsk-e2e-report}.md`, `projects/ofdm-link/results/waveform-lab-2026-11-27/{basic-waveform-demos-summary,modulation-benchmark-summary,fsk-parameter-sweep-summary,ofdm-demo-summary}.json`, `projects/ofdm-link/results/gnuradio-file-transfer-2026-11-27/{SHA256SUMS,received.mp4.status.jsonl}`, `projects/ofdm-link/results/gnuradio-live-video-2026-11-27/final-video-metrics.json`
+- **S3 / S4 / S5 (`fpga-platform` sim, Vivado, HW logs):** `projects/fpga-platform/docs/test-plan.md`, `output/fpga-platform/plutosky_7020-bypass/release/{tc-hw-04-bitexact-200.json,e2e-bypass-metrics.json,tc-rf-cw-ota-bypass.json}`, `output/fpga-platform/plutosky_7020-dfe_rf/release/{tc-hw-dfe-v2-200.json,tc-hw-dfe-v2-201.json}`, `output/fpga-platform/plutosky_7020-dfe_rf/release/video-e2e-v2-{bypass,dsp-on}-2026-12-04/`, `output/fpga-platform/plutosky_7020-ofdm_phy/{timing_impl.log,fpga_platform_cdc.rpt}` (v4.0 on disk; v4.1 built pre-merge at `74c1eb1`)
+- **S6 (application acceptance & openwifi block):** `projects/ofdm-link/reports/rf-demos/ofdm-ota-2board.md`, `projects/ofdm-link/results/ofdm-ota/{multirate-benchmark.json,file-transfer-metrics.json,live-video-720p-metrics.json,live-video-720p-frame.png}`, `projects/ofdm-link/reports/hardware-openwifi/clg400-vs-clg484-rootcause.md`
 
 **Allowed next work under this standard**
 
-- Complete S4-03 (OOK/FSK/PSK subset on bypass) before claiming full RF parity.  
-- Start `dfe_rf` RTL only with S1 vectors for the block + S3 digital gates;  
-  S5 measurements required before any “frontend improvement” language.
+- Rebuild `dfe_rf` v2.1 (`0x00020101`) and `ofdm_phy` v4.1 (`0x00040102`) in main, then run live HW bring-up (`load-bypass-fpga.sh`, `TC-HW-01..07`, `tc-hw-dfe-dsp.py`, `tc-hw-ofdm-phy.py`) to close S3 on current RTL.
+- Run S4-03 (`waveform-lab` subset on custom PL) and S4-04 coax interleaved vendor-vs-candidate CW/IM3 to close S4 before S5 RF claims.
+- Run Session B (`TC-RF-04..07` on `dfe_rf` v2.1) to close S5, and re-run `ofdm-ota` + QPSK-v2 OTA demos to close S6 on hardened code.
 
 ---
 
