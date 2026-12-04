@@ -21,13 +21,15 @@ for c in SUBCARRIERS:
 lts_time = np.fft.ifft(lts_freq)
 
 def find_packets(iq, stride=1):
+    # Upcast to complex128 so float32 inputs do not suffer cumsum cancellation.
+    iq = np.asarray(iq, dtype=np.complex128)
     n = len(iq)
     if n < 128:
         return []
     nl = np.linalg.norm(lts_time)
     if stride == 1:
         xc_raw = np.correlate(iq, lts_time, mode='valid')
-        ep = np.concatenate(([0.0], np.cumsum(np.abs(iq) ** 2)))
+        ep = np.concatenate(([0.0], np.cumsum(np.abs(iq) ** 2, dtype=np.float64)))
         seg_pow = np.maximum(ep[64:n + 1] - ep[:n - 63], 0.0)
         cc = np.abs(xc_raw) / (np.sqrt(seg_pow) * nl + 1e-12)
         starts = []
