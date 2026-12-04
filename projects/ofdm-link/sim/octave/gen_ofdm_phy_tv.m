@@ -119,7 +119,7 @@ write_iq_mem(fullfile(out_dir, 'stim4_fft_in.mem'), x4_i, x4_q);
 write_iq_mem(fullfile(out_dir, 'stim4_fft_ref.mem'), y4_ref_i, y4_ref_q);
 
 % Self-check Stimulus 1 and Stimulus 2 with ofdm_rx_sync_fxp
-[~, r1] = ofdm_rx_sync_fxp(double(s1_i) + 1i * double(s1_q));
+[psdu1_rx, r1] = ofdm_rx_sync_fxp(double(s1_i) + 1i * double(s1_q));
 [psdu2_rx, r2] = ofdm_rx_sync_fxp(double(s2_i) + 1i * double(s2_q));
 if ~r1.ok || ~r1.service_ok || r1.mbps ~= 24
   error('Stimulus 1 self-check failed');
@@ -127,16 +127,94 @@ end
 if ~r2.ok || ~r2.service_ok || ~isequal(uint8(psdu2_rx), psdu2)
   error('Stimulus 2 self-check failed');
 end
+write_psdu_le32_mem(fullfile(out_dir, 'stim1_psdu.mem'), uint8(psdu1_rx));
+write_psdu_le32_mem(fullfile(out_dir, 'stim2_psdu.mem'), psdu2);
 
-fprintf('gen_ofdm_phy_tv: wrote 5 .mem files to %s\n', out_dir);
-fprintf('  stim1_golden24.mem : %d smp (pkt_len=%d, rate=%d Mbps, cfo=%+.1f Hz)\n', ...
-        numel(stim1), 1360, r1.mbps, r1.cfo_total_hz);
-fprintf('  stim2_cfo80k.mem   : %d smp (pkt_len=%d, rate=%d Mbps, cfo_inj=+%.0f Hz, fxp_est=%+.1f Hz)\n', ...
-        numel(stim2), info2.total_samples, info2.mbps, cfo_hz, r2.cfo_total_hz);
+% -------------------------------------------------------------------------
+% Multi-rate Phase C2 Stimuli: 6, 12, 36, 48, 54 Mbps with IEEE 802.11 FCS
+% -------------------------------------------------------------------------
+[info5, psdu5] = gen_rate_tv(out_dir, 'stim5_6m.mem',  'stim5_6m_psdu.mem',  'OFDM_C2_06M_', 33,  6, 1792, 0.0);
+[info6, psdu6] = gen_rate_tv(out_dir, 'stim6_12m.mem', 'stim6_12m_psdu.mem', 'OFDM_C2_12M_', 41, 12, 1536, 0.0);
+[info7, psdu7] = gen_rate_tv(out_dir, 'stim7_36m.mem', 'stim7_36m_psdu.mem', 'OFDM_C2_36M_', 61, 36, 1024, 0.0);
+[info8, psdu8] = gen_rate_tv(out_dir, 'stim8_48m.mem', 'stim8_48m_psdu.mem', 'OFDM_C2_48M_', 73, 48, 1024, 0.0);
+[info9, psdu9] = gen_rate_tv(out_dir, 'stim9_54m.mem', 'stim9_54m_psdu.mem', 'OFDM_C2_54M_', 82, 54, 1024, 0.0);
+
+fprintf('gen_ofdm_phy_tv: wrote 12 .mem files + 7 PSDU reference files to %s\n', out_dir);
+fprintf('  stim1_golden24.mem : %d smp (pkt_len=%d, psdu=%d B, rate=%d Mbps, cfo=%+.1f Hz)\n', ...
+        numel(stim1), 1360, numel(psdu1_rx), r1.mbps, r1.cfo_total_hz);
+fprintf('  stim2_cfo80k.mem   : %d smp (pkt_len=%d, psdu=%d B, rate=%d Mbps, cfo_inj=+%.0f Hz, fxp_est=%+.1f Hz)\n', ...
+        numel(stim2), info2.total_samples, numel(psdu2), info2.mbps, cfo_hz, r2.cfo_total_hz);
 fprintf('  stim3_he_rlsig.mem : %d smp (L-STF+L-LTF+L-SIG+RL-SIG+%d HE smp)\n', ...
         numel(stim3), numel(he_body));
 fprintf('  stim4_fft_in/ref   : 64 smp (max_in=%d, max_ref=%d)\n', ...
         max(max(abs(x4_i)), max(abs(x4_q))), max(max(abs(y4_ref_i)), max(abs(y4_ref_q))));
+fprintf('  stim5_6m.mem       : %d smp (pkt_len=%d, psdu=%d B, rate=%d Mbps)\n', 1792, info5.total_samples, numel(psdu5), info5.mbps);
+fprintf('  stim6_12m.mem      : %d smp (pkt_len=%d, psdu=%d B, rate=%d Mbps)\n', 1536, info6.total_samples, numel(psdu6), info6.mbps);
+fprintf('  stim7_36m.mem      : %d smp (pkt_len=%d, psdu=%d B, rate=%d Mbps)\n', 1024, info7.total_samples, numel(psdu7), info7.mbps);
+fprintf('  stim8_48m.mem      : %d smp (pkt_len=%d, psdu=%d B, rate=%d Mbps)\n', 1024, info8.total_samples, numel(psdu8), info8.mbps);
+fprintf('  stim9_54m.mem      : %d smp (pkt_len=%d, psdu=%d B, rate=%d Mbps)\n', 1024, info9.total_samples, numel(psdu9), info9.mbps);
+end
+
+function [info, psdu] = gen_rate_tv(out_dir, iq_name, psdu_name, prefix, n_body, mbps, total_smp, cfo_hz)
+body = zeros(1, n_body, 'uint8');
+prefix_u8 = uint8(double(prefix));
+np = min(n_body, numel(prefix_u8));
+body(1:np) = prefix_u8(1:np);
+for k = (np + 1):n_body
+  body(k) = uint8(mod(k * 17 + mbps * 3 + 5, 256));
+end
+fcs_u32 = double(crc32_80211(body));
+fcs_bytes = uint8([ ...
+  mod(fcs_u32, 256), ...
+  mod(floor(fcs_u32 / 256), 256), ...
+  mod(floor(fcs_u32 / 65536), 256), ...
+  mod(floor(fcs_u32 / 16777216), 256)]);
+psdu = [body, fcs_bytes];
+
+[wf, info] = ofdm_tx(psdu, mbps);
+if cfo_hz ~= 0.0
+  n = 0:(numel(wf) - 1);
+  wf = wf .* exp(1i * 2 * pi * (cfo_hz / 20e6) * n);
+end
+pk = max(max(abs(real(wf))), max(abs(imag(wf))));
+wf_12b = wf * (1400.0 / pk);
+
+n_pre = 128;
+n_post = total_smp - n_pre - numel(wf_12b);
+if n_post < 64
+  error('total_smp=%d too small for rate %d Mbps (wf=%d)', total_smp, mbps, numel(wf_12b));
+end
+pre_noise  = 5.0 * (randn(1, n_pre)  + 1i * randn(1, n_pre));
+post_noise = 8.0 * (randn(1, n_post) + 1i * randn(1, n_post));
+stim = [pre_noise, wf_12b, post_noise];
+[si, sq] = quantize_12b(stim);
+
+[psdu_rx, rx_info] = ofdm_rx_sync_fxp(double(si) + 1i * double(sq));
+if ~rx_info.ok || ~rx_info.service_ok || rx_info.mbps ~= mbps || ~isequal(uint8(psdu_rx), psdu)
+  error('Multi-rate self-check failed at %d Mbps', mbps);
+end
+
+write_iq_mem(fullfile(out_dir, iq_name), si, sq);
+write_psdu_le32_mem(fullfile(out_dir, psdu_name), psdu);
+end
+
+function write_psdu_le32_mem(filepath, psdu_bytes)
+fh = fopen(filepath, 'w');
+if fh < 0
+  error('Cannot open %s for writing', filepath);
+end
+nbytes = numel(psdu_bytes);
+nwords = ceil(nbytes / 4);
+for w = 0:(nwords - 1)
+  b0 = double(psdu_bytes(w * 4 + 1));
+  b1 = 0; b2 = 0; b3 = 0;
+  if (w * 4 + 2) <= nbytes, b1 = double(psdu_bytes(w * 4 + 2)); end
+  if (w * 4 + 3) <= nbytes, b2 = double(psdu_bytes(w * 4 + 3)); end
+  if (w * 4 + 4) <= nbytes, b3 = double(psdu_bytes(w * 4 + 4)); end
+  word = b0 + 256 * b1 + 65536 * b2 + 16777216 * b3;
+  fprintf(fh, '%08X\n', word);
+end
+fclose(fh);
 end
 
 function [iq_i, iq_q] = quantize_12b(z)

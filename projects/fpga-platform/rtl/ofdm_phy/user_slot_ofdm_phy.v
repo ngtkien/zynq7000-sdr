@@ -1,14 +1,15 @@
 `timescale 1ns/1ps
-// PlutoSky fpga-platform user DSP slot (profile: ofdm_phy v3.2).
+// PlutoSky fpga-platform user DSP slot (profile: ofdm_phy v4.0).
 // Drop-in replacement for user_slot_dfe_rf with identical external ports:
 //   - Preserves 100% of dfe_rf v2.0 RX DC blocker, RX IQ comp, TX Polar CFR/ramp,
 //     power meters, and 0x00..0x4C CSRs (bit-exact bypass out of reset:
-//     CTRL=0x00000083, OFDM_CTRL=0x00000001).
-//   - Adds Phase C1 IEEE 802.11a/g/ax-ready passive/gated OFDM PHY on l_clk:
+//     CTRL=0x00000083, OFDM_CTRL=0x00000101).
+//   - Adds Phase C1+C2 IEEE 802.11a/g/ax-ready passive/gated OFDM PHY + 100 MHz
+//     full RX decoder (6..54 Mbps) with 4-slot x 2 KiB packet mailbox at 0x800:
 //     STF Schmidl-Cox + RL-SIG detector -> 20-bit BAM coarse CORDIC ->
 //     64-tap LTF matched filter + twin-peak detector -> fine CORDIC ->
-//     1024-deep BRAM packet gate with CFO derotation, frame tagger, and
-//     optional CP-strip + 64-pt R2^2SDF FFT.
+//     1024-deep BRAM packet gate -> Dual-Clock Async FIFOs ->
+//     100 MHz FFT -> ChanEq -> Soft Demap/Deint -> K=7 Viterbi -> Descram/FCS.
 module user_slot_ofdm_phy (
   // AXI4-Lite slave (sys_cpu_clk = 100 MHz)
   (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 s_axi_aclk CLK" *)
@@ -114,6 +115,8 @@ module user_slot_ofdm_phy (
   wire        lclk_ofdm_tag_en;
   wire        lclk_ofdm_he_detect_en;
   wire [1:0]  lclk_fft_size_sel;
+  wire        lclk_ofdm_dec_en;
+  wire [1:0]  lclk_ofdm_strm_mode;
   wire [7:0]  lclk_sc_thresh_num;
   wire [7:0]  lclk_min_plateau;
   wire [15:0] lclk_pwr_floor;
@@ -143,6 +146,20 @@ module user_slot_ofdm_phy (
   wire [31:0] ofdm_he_cnt_w;
   reg  signed [19:0] last_cfo_reg;
   wire [31:0] ofdm_out_smp_cnt_w;
+
+  // Phase C2 RX decoder control & telemetry in s_axi_aclk domain
+  wire        axi_dec_en_w;
+  wire        axi_out_fft_en_w;
+  wire [1:0]  axi_strm_mode_w;
+  wire        axi_dec_clear_pulse_w;
+  wire        axi_pkt_pop_pulse_w;
+  wire [31:0] axi_lsig_cnt_w;
+  wire [31:0] axi_fcs_ok_cnt_w;
+  wire [31:0] axi_fcs_bad_cnt_w;
+  wire [31:0] axi_last_sig_w;
+  wire [31:0] axi_pkt_fifo_status_w;
+  wire [8:0]  axi_pkt_rd_word_addr_w;
+  wire [31:0] axi_pkt_rd_word_data_w;
 
   wire signed [11:0] dc_out_i0;
   wire signed [11:0] dc_out_q0;
@@ -195,6 +212,8 @@ module user_slot_ofdm_phy (
     .lclk_ofdm_tag_en       (lclk_ofdm_tag_en),
     .lclk_ofdm_he_detect_en (lclk_ofdm_he_detect_en),
     .lclk_fft_size_sel      (lclk_fft_size_sel),
+    .lclk_ofdm_dec_en       (lclk_ofdm_dec_en),
+    .lclk_ofdm_strm_mode    (lclk_ofdm_strm_mode),
     .lclk_sc_thresh_num     (lclk_sc_thresh_num),
     .lclk_min_plateau       (lclk_min_plateau),
     .lclk_pwr_floor         (lclk_pwr_floor),
@@ -221,7 +240,19 @@ module user_slot_ofdm_phy (
     .lclk_ofdm_lts_cnt      (ofdm_lts_cnt_w),
     .lclk_ofdm_he_cnt       (ofdm_he_cnt_w),
     .lclk_last_cfo_bam20    (last_cfo_reg),
-    .lclk_ofdm_out_smp_cnt  (ofdm_out_smp_cnt_w)
+    .lclk_ofdm_out_smp_cnt  (ofdm_out_smp_cnt_w),
+    .axi_dec_en             (axi_dec_en_w),
+    .axi_out_fft_en         (axi_out_fft_en_w),
+    .axi_strm_mode          (axi_strm_mode_w),
+    .axi_dec_clear_pulse    (axi_dec_clear_pulse_w),
+    .axi_pkt_pop_pulse      (axi_pkt_pop_pulse_w),
+    .axi_lsig_cnt           (axi_lsig_cnt_w),
+    .axi_fcs_ok_cnt         (axi_fcs_ok_cnt_w),
+    .axi_fcs_bad_cnt        (axi_fcs_bad_cnt_w),
+    .axi_last_sig           (axi_last_sig_w),
+    .axi_pkt_fifo_status    (axi_pkt_fifo_status_w),
+    .axi_pkt_rd_word_addr   (axi_pkt_rd_word_addr_w),
+    .axi_pkt_rd_word_data   (axi_pkt_rd_word_data_w)
   );
 
   // -------------------------------------------------------------------------
@@ -348,10 +379,15 @@ module user_slot_ofdm_phy (
   (* MAX_FANOUT = 32 *) reg l_rst_ofdm_r;
   reg        ofdm_mon_en_r;
   reg        ofdm_gate_en_r;
+  (* KEEP = "TRUE", equivalent_register_removal = "no" *) reg ofdm_gate_en_mux_v_r;
+  (* KEEP = "TRUE", equivalent_register_removal = "no" *) reg ofdm_gate_en_mux_i_r;
+  (* KEEP = "TRUE", equivalent_register_removal = "no" *) reg ofdm_gate_en_mux_q_r;
   reg        ofdm_cfo_comp_en_r;
   reg        ofdm_out_fft_en_r;
   reg        ofdm_tag_en_r;
   reg        ofdm_he_detect_en_r;
+  reg        ofdm_dec_en_r;
+  reg [1:0]  ofdm_strm_mode_r;
   reg [7:0]  sc_thresh_num_r;
   reg [7:0]  min_plateau_r;
   reg [15:0] pwr_floor_r;
@@ -361,10 +397,15 @@ module user_slot_ofdm_phy (
     l_rst_ofdm_r        <= l_rst;
     ofdm_mon_en_r       <= lclk_ofdm_mon_en;
     ofdm_gate_en_r      <= lclk_ofdm_gate_en;
+    ofdm_gate_en_mux_v_r <= lclk_ofdm_gate_en;
+    ofdm_gate_en_mux_i_r <= lclk_ofdm_gate_en;
+    ofdm_gate_en_mux_q_r <= lclk_ofdm_gate_en;
     ofdm_cfo_comp_en_r  <= lclk_ofdm_cfo_comp_en;
     ofdm_out_fft_en_r   <= lclk_ofdm_out_fft_en;
     ofdm_tag_en_r       <= lclk_ofdm_tag_en;
     ofdm_he_detect_en_r <= lclk_ofdm_he_detect_en;
+    ofdm_dec_en_r       <= lclk_ofdm_dec_en;
+    ofdm_strm_mode_r    <= lclk_ofdm_strm_mode;
     sc_thresh_num_r     <= lclk_sc_thresh_num;
     min_plateau_r       <= lclk_min_plateau;
     pwr_floor_r         <= lclk_pwr_floor;
@@ -595,10 +636,29 @@ module user_slot_ofdm_phy (
     end
   end
 
-  // BRAM Packet Gate + CFO derotator + Frame tagger + Optional 64-pt FFT
+  // BRAM Packet Gate + CFO derotator + Frame tagger + Async FIFO bridge to 100 MHz decoder
   wire               gate_out_valid_w;
   wire signed [15:0] gate_out_i_w;
   wire signed [15:0] gate_out_q_w;
+
+  wire               dec_wr_en_w;
+  wire        [35:0] dec_wr_data_w;
+  wire               dec_wr_full_w;
+  wire               in_fifo_rd_en_w;
+  wire        [35:0] in_fifo_rd_data_w;
+  wire               in_fifo_rd_valid_w;
+  wire               in_fifo_rd_empty_w;
+
+  wire               out_fifo_wr_en_w;
+  wire        [35:0] out_fifo_wr_data_w;
+  wire               out_fifo_wr_full_w;
+  wire               ret_rd_en_w;
+  wire        [35:0] ret_rd_data_w;
+  wire               ret_rd_valid_w;
+  wire               ret_rd_empty_w;
+
+  wire               dec_burst_done_tog_w;
+  wire               dec_strm_done_tog_w;
 
   ofdm_frame_gate #(
     .BUF_ADDR_W (10)
@@ -610,6 +670,8 @@ module user_slot_ofdm_phy (
     .cfo_comp_en           (ofdm_cfo_comp_en_r),
     .out_fft_en            (ofdm_out_fft_en_r),
     .tag_en                (ofdm_tag_en_r),
+    .dec_en                (ofdm_dec_en_r),
+    .strm_mode             (ofdm_strm_mode_r),
     .cfg_frame_samples     (lclk_frame_samples),
     .cfg_pre_samples       (lclk_pre_ltf_samples),
     .trig_lookback_samples (lookback_adj_reg),
@@ -620,6 +682,15 @@ module user_slot_ofdm_phy (
     .dphi_total_bam20      (dphi_total_reg),
     .he_rlsig_flag         (he_rlsig_flag_w),
     .lts_score             (last_lts_score_reg),
+    .dec_wr_en             (dec_wr_en_w),
+    .dec_wr_data           (dec_wr_data_w),
+    .dec_wr_full           (dec_wr_full_w),
+    .ret_rd_en             (ret_rd_en_w),
+    .ret_rd_data           (ret_rd_data_w),
+    .ret_rd_valid          (ret_rd_valid_w),
+    .ret_rd_empty          (ret_rd_empty_w),
+    .dec_burst_done_tog    (dec_burst_done_tog_w),
+    .dec_strm_done_tog     (dec_strm_done_tog_w),
     .out_valid             (gate_out_valid_w),
     .out_i                 (gate_out_i_w),
     .out_q                 (gate_out_q_w),
@@ -627,23 +698,78 @@ module user_slot_ofdm_phy (
     .gated_sample_cnt      (ofdm_out_smp_cnt_w)
   );
 
+  // Dual-clock BRAM Async FIFOs (instance names MUST match user_slot_cdc.xdc)
+  ofdm_async_fifo #(
+    .ADDR_W (10),
+    .DATA_W (36)
+  ) u_rx_to_dec_fifo (
+    .wr_clk   (l_clk),
+    .wr_rst   (l_rst_ofdm_r),
+    .wr_en    (dec_wr_en_w),
+    .wr_data  (dec_wr_data_w),
+    .wr_full  (dec_wr_full_w),
+    .rd_clk   (s_axi_aclk),
+    .rd_rst   (~s_axi_aresetn),
+    .rd_en    (in_fifo_rd_en_w),
+    .rd_data  (in_fifo_rd_data_w),
+    .rd_valid (in_fifo_rd_valid_w),
+    .rd_empty (in_fifo_rd_empty_w)
+  );
+
+  ofdm_async_fifo #(
+    .ADDR_W (10),
+    .DATA_W (36)
+  ) u_dec_to_rx_fifo (
+    .wr_clk   (s_axi_aclk),
+    .wr_rst   (~s_axi_aresetn),
+    .wr_en    (out_fifo_wr_en_w),
+    .wr_data  (out_fifo_wr_data_w),
+    .wr_full  (out_fifo_wr_full_w),
+    .rd_clk   (l_clk),
+    .rd_rst   (l_rst_ofdm_r),
+    .rd_en    (ret_rd_en_w),
+    .rd_data  (ret_rd_data_w),
+    .rd_valid (ret_rd_valid_w),
+    .rd_empty (ret_rd_empty_w)
+  );
+
+  // 100 MHz Full IEEE 802.11a/g OFDM RX Decoder + 4-slot Packet Ring Mailbox
+  ofdm_rx_decoder u_rx_decoder (
+    .clk                (s_axi_aclk),
+    .rst                (~s_axi_aresetn),
+    .dec_en             (axi_dec_en_w),
+    .out_fft_en         (axi_out_fft_en_w),
+    .strm_mode          (axi_strm_mode_w),
+    .clear_all          (axi_dec_clear_pulse_w),
+    .pkt_pop_pulse      (axi_pkt_pop_pulse_w),
+    .in_fifo_rd_en      (in_fifo_rd_en_w),
+    .in_fifo_rd_data    (in_fifo_rd_data_w),
+    .in_fifo_rd_valid   (in_fifo_rd_valid_w),
+    .in_fifo_rd_empty   (in_fifo_rd_empty_w),
+    .out_fifo_wr_en     (out_fifo_wr_en_w),
+    .out_fifo_wr_data   (out_fifo_wr_data_w),
+    .out_fifo_wr_full   (out_fifo_wr_full_w),
+    .dec_burst_done_tog (dec_burst_done_tog_w),
+    .dec_strm_done_tog  (dec_strm_done_tog_w),
+    .rd_word_addr       (axi_pkt_rd_word_addr_w),
+    .rd_word_data       (axi_pkt_rd_word_data_w),
+    .pkt_avail_cnt      (),
+    .pkt_overflow       (),
+    .cur_pkt_meta       (axi_pkt_fifo_status_w),
+    .lsig_ok_cnt        (axi_lsig_cnt_w),
+    .fcs_ok_cnt         (axi_fcs_ok_cnt_w),
+    .fcs_bad_cnt        (axi_fcs_bad_cnt_w),
+    .last_sig_info      (axi_last_sig_w)
+  );
+
   // RX output mux: bit-exact DFE/bypass when ofdm_gate_en=0; packet-gated when ofdm_gate_en=1
   always @(*) begin
-    if (ofdm_gate_en_r) begin
-      rx_out_valid_i0  = gate_out_valid_w;
-      rx_out_valid_q0  = gate_out_valid_w;
-      rx_out_enable_i0 = iq_out_ei_w;
-      rx_out_enable_q0 = iq_out_eq_w;
-      rx_out_data_i0   = gate_out_i_w;
-      rx_out_data_q0   = gate_out_q_w;
-    end else begin
-      rx_out_valid_i0  = iq_out_valid_w;
-      rx_out_valid_q0  = iq_out_valid_w;
-      rx_out_enable_i0 = iq_out_ei_w;
-      rx_out_enable_q0 = iq_out_eq_w;
-      rx_out_data_i0   = iq_out_i_w;
-      rx_out_data_q0   = iq_out_q_w;
-    end
+    rx_out_valid_i0  = ofdm_gate_en_mux_v_r ? gate_out_valid_w : iq_out_valid_w;
+    rx_out_valid_q0  = ofdm_gate_en_mux_v_r ? gate_out_valid_w : iq_out_valid_w;
+    rx_out_enable_i0 = iq_out_ei_w;
+    rx_out_enable_q0 = iq_out_eq_w;
+    rx_out_data_i0   = ofdm_gate_en_mux_i_r ? gate_out_i_w : iq_out_i_w;
+    rx_out_data_q0   = ofdm_gate_en_mux_q_r ? gate_out_q_w : iq_out_q_w;
   end
 
   // RX magnitude / peak / clip monitor (after s1 boundary register)

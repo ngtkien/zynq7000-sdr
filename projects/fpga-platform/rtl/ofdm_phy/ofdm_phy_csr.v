@@ -1,13 +1,13 @@
 `timescale 1ns/1ps
 // CDC-safe AXI4-Lite CSR slave for user_slot_ofdm_phy (base 0x43C0_0000, 4 KiB).
-// Version 3.2 (0x00030002): preserves 100% of dfe_rf v2.0 registers (0x00..0x4C)
-// and closed-loop toggle handshakes, while adding Phase C1 OFDM PHY control
-// and telemetry registers (0x50..0x70).
+// Version 4.0 (0x00040002): preserves 100% of dfe_rf v2.0 (0x00..0x4C) and
+// ofdm_phy v3.2 (0x50..0x70), while adding Phase C2 full RX decoder control/
+// status registers (0x74..0x84) and 0x800..0xFFC 1-cycle packet mailbox BRAM read.
 // AXI read/write handshakes always complete on s_axi_aclk and never stall when
 // AD9361 l_clk is stopped at 0 Hz.
 module ofdm_phy_csr #(
   parameter [31:0] MAGIC_ID = 32'h44464531, // "DFE1"
-  parameter [31:0] VERSION  = 32'h00030002  // v3.2, profile 0x02 (ofdm_phy)
+  parameter [31:0] VERSION  = 32'h00040002  // v4.0, profile 0x02 (ofdm_phy)
 ) (
   // AXI4-Lite slave interface (100 MHz CPU clock domain)
   input  wire        s_axi_aclk,
@@ -62,6 +62,8 @@ module ofdm_phy_csr #(
   (* KEEP = "TRUE", DONT_TOUCH = "TRUE" *) output reg         lclk_ofdm_tag_en,
   (* KEEP = "TRUE", DONT_TOUCH = "TRUE" *) output reg         lclk_ofdm_he_detect_en,
   (* KEEP = "TRUE", DONT_TOUCH = "TRUE" *) output reg  [1:0]  lclk_fft_size_sel,
+  (* KEEP = "TRUE", DONT_TOUCH = "TRUE" *) output reg         lclk_ofdm_dec_en,
+  (* KEEP = "TRUE", DONT_TOUCH = "TRUE" *) output reg  [1:0]  lclk_ofdm_strm_mode,
   (* KEEP = "TRUE", DONT_TOUCH = "TRUE" *) output reg  [7:0]  lclk_sc_thresh_num,
   (* KEEP = "TRUE", DONT_TOUCH = "TRUE" *) output reg  [7:0]  lclk_min_plateau,
   (* KEEP = "TRUE", DONT_TOUCH = "TRUE" *) output reg  [15:0] lclk_pwr_floor,
@@ -92,7 +94,21 @@ module ofdm_phy_csr #(
   input  wire [31:0] lclk_ofdm_lts_cnt,
   input  wire [31:0] lclk_ofdm_he_cnt,
   input  wire signed [19:0] lclk_last_cfo_bam20,
-  input  wire [31:0] lclk_ofdm_out_smp_cnt
+  input  wire [31:0] lclk_ofdm_out_smp_cnt,
+
+  // Phase C2 RX decoder control & telemetry in s_axi_aclk domain
+  output wire        axi_dec_en,
+  output wire        axi_out_fft_en,
+  output wire [1:0]  axi_strm_mode,
+  output reg         axi_dec_clear_pulse,
+  output reg         axi_pkt_pop_pulse,
+  input  wire [31:0] axi_lsig_cnt,
+  input  wire [31:0] axi_fcs_ok_cnt,
+  input  wire [31:0] axi_fcs_bad_cnt,
+  input  wire [31:0] axi_last_sig,
+  input  wire [31:0] axi_pkt_fifo_status,
+  output reg  [8:0]  axi_pkt_rd_word_addr,
+  input  wire [31:0] axi_pkt_rd_word_data
 );
 
   localparam [31:0] CTRL_DEFAULT           = 32'h00000083; // RX_BYPASS=1, TX_BYPASS=1, DC_SHIFT=8
@@ -102,7 +118,7 @@ module ofdm_phy_csr #(
   localparam [31:0] IQ_GAIN_Q_DEFAULT      = 32'h00004000; // gain_q=1.0 (+16384)
   localparam [31:0] TX_RAMP_STEP_DEFAULT   = 32'h00000100; // 256 -> 64-sample ramp
 
-  localparam [31:0] OFDM_CTRL_DEFAULT      = 32'h00000001; // ofdm_mon_en=1, gate_en=0
+  localparam [31:0] OFDM_CTRL_DEFAULT      = 32'h00000101; // ofdm_mon_en=1, gate_en=0, dec_en=1
   localparam [31:0] OFDM_THRESH_DEFAULT    = 32'h0040100B; // pwr_floor=64, min_plateau=16, sc_thresh_num=11
   localparam [31:0] OFDM_FRAME_CFG_DEFAULT = 32'h00A00320; // pre_ltf_samples=160, frame_samples=800
 
@@ -144,6 +160,8 @@ module ofdm_phy_csr #(
   reg        cfg_hold_ofdm_tag_en;
   reg        cfg_hold_ofdm_he_detect_en;
   reg [1:0]  cfg_hold_fft_size_sel;
+  reg        cfg_hold_ofdm_dec_en;
+  reg [1:0]  cfg_hold_ofdm_strm_mode;
   reg [7:0]  cfg_hold_sc_thresh_num;
   reg [7:0]  cfg_hold_min_plateau;
   reg [15:0] cfg_hold_pwr_floor;
@@ -211,6 +229,12 @@ module ofdm_phy_csr #(
 
   wire axi_wr_fire = aw_seen && w_seen && ~s_axi_bvalid;
 
+  reg        bram_rd_wait;
+
+  assign axi_dec_en     = reg_ofdm_ctrl[8];
+  assign axi_out_fft_en = reg_ofdm_ctrl[3];
+  assign axi_strm_mode  = reg_ofdm_ctrl[10:9];
+
   // Write channel + closed-loop config/clear CDC launcher
   always @(posedge s_axi_aclk) begin
     if (!s_axi_aresetn) begin
@@ -259,6 +283,8 @@ module ofdm_phy_csr #(
       cfg_hold_ofdm_tag_en      <= OFDM_CTRL_DEFAULT[4];
       cfg_hold_ofdm_he_detect_en <= OFDM_CTRL_DEFAULT[5];
       cfg_hold_fft_size_sel     <= OFDM_CTRL_DEFAULT[7:6];
+      cfg_hold_ofdm_dec_en      <= OFDM_CTRL_DEFAULT[8];
+      cfg_hold_ofdm_strm_mode   <= OFDM_CTRL_DEFAULT[10:9];
       cfg_hold_sc_thresh_num    <= OFDM_THRESH_DEFAULT[7:0];
       cfg_hold_min_plateau      <= OFDM_THRESH_DEFAULT[15:8];
       cfg_hold_pwr_floor        <= OFDM_THRESH_DEFAULT[31:16];
@@ -274,7 +300,12 @@ module ofdm_phy_csr #(
       clr_req_tog_reg           <= 1'b0;
       clr_ack_sync1_reg         <= 1'b0;
       clr_ack_sync2_reg         <= 1'b0;
+      axi_dec_clear_pulse       <= 1'b0;
+      axi_pkt_pop_pulse         <= 1'b0;
     end else begin
+      axi_dec_clear_pulse       <= 1'b0;
+      axi_pkt_pop_pulse         <= 1'b0;
+
       // Closed-loop ack synchronizers from l_clk
       cfg_ack_sync1_reg <= cfg_ack_tog_reg;
       cfg_ack_sync2_reg <= cfg_ack_sync1_reg;
@@ -306,55 +337,63 @@ module ofdm_phy_csr #(
         s_axi_bvalid <= 1'b1;
         s_axi_bresp  <= 2'b00; // OKAY
 
-        case (axi_awaddr_latched[7:2])
-          6'h02: begin // 0x08 SCRATCH
-            reg_scratch <= apply_wstrb(reg_scratch, wdata_latched, wstrb_latched);
-          end
-          6'h03: begin // 0x0C CTRL
-            reg_ctrl      <= apply_wstrb(reg_ctrl, wdata_latched, wstrb_latched) & 32'h00000FFF;
-            cfg_dirty_reg <= 1'b1;
-          end
-          6'h04: begin // 0x10 TX_CLIP_THRESH
-            reg_tx_clip_thresh <= apply_wstrb(reg_tx_clip_thresh, wdata_latched, wstrb_latched) & 32'h00007FFF;
-            cfg_dirty_reg      <= 1'b1;
-          end
-          6'h05: begin // 0x14 RX_CLIP_THRESH
-            reg_rx_clip_thresh <= apply_wstrb(reg_rx_clip_thresh, wdata_latched, wstrb_latched) & 32'h000007FF;
-            cfg_dirty_reg      <= 1'b1;
-          end
-          6'h06: begin // 0x18 STAT_CTRL (W1T clear)
-            if (wstrb_latched[0] && wdata_latched[0]) begin
-              clr_dirty_reg <= 1'b1;
+        if (axi_awaddr_latched[11:8] == 4'h0) begin
+          case (axi_awaddr_latched[7:2])
+            6'h02: begin // 0x08 SCRATCH
+              reg_scratch <= apply_wstrb(reg_scratch, wdata_latched, wstrb_latched);
             end
-          end
-          6'h11: begin // 0x44 RX_IQ_GAIN_PHS
-            reg_rx_iq_gain_phs <= apply_wstrb(reg_rx_iq_gain_phs, wdata_latched, wstrb_latched);
-            cfg_dirty_reg      <= 1'b1;
-          end
-          6'h12: begin // 0x48 RX_IQ_GAIN_Q
-            reg_rx_iq_gain_q <= apply_wstrb(reg_rx_iq_gain_q, wdata_latched, wstrb_latched) & 32'h0000FFFF;
-            cfg_dirty_reg    <= 1'b1;
-          end
-          6'h13: begin // 0x4C TX_RAMP_STEP
-            reg_tx_ramp_step <= apply_wstrb(reg_tx_ramp_step, wdata_latched, wstrb_latched) & 32'h0000FFFF;
-            cfg_dirty_reg    <= 1'b1;
-          end
-          6'h14: begin // 0x50 OFDM_CTRL
-            reg_ofdm_ctrl <= apply_wstrb(reg_ofdm_ctrl, wdata_latched, wstrb_latched) & 32'h000000FF;
-            cfg_dirty_reg <= 1'b1;
-          end
-          6'h15: begin // 0x54 OFDM_THRESH
-            reg_ofdm_thresh <= apply_wstrb(reg_ofdm_thresh, wdata_latched, wstrb_latched);
-            cfg_dirty_reg   <= 1'b1;
-          end
-          6'h16: begin // 0x58 OFDM_FRAME_CFG
-            reg_ofdm_frame_cfg <= apply_wstrb(reg_ofdm_frame_cfg, wdata_latched, wstrb_latched) & 32'h03FFFFFF;
-            cfg_dirty_reg      <= 1'b1;
-          end
-          default: begin
-            // Ignore writes to RO or unmapped offsets cleanly
-          end
-        endcase
+            6'h03: begin // 0x0C CTRL
+              reg_ctrl      <= apply_wstrb(reg_ctrl, wdata_latched, wstrb_latched) & 32'h00000FFF;
+              cfg_dirty_reg <= 1'b1;
+            end
+            6'h04: begin // 0x10 TX_CLIP_THRESH
+              reg_tx_clip_thresh <= apply_wstrb(reg_tx_clip_thresh, wdata_latched, wstrb_latched) & 32'h00007FFF;
+              cfg_dirty_reg      <= 1'b1;
+            end
+            6'h05: begin // 0x14 RX_CLIP_THRESH
+              reg_rx_clip_thresh <= apply_wstrb(reg_rx_clip_thresh, wdata_latched, wstrb_latched) & 32'h000007FF;
+              cfg_dirty_reg      <= 1'b1;
+            end
+            6'h06: begin // 0x18 STAT_CTRL (W1T clear)
+              if (wstrb_latched[0] && wdata_latched[0]) begin
+                clr_dirty_reg       <= 1'b1;
+                axi_dec_clear_pulse <= 1'b1;
+              end
+            end
+            6'h11: begin // 0x44 RX_IQ_GAIN_PHS
+              reg_rx_iq_gain_phs <= apply_wstrb(reg_rx_iq_gain_phs, wdata_latched, wstrb_latched);
+              cfg_dirty_reg      <= 1'b1;
+            end
+            6'h12: begin // 0x48 RX_IQ_GAIN_Q
+              reg_rx_iq_gain_q <= apply_wstrb(reg_rx_iq_gain_q, wdata_latched, wstrb_latched) & 32'h0000FFFF;
+              cfg_dirty_reg    <= 1'b1;
+            end
+            6'h13: begin // 0x4C TX_RAMP_STEP
+              reg_tx_ramp_step <= apply_wstrb(reg_tx_ramp_step, wdata_latched, wstrb_latched) & 32'h0000FFFF;
+              cfg_dirty_reg    <= 1'b1;
+            end
+            6'h14: begin // 0x50 OFDM_CTRL
+              reg_ofdm_ctrl <= apply_wstrb(reg_ofdm_ctrl, wdata_latched, wstrb_latched) & 32'h000007FF;
+              cfg_dirty_reg <= 1'b1;
+            end
+            6'h15: begin // 0x54 OFDM_THRESH
+              reg_ofdm_thresh <= apply_wstrb(reg_ofdm_thresh, wdata_latched, wstrb_latched);
+              cfg_dirty_reg   <= 1'b1;
+            end
+            6'h16: begin // 0x58 OFDM_FRAME_CFG
+              reg_ofdm_frame_cfg <= apply_wstrb(reg_ofdm_frame_cfg, wdata_latched, wstrb_latched) & 32'h03FFFFFF;
+              cfg_dirty_reg      <= 1'b1;
+            end
+            6'h21: begin // 0x84 OFDM_PKT_FIFO_STATUS (W1P bit0 pkt_pop_pulse)
+              if (wstrb_latched[0] && wdata_latched[0]) begin
+                axi_pkt_pop_pulse <= 1'b1;
+              end
+            end
+            default: begin
+              // Ignore writes to RO or unmapped offsets cleanly
+            end
+          endcase
+        end
       end else begin
         if (s_axi_bvalid && s_axi_bready) begin
           s_axi_bvalid <= 1'b0;
@@ -386,6 +425,8 @@ module ofdm_phy_csr #(
           cfg_hold_ofdm_tag_en       <= reg_ofdm_ctrl[4];
           cfg_hold_ofdm_he_detect_en <= reg_ofdm_ctrl[5];
           cfg_hold_fft_size_sel      <= reg_ofdm_ctrl[7:6];
+          cfg_hold_ofdm_dec_en       <= reg_ofdm_ctrl[8];
+          cfg_hold_ofdm_strm_mode    <= reg_ofdm_ctrl[10:9];
           cfg_hold_sc_thresh_num     <= reg_ofdm_thresh[7:0];
           cfg_hold_min_plateau       <= reg_ofdm_thresh[15:8];
           cfg_hold_pwr_floor         <= reg_ofdm_thresh[31:16];
@@ -405,54 +446,75 @@ module ofdm_phy_csr #(
     end
   end
 
-  // Read channel handling
+  // Read channel handling (0x00..0xFF CSRs + 0x800..0xFFC 1-cycle packet BRAM)
   always @(posedge s_axi_aclk) begin
     if (!s_axi_aresetn) begin
-      s_axi_arready <= 1'b0;
-      s_axi_rvalid  <= 1'b0;
-      s_axi_rresp   <= 2'b00;
-      s_axi_rdata   <= 32'd0;
+      s_axi_arready        <= 1'b0;
+      s_axi_rvalid         <= 1'b0;
+      s_axi_rresp          <= 2'b00;
+      s_axi_rdata          <= 32'd0;
+      axi_pkt_rd_word_addr <= 9'd0;
+      bram_rd_wait         <= 1'b0;
     end else begin
-      if (~s_axi_arready && s_axi_arvalid && ~s_axi_rvalid) begin
-        s_axi_arready <= 1'b1;
+      if (~s_axi_arready && s_axi_arvalid && ~s_axi_rvalid && ~bram_rd_wait) begin
+        s_axi_arready        <= 1'b1;
+        axi_pkt_rd_word_addr <= s_axi_araddr[10:2];
       end else begin
         s_axi_arready <= 1'b0;
       end
 
-      if (s_axi_arready && s_axi_arvalid && ~s_axi_rvalid) begin
+      if (bram_rd_wait) begin
+        bram_rd_wait <= 1'b0;
         s_axi_rvalid <= 1'b1;
         s_axi_rresp  <= 2'b00;
-        case (s_axi_araddr[7:2])
-          6'h00:   s_axi_rdata <= MAGIC_ID;
-          6'h01:   s_axi_rdata <= VERSION;
-          6'h02:   s_axi_rdata <= reg_scratch;
-          6'h03:   s_axi_rdata <= reg_ctrl;
-          6'h04:   s_axi_rdata <= reg_tx_clip_thresh;
-          6'h05:   s_axi_rdata <= reg_rx_clip_thresh;
-          6'h07:   s_axi_rdata <= {21'd0, reg_ctrl[11:8], cfg_busy_w, axi_snap_tog_vis, reg_ctrl[3:0], axi_lclk_alive};
-          6'h08:   s_axi_rdata <= axi_stat_rx_peak;
-          6'h09:   s_axi_rdata <= axi_stat_rx_clip_cnt;
-          6'h0A:   s_axi_rdata <= axi_stat_tx_peak;
-          6'h0B:   s_axi_rdata <= axi_stat_tx_clip_cnt;
-          6'h0C:   s_axi_rdata <= axi_stat_rx_dc_est;
-          6'h0D:   s_axi_rdata <= axi_stat_rx_sample_cnt;
-          6'h0E:   s_axi_rdata <= axi_stat_tx_sample_cnt;
-          6'h0F:   s_axi_rdata <= axi_stat_rx_pwr_avg;
-          6'h10:   s_axi_rdata <= axi_stat_tx_pwr_avg;
-          6'h11:   s_axi_rdata <= reg_rx_iq_gain_phs;
-          6'h12:   s_axi_rdata <= reg_rx_iq_gain_q;
-          6'h13:   s_axi_rdata <= reg_tx_ramp_step;
-          6'h14:   s_axi_rdata <= reg_ofdm_ctrl;
-          6'h15:   s_axi_rdata <= reg_ofdm_thresh;
-          6'h16:   s_axi_rdata <= reg_ofdm_frame_cfg;
-          6'h17:   s_axi_rdata <= axi_stat_ofdm_status;
-          6'h18:   s_axi_rdata <= axi_stat_ofdm_stf_cnt;
-          6'h19:   s_axi_rdata <= axi_stat_ofdm_lts_cnt;
-          6'h1A:   s_axi_rdata <= axi_stat_ofdm_he_cnt;
-          6'h1B:   s_axi_rdata <= axi_stat_ofdm_last_cfo;
-          6'h1C:   s_axi_rdata <= axi_stat_ofdm_out_smp_cnt;
-          default: s_axi_rdata <= 32'd0;
-        endcase
+        s_axi_rdata  <= axi_pkt_rd_word_data;
+      end else if (s_axi_arready && s_axi_arvalid && ~s_axi_rvalid) begin
+        if (s_axi_araddr[11]) begin
+          bram_rd_wait <= 1'b1;
+        end else begin
+          s_axi_rvalid <= 1'b1;
+          s_axi_rresp  <= 2'b00;
+          if (s_axi_araddr[10:8] != 3'd0) begin
+            s_axi_rdata <= 32'd0;
+          end else begin
+            case (s_axi_araddr[7:2])
+              6'h00:   s_axi_rdata <= MAGIC_ID;
+              6'h01:   s_axi_rdata <= VERSION;
+              6'h02:   s_axi_rdata <= reg_scratch;
+              6'h03:   s_axi_rdata <= reg_ctrl;
+              6'h04:   s_axi_rdata <= reg_tx_clip_thresh;
+              6'h05:   s_axi_rdata <= reg_rx_clip_thresh;
+              6'h07:   s_axi_rdata <= {21'd0, reg_ctrl[11:8], cfg_busy_w, axi_snap_tog_vis, reg_ctrl[3:0], axi_lclk_alive};
+              6'h08:   s_axi_rdata <= axi_stat_rx_peak;
+              6'h09:   s_axi_rdata <= axi_stat_rx_clip_cnt;
+              6'h0A:   s_axi_rdata <= axi_stat_tx_peak;
+              6'h0B:   s_axi_rdata <= axi_stat_tx_clip_cnt;
+              6'h0C:   s_axi_rdata <= axi_stat_rx_dc_est;
+              6'h0D:   s_axi_rdata <= axi_stat_rx_sample_cnt;
+              6'h0E:   s_axi_rdata <= axi_stat_tx_sample_cnt;
+              6'h0F:   s_axi_rdata <= axi_stat_rx_pwr_avg;
+              6'h10:   s_axi_rdata <= axi_stat_tx_pwr_avg;
+              6'h11:   s_axi_rdata <= reg_rx_iq_gain_phs;
+              6'h12:   s_axi_rdata <= reg_rx_iq_gain_q;
+              6'h13:   s_axi_rdata <= reg_tx_ramp_step;
+              6'h14:   s_axi_rdata <= reg_ofdm_ctrl;
+              6'h15:   s_axi_rdata <= reg_ofdm_thresh;
+              6'h16:   s_axi_rdata <= reg_ofdm_frame_cfg;
+              6'h17:   s_axi_rdata <= axi_stat_ofdm_status;
+              6'h18:   s_axi_rdata <= axi_stat_ofdm_stf_cnt;
+              6'h19:   s_axi_rdata <= axi_stat_ofdm_lts_cnt;
+              6'h1A:   s_axi_rdata <= axi_stat_ofdm_he_cnt;
+              6'h1B:   s_axi_rdata <= axi_stat_ofdm_last_cfo;
+              6'h1C:   s_axi_rdata <= axi_stat_ofdm_out_smp_cnt;
+              6'h1D:   s_axi_rdata <= axi_lsig_cnt;
+              6'h1E:   s_axi_rdata <= axi_fcs_ok_cnt;
+              6'h1F:   s_axi_rdata <= axi_fcs_bad_cnt;
+              6'h20:   s_axi_rdata <= axi_last_sig;
+              6'h21:   s_axi_rdata <= axi_pkt_fifo_status;
+              default: s_axi_rdata <= 32'd0;
+            endcase
+          end
+        end
       end else if (s_axi_rvalid && s_axi_rready) begin
         s_axi_rvalid <= 1'b0;
       end
@@ -518,6 +580,8 @@ module ofdm_phy_csr #(
       lclk_ofdm_tag_en          <= OFDM_CTRL_DEFAULT[4];
       lclk_ofdm_he_detect_en    <= OFDM_CTRL_DEFAULT[5];
       lclk_fft_size_sel         <= OFDM_CTRL_DEFAULT[7:6];
+      lclk_ofdm_dec_en          <= OFDM_CTRL_DEFAULT[8];
+      lclk_ofdm_strm_mode       <= OFDM_CTRL_DEFAULT[10:9];
       lclk_sc_thresh_num        <= OFDM_THRESH_DEFAULT[7:0];
       lclk_min_plateau          <= OFDM_THRESH_DEFAULT[15:8];
       lclk_pwr_floor            <= OFDM_THRESH_DEFAULT[31:16];
@@ -575,6 +639,8 @@ module ofdm_phy_csr #(
         lclk_ofdm_tag_en       <= cfg_hold_ofdm_tag_en;
         lclk_ofdm_he_detect_en <= cfg_hold_ofdm_he_detect_en;
         lclk_fft_size_sel      <= cfg_hold_fft_size_sel;
+        lclk_ofdm_dec_en       <= cfg_hold_ofdm_dec_en;
+        lclk_ofdm_strm_mode    <= cfg_hold_ofdm_strm_mode;
         lclk_sc_thresh_num     <= cfg_hold_sc_thresh_num;
         lclk_min_plateau       <= cfg_hold_min_plateau;
         lclk_pwr_floor         <= cfg_hold_pwr_floor;

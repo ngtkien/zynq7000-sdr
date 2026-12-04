@@ -330,10 +330,16 @@ if {$fpga_profile eq "dfe_rf"} {
     [file join $_slot_dir dfe_iq_comp.v] \
     [file join $_slot_dir dfe_tx_cfr_ramp.v] \
     [file join $_slot_dir dfe_pwr_meter.v] \
+    [file join $_ofdm_dir ofdm_async_fifo.v] \
     [file join $_ofdm_dir ofdm_stf_sync.v] \
     [file join $_ofdm_dir ofdm_cordic20.v] \
     [file join $_ofdm_dir ofdm_lts_corr.v] \
     [file join $_ofdm_dir ofdm_fft_sdf.v] \
+    [file join $_ofdm_dir ofdm_chan_eq.v] \
+    [file join $_ofdm_dir ofdm_demap_deint.v] \
+    [file join $_ofdm_dir ofdm_viterbi_k7.v] \
+    [file join $_ofdm_dir ofdm_descram_fcs.v] \
+    [file join $_ofdm_dir ofdm_rx_decoder.v] \
     [file join $_ofdm_dir ofdm_frame_gate.v] \
     [file join $_ofdm_dir ofdm_phy_csr.v] \
     [file join $_ofdm_dir user_slot_ofdm_phy.v]]

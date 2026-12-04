@@ -1,14 +1,15 @@
 `timescale 1ns/1ps
-// Packet-gated BRAM ring buffer, CFO derotator, frame tagger, and optional
-// CP-stripping 64-pt R2^2SDF FFT feeder on l_clk.
+// Packet-gated BRAM ring buffer, CFO derotator, frame tagger, and 100 MHz
+// decoder async-FIFO bridge on l_clk.
 //
-// Pipeline & timing optimizations for 250 MHz (4.0 ns) closure:
-//   - Local shadow registers for quasi-static CSR config inputs (cfg_frame_r,
-//     cfg_pre_r, total_iq_r) isolate DONT_TOUCH CSR FFs and precompute sums.
-//   - 2-stage rd_ptr initialization (ST_PREP1 -> ST_PREP2) splits the 3-input
-//     subtraction across two clock cycles.
-//   - Double-registered BRAM read (bram_rd_word -> bram_rd_word_d2) enables
-//     BRAM output register (DOB_REG=1) packing before ofdm_cordic20 Stage 0.
+// Phase C2 (v4.0) architecture:
+//   - Removes the duplicate 250 MHz u_gate_fft from l_clk (freeing critical path).
+//   - Preserves out_fft_en=0, strm_mode=00 gated raw IQ + 0x07A5 tag bit-exactly.
+//   - Pushes CFO-derotated bursts (starting strictly at T1[0], independent of
+//     cfg_pre_samples) into u_rx_to_dec_fifo (l_clk -> s_axi_aclk) whenever
+//     dec_en=1 (both passive and gated modes) or out_fft_en/strm_mode!=0.
+//   - Paces return words from u_dec_to_rx_fifo (s_axi_aclk -> l_clk) at in_valid
+//     when gate_en=1 and (out_fft_en || strm_mode!=0).
 module ofdm_frame_gate #(
   parameter integer BUF_ADDR_W = 10
 ) (
@@ -19,6 +20,8 @@ module ofdm_frame_gate #(
   input  wire               cfo_comp_en,
   input  wire               out_fft_en,
   input  wire               tag_en,
+  input  wire               dec_en,
+  input  wire        [1:0]  strm_mode,
   input  wire        [15:0] cfg_frame_samples,
   input  wire        [9:0]  cfg_pre_samples,
   input  wire        [9:0]  trig_lookback_samples,
@@ -29,6 +32,22 @@ module ofdm_frame_gate #(
   input  wire signed [19:0] dphi_total_bam20,
   input  wire               he_rlsig_flag,
   input  wire        [15:0] lts_score,
+
+  // Async FIFO bridge to 100 MHz ofdm_rx_decoder (l_clk -> s_axi_aclk)
+  output reg                dec_wr_en,
+  output reg         [35:0] dec_wr_data,
+  input  wire               dec_wr_full,
+
+  // Async FIFO bridge from 100 MHz ofdm_rx_decoder (s_axi_aclk -> l_clk)
+  output wire               ret_rd_en,
+  input  wire        [35:0] ret_rd_data,
+  input  wire               ret_rd_valid,
+  input  wire               ret_rd_empty,
+
+  // Decoder burst/stream completion toggles from s_axi_aclk domain
+  input  wire               dec_burst_done_tog,
+  input  wire               dec_strm_done_tog,
+
   output reg                out_valid,
   output reg  signed [15:0] out_i,
   output reg  signed [15:0] out_q,
@@ -45,6 +64,8 @@ module ofdm_frame_gate #(
   localparam [2:0] ST_DRAIN     = 3'd4;
   localparam [2:0] ST_WAIT_TAIL = 3'd5;
 
+  localparam [16:0] DEC_MAX_SAMPLES = 17'd56000;
+
   // -------------------------------------------------------------------------
   // 1. Local config shadows (breaks DONT_TOUCH CSR fanout + precomputes sum)
   // -------------------------------------------------------------------------
@@ -52,6 +73,9 @@ module ofdm_frame_gate #(
   reg        cfo_comp_en_r;
   reg        out_fft_en_r;
   reg        tag_en_r;
+  reg        dec_en_r;
+  reg [1:0]  strm_mode_r;
+  reg        ret_stream_r;
   reg [15:0] cfg_frame_r;
   reg [9:0]  cfg_pre_r;
   reg [16:0] total_iq_r;
@@ -63,6 +87,9 @@ module ofdm_frame_gate #(
       cfo_comp_en_r <= 1'b0;
       out_fft_en_r  <= 1'b0;
       tag_en_r      <= 1'b0;
+      dec_en_r      <= 1'b0;
+      strm_mode_r   <= 2'b00;
+      ret_stream_r  <= 1'b0;
       cfg_frame_r   <= 16'd0;
       cfg_pre_r     <= 10'd0;
       total_iq_r    <= 17'd0;
@@ -72,6 +99,9 @@ module ofdm_frame_gate #(
       cfo_comp_en_r <= cfo_comp_en;
       out_fft_en_r  <= out_fft_en;
       tag_en_r      <= tag_en;
+      dec_en_r      <= dec_en;
+      strm_mode_r   <= strm_mode;
+      ret_stream_r  <= gate_en_r && (out_fft_en_r || (strm_mode_r != 2'b00));
       cfg_frame_r   <= cfg_frame_samples;
       cfg_pre_r     <= cfg_pre_samples;
       total_iq_r    <= {1'b0, cfg_frame_r} + {7'd0, cfg_pre_r};
@@ -80,7 +110,20 @@ module ofdm_frame_gate #(
   end
 
   // -------------------------------------------------------------------------
-  // 2. 1024-deep dual-port BRAM ring buffer + 2-stage registered read output
+  // 2. 2-FF CDC synchronizers for decoder completion toggles (s_axi_aclk -> l_clk)
+  // -------------------------------------------------------------------------
+  (* ASYNC_REG = "TRUE" *) reg dec_burst_done_sync1_reg;
+  (* ASYNC_REG = "TRUE" *) reg dec_burst_done_sync2_reg;
+  (* ASYNC_REG = "TRUE" *) reg dec_strm_done_sync1_reg;
+  (* ASYNC_REG = "TRUE" *) reg dec_strm_done_sync2_reg;
+
+  reg dec_burst_done_prev_r;
+  reg dec_strm_done_prev_r;
+  reg dec_burst_done_seen;
+  reg dec_strm_done_seen;
+
+  // -------------------------------------------------------------------------
+  // 3. 1024-deep dual-port BRAM ring buffer + 2-stage registered read output
   // -------------------------------------------------------------------------
   (* ram_style = "block" *) reg [23:0] ring_bram [0:BUF_DEPTH-1];
   reg [BUF_ADDR_W-1:0] wr_ptr;
@@ -97,13 +140,24 @@ module ofdm_frame_gate #(
   end
 
   // -------------------------------------------------------------------------
-  // 3. Drain FSM, frame metadata latch, and 4-word frame tag generator
+  // 4. Drain FSM, frame metadata latch, and 4-word frame tag generator
   // -------------------------------------------------------------------------
   reg [2:0]            state;
   reg [1:0]            tag_idx;
-  reg [16:0]           bram_rem;
-  reg [16:0]           rot_out_rem;
+  reg [16:0]           iq_bram_rem;
+  reg [16:0]           iq_rot_rem;
+  reg [16:0]           dec_bram_rem;
   reg [16:0]           pre_out_rem;
+  reg [5:0]            inflight_cnt;
+  reg                  inflight_zero_r;
+  reg                  inflight_one_r;
+  reg                  iq_bram_zero_r;
+  reg                  iq_bram_le1_r;
+  reg                  dec_bram_zero_r;
+  reg                  dec_bram_le1_r;
+  reg                  iq_rot_zero_r;
+  reg                  pre_out_zero_r;
+  reg                  state_wait_tail_r;
 
   reg [BUF_ADDR_W-1:0] wr_ptr_snap;
   reg [9:0]            lookback_snap;
@@ -113,9 +167,17 @@ module ofdm_frame_gate #(
   reg signed [19:0]    neg_dphi_latched;
   reg        [15:0]    score_latched;
   reg                  he_latched;
+  reg                  gate_en_latched;
   reg                  cfo_en_latched;
-  reg                  fft_en_latched;
+  reg                  out_fft_en_latched;
+  reg        [1:0]     strm_mode_latched;
   reg                  tag_en_latched;
+  reg                  iq_active_latched;
+  reg                  ret_active_latched;
+  reg                  dec_active_latched;
+  reg                  dec_first_sent;
+  reg                  dec_last_sent;
+  reg                  dec_abort_r;
   reg        [15:0]    cfg_frame_latched;
   reg        [9:0]     cfg_pre_latched;
   reg        [15:0]    frame_seq_cnt;
@@ -131,7 +193,7 @@ module ofdm_frame_gate #(
   assign gate_busy = (state != ST_IDLE);
 
   // -------------------------------------------------------------------------
-  // 4. Dedicated CFO derotator (ofdm_cordic20)
+  // 5. Dedicated CFO derotator (ofdm_cordic20)
   // -------------------------------------------------------------------------
   wire               cordic_rot_valid;
   wire signed [11:0] cordic_rot_i;
@@ -157,205 +219,225 @@ module ofdm_frame_gate #(
   );
 
   // -------------------------------------------------------------------------
-  // 5. Optional CP-strip + 64-pt R2^2SDF FFT + 256-entry in_valid rate FIFO
+  // 6. Output registers & return-FIFO pacing at in_valid
   // -------------------------------------------------------------------------
-  reg        [6:0]  sym_smp_cnt;
-  reg               fft_sym_open;
-  reg               fft_in_valid_r;
-  reg               fft_sym_start_r;
-  reg signed [15:0] fft_in_i_r;
-  reg signed [15:0] fft_in_q_r;
-  reg        [15:0] fft_syms_sent;
-
-  wire               fft_out_valid;
-  wire               fft_out_sym_first;
-  wire        [5:0]  fft_out_bin_idx;
-  wire signed [15:0] fft_out_i;
-  wire signed [15:0] fft_out_q;
-
-  ofdm_fft_sdf #(
-    .LOG2_N (6),
-    .WIDTH  (16)
-  ) u_gate_fft (
-    .clk           (clk),
-    .rst           (rst),
-    .sym_start     (fft_sym_start_r),
-    .in_valid      (fft_in_valid_r),
-    .in_i          (fft_in_i_r),
-    .in_q          (fft_in_q_r),
-    .out_valid     (fft_out_valid),
-    .out_sym_first (fft_out_sym_first),
-    .out_bin_idx   (fft_out_bin_idx),
-    .out_i         (fft_out_i),
-    .out_q         (fft_out_q)
-  );
-
-  (* ram_style = "distributed" *) reg [31:0] fft_out_fifo [0:255];
-  reg  [7:0]  fft_fifo_wr_ptr;
-  reg  [7:0]  fft_fifo_rd_ptr;
-  reg  [8:0]  fft_fifo_count;
-  reg         fft_fifo_nonempty_r;
-  reg         fft_fifo_notfull_r;
-  reg         fft_drain_en_r;
-  reg  [21:0] fft_bins_emitted;
-  reg         fft_bins_done_r;
-
-  wire fft_fifo_wr_en  = fft_en_latched && fft_out_valid && fft_fifo_notfull_r;
-  wire fft_fifo_pop_en = fft_drain_en_r && in_valid && fft_fifo_nonempty_r;
-
-  wire [31:0] fft_fifo_rd_word = fft_out_fifo[fft_fifo_rd_ptr];
-
-  always @(posedge clk) begin
-    if (fft_fifo_wr_en) begin
-      fft_out_fifo[fft_fifo_wr_ptr] <= {fft_out_i, fft_out_q};
-    end
-  end
-
-  // Direct IQ output registers (when out_fft_en == 0)
+  reg               ret_drain_en_r;
   reg               iq_out_v_r;
   reg signed [15:0] iq_out_i_r;
   reg signed [15:0] iq_out_q_r;
 
-  // FFT output registers (when out_fft_en == 1)
-  reg               fft_drain_v_r;
-  reg signed [15:0] fft_drain_i_r;
-  reg signed [15:0] fft_drain_q_r;
+  reg               ret_drain_v_r;
+  reg signed [15:0] ret_drain_i_r;
+  reg signed [15:0] ret_drain_q_r;
 
-  wire [21:0] fft_bins_expected = {fft_syms_sent, 6'b000000};
+  assign ret_rd_en = ret_drain_en_r && in_valid && !ret_rd_empty;
+
+  wire need_iq_read_w  = iq_active_latched && !iq_bram_zero_r;
+  wire need_dec_read_w = dec_active_latched && !dec_burst_done_seen && !dec_bram_zero_r && !dec_abort_r;
+  wire active_en_w     = gate_en_r || dec_en_r;
+  wire issue_bram_rd_w = active_en_w && !dec_abort_r && (state == ST_DRAIN) && in_valid && (need_iq_read_w || need_dec_read_w);
+
+  reg [5:0] inflight_next_w;
+  always @(*) begin
+    case ({issue_bram_rd_w, cordic_rot_valid})
+      2'b10:   inflight_next_w = inflight_cnt + 6'd1;
+      2'b01:   inflight_next_w = (inflight_cnt != 6'd0) ? (inflight_cnt - 6'd1) : 6'd0;
+      default: inflight_next_w = inflight_cnt;
+    endcase
+  end
+
+  wire is_last_cordic_w = dec_burst_done_seen || (state_wait_tail_r && inflight_one_r);
 
   // -------------------------------------------------------------------------
-  // 6. Main control and output mux
+  // 7. Main control, async-FIFO push/pop, and output mux
   // -------------------------------------------------------------------------
   always @(posedge clk) begin
     if (rst) begin
-      wr_ptr              <= {BUF_ADDR_W{1'b0}};
-      rd_ptr              <= {BUF_ADDR_W{1'b0}};
-      wr_ptr_snap         <= {BUF_ADDR_W{1'b0}};
-      lookback_snap       <= 10'd0;
-      rd_ptr_p1           <= {BUF_ADDR_W{1'b0}};
-      state               <= ST_IDLE;
-      tag_idx             <= 2'd0;
-      bram_rem            <= 17'd0;
-      rot_out_rem         <= 17'd0;
-      pre_out_rem         <= 17'd0;
-      dphi_raw_latched    <= 20'sd0;
-      neg_dphi_latched    <= 20'sd0;
-      score_latched       <= 16'd0;
-      he_latched          <= 1'b0;
-      cfo_en_latched      <= 1'b0;
-      fft_en_latched      <= 1'b0;
-      tag_en_latched      <= 1'b0;
-      cfg_frame_latched   <= 16'd0;
-      cfg_pre_latched     <= 10'd0;
-      frame_seq_cnt       <= 16'd0;
-      nco_load_r          <= 1'b0;
-      bram_rd_en_d1       <= 1'b0;
-      bram_rd_en_d2       <= 1'b0;
-      tag_out_v_r         <= 1'b0;
-      tag_out_i_r         <= 16'sd0;
-      tag_out_q_r         <= 16'sd0;
-      sym_smp_cnt         <= 7'd0;
-      fft_sym_open        <= 1'b0;
-      fft_in_valid_r      <= 1'b0;
-      fft_sym_start_r     <= 1'b0;
-      fft_in_i_r          <= 16'sd0;
-      fft_in_q_r          <= 16'sd0;
-      fft_syms_sent       <= 16'd0;
-      fft_fifo_wr_ptr     <= 8'd0;
-      fft_fifo_rd_ptr     <= 8'd0;
-      fft_fifo_count      <= 9'd0;
-      fft_fifo_nonempty_r <= 1'b0;
-      fft_fifo_notfull_r  <= 1'b1;
-      fft_drain_en_r      <= 1'b0;
-      fft_bins_emitted    <= 22'd0;
-      fft_bins_done_r     <= 1'b1;
-      iq_out_v_r          <= 1'b0;
-      iq_out_i_r          <= 16'sd0;
-      iq_out_q_r          <= 16'sd0;
-      fft_drain_v_r       <= 1'b0;
-      fft_drain_i_r       <= 16'sd0;
-      fft_drain_q_r       <= 16'sd0;
-      out_valid           <= 1'b0;
-      out_i               <= 16'sd0;
-      out_q               <= 16'sd0;
-      gated_sample_cnt    <= 32'd0;
+      wr_ptr                   <= {BUF_ADDR_W{1'b0}};
+      rd_ptr                   <= {BUF_ADDR_W{1'b0}};
+      wr_ptr_snap              <= {BUF_ADDR_W{1'b0}};
+      lookback_snap            <= 10'd0;
+      rd_ptr_p1                <= {BUF_ADDR_W{1'b0}};
+      state                    <= ST_IDLE;
+      tag_idx                  <= 2'd0;
+      iq_bram_rem              <= 17'd0;
+      iq_rot_rem               <= 17'd0;
+      dec_bram_rem             <= 17'd0;
+      pre_out_rem              <= 17'd0;
+      inflight_cnt             <= 6'd0;
+      inflight_zero_r          <= 1'b1;
+      inflight_one_r           <= 1'b0;
+      iq_bram_zero_r           <= 1'b1;
+      iq_bram_le1_r            <= 1'b1;
+      dec_bram_zero_r          <= 1'b1;
+      dec_bram_le1_r           <= 1'b1;
+      iq_rot_zero_r            <= 1'b1;
+      pre_out_zero_r           <= 1'b1;
+      state_wait_tail_r        <= 1'b0;
+      dphi_raw_latched         <= 20'sd0;
+      neg_dphi_latched         <= 20'sd0;
+      score_latched            <= 16'd0;
+      he_latched               <= 1'b0;
+      gate_en_latched          <= 1'b0;
+      cfo_en_latched           <= 1'b0;
+      out_fft_en_latched       <= 1'b0;
+      strm_mode_latched        <= 2'b00;
+      tag_en_latched           <= 1'b0;
+      iq_active_latched        <= 1'b0;
+      ret_active_latched       <= 1'b0;
+      dec_active_latched       <= 1'b0;
+      dec_first_sent           <= 1'b0;
+      dec_last_sent            <= 1'b0;
+      dec_abort_r              <= 1'b0;
+      cfg_frame_latched        <= 16'd0;
+      cfg_pre_latched          <= 10'd0;
+      frame_seq_cnt            <= 16'd0;
+      nco_load_r               <= 1'b0;
+      bram_rd_en_d1            <= 1'b0;
+      bram_rd_en_d2            <= 1'b0;
+      tag_out_v_r              <= 1'b0;
+      tag_out_i_r              <= 16'sd0;
+      tag_out_q_r              <= 16'sd0;
+      dec_wr_en                <= 1'b0;
+      dec_wr_data              <= 36'd0;
+      ret_drain_en_r           <= 1'b0;
+      iq_out_v_r               <= 1'b0;
+      iq_out_i_r               <= 16'sd0;
+      iq_out_q_r               <= 16'sd0;
+      ret_drain_v_r            <= 1'b0;
+      ret_drain_i_r            <= 16'sd0;
+      ret_drain_q_r            <= 16'sd0;
+      out_valid                <= 1'b0;
+      out_i                    <= 16'sd0;
+      out_q                    <= 16'sd0;
+      gated_sample_cnt         <= 32'd0;
+      dec_burst_done_sync1_reg <= 1'b0;
+      dec_burst_done_sync2_reg <= 1'b0;
+      dec_strm_done_sync1_reg  <= 1'b0;
+      dec_strm_done_sync2_reg  <= 1'b0;
+      dec_burst_done_prev_r    <= 1'b0;
+      dec_strm_done_prev_r     <= 1'b0;
+      dec_burst_done_seen      <= 1'b0;
+      dec_strm_done_seen       <= 1'b0;
     end else begin
       if (in_valid) begin
         wr_ptr <= wr_ptr + 1'b1;
       end
 
-      // Default single-cycle strobes
-      nco_load_r      <= 1'b0;
-      bram_rd_en_d1   <= 1'b0;
-      bram_rd_en_d2   <= bram_rd_en_d1;
-      tag_out_v_r     <= 1'b0;
-      fft_in_valid_r  <= 1'b0;
-      fft_sym_start_r <= 1'b0;
-      iq_out_v_r      <= 1'b0;
-      fft_drain_v_r   <= 1'b0;
+      // Sync decoder completion toggles into l_clk
+      dec_burst_done_sync1_reg <= dec_burst_done_tog;
+      dec_burst_done_sync2_reg <= dec_burst_done_sync1_reg;
+      dec_strm_done_sync1_reg  <= dec_strm_done_tog;
+      dec_strm_done_sync2_reg  <= dec_strm_done_sync1_reg;
 
-      fft_bins_done_r <= (fft_bins_emitted == fft_bins_expected);
-
-      // FFT output FIFO pointers & precomputed status flags
-      if (state == ST_IDLE) begin
-        fft_fifo_wr_ptr     <= 8'd0;
-        fft_fifo_rd_ptr     <= 8'd0;
-        fft_fifo_count      <= 9'd0;
-        fft_fifo_nonempty_r <= 1'b0;
-        fft_fifo_notfull_r  <= 1'b1;
-      end else begin
-        if (fft_fifo_wr_en) fft_fifo_wr_ptr <= fft_fifo_wr_ptr + 8'd1;
-        if (fft_fifo_pop_en) fft_fifo_rd_ptr <= fft_fifo_rd_ptr + 8'd1;
-        case ({fft_fifo_wr_en, fft_fifo_pop_en})
-          2'b10: begin
-            fft_fifo_count      <= fft_fifo_count + 9'd1;
-            fft_fifo_nonempty_r <= 1'b1;
-            fft_fifo_notfull_r  <= (fft_fifo_count != 9'd255);
-          end
-          2'b01: begin
-            fft_fifo_count      <= fft_fifo_count - 9'd1;
-            fft_fifo_nonempty_r <= (fft_fifo_count != 9'd1);
-            fft_fifo_notfull_r  <= 1'b1;
-          end
-          default: begin
-            fft_fifo_count <= fft_fifo_count;
-          end
-        endcase
+      if (state != ST_IDLE) begin
+        if (dec_burst_done_sync2_reg != dec_burst_done_prev_r) begin
+          dec_burst_done_seen <= 1'b1;
+        end
+        if (dec_strm_done_sync2_reg != dec_strm_done_prev_r) begin
+          dec_strm_done_seen <= 1'b1;
+        end
       end
 
-      if (!gate_en_r) begin
-        state          <= ST_IDLE;
-        bram_rem       <= 17'd0;
-        rot_out_rem    <= 17'd0;
-        pre_out_rem    <= 17'd0;
-        fft_drain_en_r <= 1'b0;
+      // Default single-cycle strobes
+      nco_load_r    <= 1'b0;
+      bram_rd_en_d1 <= 1'b0;
+      bram_rd_en_d2 <= bram_rd_en_d1;
+      tag_out_v_r   <= 1'b0;
+      dec_wr_en     <= 1'b0;
+      iq_out_v_r    <= 1'b0;
+      ret_drain_v_r <= 1'b0;
+
+      // Pre-registered pipeline occupancy and zero flags (eliminates multi-bit compare on 250 MHz FDRE/R)
+      inflight_cnt    <= inflight_next_w;
+      inflight_zero_r <= (inflight_next_w == 6'd0);
+      inflight_one_r  <= (inflight_next_w == 6'd1);
+
+      if ((!active_en_w || stat_clear) && !dec_abort_r) begin
+        if ((state != ST_IDLE) && dec_active_latched && dec_first_sent && !dec_last_sent) begin
+          // Close an open burst cleanly with is_last=1 before returning to ST_IDLE
+          dec_abort_r        <= 1'b1;
+          state              <= ST_WAIT_TAIL;
+          state_wait_tail_r  <= 1'b1;
+          iq_bram_rem        <= 17'd0;
+          iq_bram_zero_r     <= 1'b1;
+          iq_bram_le1_r      <= 1'b1;
+          iq_rot_rem         <= 17'd0;
+          iq_rot_zero_r      <= 1'b1;
+          dec_bram_rem       <= 17'd0;
+          dec_bram_zero_r    <= 1'b1;
+          dec_bram_le1_r     <= 1'b1;
+          pre_out_rem        <= 17'd0;
+          pre_out_zero_r     <= 1'b1;
+          ret_drain_en_r     <= 1'b0;
+          iq_active_latched  <= 1'b0;
+          ret_active_latched <= 1'b0;
+        end else begin
+          state              <= ST_IDLE;
+          state_wait_tail_r  <= 1'b0;
+          iq_bram_rem        <= 17'd0;
+          iq_bram_zero_r     <= 1'b1;
+          iq_bram_le1_r      <= 1'b1;
+          iq_rot_rem         <= 17'd0;
+          iq_rot_zero_r      <= 1'b1;
+          dec_bram_rem       <= 17'd0;
+          dec_bram_zero_r    <= 1'b1;
+          dec_bram_le1_r     <= 1'b1;
+          pre_out_rem        <= 17'd0;
+          pre_out_zero_r     <= 1'b1;
+          ret_drain_en_r     <= 1'b0;
+          iq_active_latched  <= 1'b0;
+          ret_active_latched <= 1'b0;
+          dec_active_latched <= 1'b0;
+          dec_abort_r        <= 1'b0;
+        end
       end else begin
         case (state)
           ST_IDLE: begin
-            fft_drain_en_r <= 1'b0;
-            if (frame_trig_pulse && total_iq_nz_r) begin
-              wr_ptr_snap       <= wr_ptr;
-              lookback_snap     <= trig_lookback_samples;
-              bram_rem          <= total_iq_r;
-              rot_out_rem       <= total_iq_r;
-              pre_out_rem       <= {7'd0, cfg_pre_r};
-              dphi_raw_latched  <= dphi_total_bam20;
-              neg_dphi_latched  <= -dphi_total_bam20;
-              score_latched     <= lts_score;
-              he_latched        <= he_rlsig_flag;
-              cfo_en_latched    <= cfo_comp_en_r;
-              fft_en_latched    <= out_fft_en_r;
-              tag_en_latched    <= tag_en_r;
-              cfg_frame_latched <= cfg_frame_r;
-              cfg_pre_latched   <= cfg_pre_r;
-              frame_seq_cnt     <= frame_seq_cnt + 16'd1;
-              nco_load_r        <= 1'b1;
-              sym_smp_cnt       <= 7'd0;
-              fft_sym_open      <= 1'b0;
-              fft_syms_sent     <= 16'd0;
-              fft_bins_emitted  <= 22'd0;
-              tag_idx           <= 2'd0;
-              state             <= ST_PREP1;
+            state_wait_tail_r <= 1'b0;
+            ret_drain_en_r    <= 1'b0;
+            dec_abort_r       <= 1'b0;
+            if (frame_trig_pulse && ((gate_en_r && total_iq_nz_r) || dec_en_r || ret_stream_r)) begin
+              wr_ptr_snap           <= wr_ptr;
+              lookback_snap         <= trig_lookback_samples;
+              dphi_raw_latched      <= dphi_total_bam20;
+              neg_dphi_latched      <= -dphi_total_bam20;
+              score_latched         <= lts_score;
+              he_latched            <= he_rlsig_flag;
+              gate_en_latched       <= gate_en_r;
+              cfo_en_latched        <= (!gate_en_r) || cfo_comp_en_r;
+              out_fft_en_latched    <= out_fft_en_r;
+              strm_mode_latched     <= strm_mode_r;
+              tag_en_latched        <= gate_en_r && tag_en_r;
+              iq_active_latched     <= gate_en_r && !out_fft_en_r && (strm_mode_r == 2'b00);
+              ret_active_latched    <= gate_en_r && (out_fft_en_r || (strm_mode_r != 2'b00));
+              dec_active_latched    <= dec_en_r || ret_stream_r;
+              dec_first_sent        <= 1'b0;
+              dec_last_sent         <= 1'b0;
+              dec_abort_r           <= 1'b0;
+              cfg_frame_latched     <= cfg_frame_r;
+              cfg_pre_latched       <= gate_en_r ? cfg_pre_r : 10'd0;
+              iq_bram_rem           <= (gate_en_r && !out_fft_en_r && (strm_mode_r == 2'b00)) ? total_iq_r : 17'd0;
+              iq_bram_zero_r        <= !(gate_en_r && !out_fft_en_r && (strm_mode_r == 2'b00)) || !total_iq_nz_r;
+              iq_bram_le1_r         <= !(gate_en_r && !out_fft_en_r && (strm_mode_r == 2'b00)) || (total_iq_r <= 17'd1);
+              iq_rot_rem            <= (gate_en_r && !out_fft_en_r && (strm_mode_r == 2'b00)) ? total_iq_r : 17'd0;
+              iq_rot_zero_r         <= !(gate_en_r && !out_fft_en_r && (strm_mode_r == 2'b00)) || !total_iq_nz_r;
+              pre_out_rem           <= gate_en_r ? {7'd0, cfg_pre_r} : 17'd0;
+              pre_out_zero_r        <= (!gate_en_r) || (cfg_pre_r == 10'd0);
+              dec_bram_rem          <= (dec_en_r || ret_stream_r) ?
+                                       ((gate_en_r ? {7'd0, cfg_pre_r} : 17'd0) + DEC_MAX_SAMPLES) : 17'd0;
+              dec_bram_zero_r       <= !(dec_en_r || ret_stream_r);
+              dec_bram_le1_r        <= !(dec_en_r || ret_stream_r);
+              dec_burst_done_prev_r <= dec_burst_done_sync2_reg;
+              dec_strm_done_prev_r  <= dec_strm_done_sync2_reg;
+              dec_burst_done_seen   <= 1'b0;
+              dec_strm_done_seen    <= 1'b0;
+              if (gate_en_r) begin
+                frame_seq_cnt       <= frame_seq_cnt + 16'd1;
+              end
+              nco_load_r            <= 1'b1;
+              tag_idx               <= 2'd0;
+              state                 <= ST_PREP1;
             end
           end
 
@@ -366,7 +448,7 @@ module ofdm_frame_gate #(
 
           ST_PREP2: begin
             rd_ptr         <= rd_ptr_p1 - cfg_pre_latched;
-            fft_drain_en_r <= fft_en_latched && !tag_en_latched;
+            ret_drain_en_r <= ret_active_latched && !tag_en_latched;
             state          <= tag_en_latched ? ST_TAG : ST_DRAIN;
           end
 
@@ -376,7 +458,7 @@ module ofdm_frame_gate #(
               case (tag_idx)
                 2'd0: begin
                   tag_out_i_r <= 16'sh07A5;
-                  tag_out_q_r <= {12'd0, fft_en_latched, cfo_en_latched, 1'b1, he_latched};
+                  tag_out_q_r <= {10'd0, strm_mode_latched, out_fft_en_latched, cfo_en_latched, 1'b1, he_latched};
                 end
                 2'd1: begin
                   tag_out_i_r <= dphi_raw_latched[15:0];
@@ -393,7 +475,7 @@ module ofdm_frame_gate #(
               endcase
 
               if (tag_idx == 2'd3) begin
-                fft_drain_en_r <= fft_en_latched;
+                ret_drain_en_r <= ret_active_latched;
                 state          <= ST_DRAIN;
               end else begin
                 tag_idx <= tag_idx + 2'd1;
@@ -402,95 +484,103 @@ module ofdm_frame_gate #(
           end
 
           ST_DRAIN: begin
-            if (in_valid) begin
+            if (!need_iq_read_w && !need_dec_read_w) begin
+              state             <= ST_WAIT_TAIL;
+              state_wait_tail_r <= 1'b1;
+            end else if (in_valid) begin
               bram_rd_en_d1 <= 1'b1;
               rd_ptr        <= rd_ptr + 1'b1;
-              bram_rem      <= bram_rem - 17'd1;
-              if (bram_rem == 17'd1) begin
-                state <= ST_WAIT_TAIL;
+              if (!iq_bram_zero_r) begin
+                iq_bram_rem    <= iq_bram_rem - 17'd1;
+                iq_bram_zero_r <= (iq_bram_rem == 17'd1);
+                iq_bram_le1_r  <= iq_bram_le1_r || (iq_bram_rem == 17'd2);
+              end
+              if (!dec_bram_zero_r) begin
+                dec_bram_rem    <= dec_bram_rem - 17'd1;
+                dec_bram_zero_r <= (dec_bram_rem == 17'd1);
+                dec_bram_le1_r  <= dec_bram_le1_r || (dec_bram_rem == 17'd2);
+              end
+              if (iq_bram_le1_r && (!dec_active_latched || dec_burst_done_seen || dec_abort_r || dec_bram_le1_r)) begin
+                state             <= ST_WAIT_TAIL;
+                state_wait_tail_r <= 1'b1;
               end
             end
           end
 
           ST_WAIT_TAIL: begin
-            if (rot_out_rem == 17'd0) begin
-              if (!fft_en_latched) begin
-                if (!iq_out_v_r) begin
-                  state <= ST_IDLE;
+            if (inflight_zero_r && iq_rot_zero_r && !iq_out_v_r) begin
+              if (dec_active_latched && !dec_last_sent) begin
+                if (!dec_wr_full) begin
+                  dec_wr_en          <= 1'b1;
+                  dec_wr_data[35:32] <= {1'b1, ~dec_first_sent, he_latched, 1'b0};
+                  dec_first_sent     <= 1'b1;
+                  dec_last_sent      <= 1'b1;
                 end
-              end else begin
-                if (!fft_in_valid_r && fft_bins_done_r && !fft_fifo_nonempty_r && !fft_drain_v_r) begin
-                  fft_drain_en_r <= 1'b0;
-                  state          <= ST_IDLE;
+              end else if (!dec_wr_en) begin
+                if (!ret_active_latched || dec_abort_r) begin
+                  state             <= ST_IDLE;
+                  state_wait_tail_r <= 1'b0;
+                  dec_abort_r       <= 1'b0;
+                end else if (dec_strm_done_seen && ret_rd_empty && !ret_rd_valid && !ret_drain_v_r) begin
+                  ret_drain_en_r    <= 1'b0;
+                  state             <= ST_IDLE;
+                  state_wait_tail_r <= 1'b0;
                 end
               end
             end
           end
 
           default: begin
-            state <= ST_IDLE;
+            state             <= ST_IDLE;
+            state_wait_tail_r <= 1'b0;
           end
         endcase
       end
 
       // Handle CORDIC derotator outputs (during ST_DRAIN and ST_WAIT_TAIL)
-      if (gate_en_r && (state != ST_IDLE) && cordic_rot_valid && (rot_out_rem != 17'd0)) begin
-        rot_out_rem <= rot_out_rem - 17'd1;
-        if (!fft_en_latched) begin
-          iq_out_v_r <= 1'b1;
-          iq_out_i_r <= {{4{cordic_rot_i[11]}}, cordic_rot_i};
-          iq_out_q_r <= {{4{cordic_rot_q[11]}}, cordic_rot_q};
-        end else begin
-          if (pre_out_rem != 17'd0) begin
-            pre_out_rem <= pre_out_rem - 17'd1;
-          end else begin
-            if (sym_smp_cnt == 7'd79) begin
-              sym_smp_cnt <= 7'd0;
-            end else begin
-              sym_smp_cnt <= sym_smp_cnt + 7'd1;
-            end
+      if ((state != ST_IDLE) && cordic_rot_valid) begin
+        if (active_en_w && !dec_abort_r && iq_active_latched && !iq_rot_zero_r) begin
+          iq_rot_rem    <= iq_rot_rem - 17'd1;
+          iq_rot_zero_r <= (iq_rot_rem == 17'd1);
+          iq_out_v_r    <= 1'b1;
+          iq_out_i_r    <= {{4{cordic_rot_i[11]}}, cordic_rot_i};
+          iq_out_q_r    <= {{4{cordic_rot_q[11]}}, cordic_rot_q};
+        end
 
-            if (sym_smp_cnt >= 7'd16) begin
-              // |rot_out_rem[16:6] tests rot_out_rem >= 64 with zero carry chain
-              if ((sym_smp_cnt == 7'd16) && (|rot_out_rem[16:6])) begin
-                fft_sym_open    <= 1'b1;
-                fft_in_valid_r  <= 1'b1;
-                fft_sym_start_r <= 1'b1;
-                fft_in_i_r      <= {cordic_rot_i, 4'b0000};
-                fft_in_q_r      <= {cordic_rot_q, 4'b0000};
-                fft_syms_sent   <= fft_syms_sent + 16'd1;
-              end else if ((sym_smp_cnt > 7'd16) && fft_sym_open) begin
-                fft_in_valid_r  <= 1'b1;
-                fft_sym_start_r <= 1'b0;
-                fft_in_i_r      <= {cordic_rot_i, 4'b0000};
-                fft_in_q_r      <= {cordic_rot_q, 4'b0000};
-                if (sym_smp_cnt == 7'd79) begin
-                  fft_sym_open <= 1'b0;
-                end
-              end
-            end else begin
-              fft_sym_open <= 1'b0;
+        if (!pre_out_zero_r) begin
+          pre_out_rem    <= pre_out_rem - 17'd1;
+          pre_out_zero_r <= (pre_out_rem == 17'd1);
+        end else if (active_en_w && !dec_abort_r && dec_active_latched && !dec_last_sent) begin
+          if (!dec_wr_full) begin
+            dec_wr_en      <= 1'b1;
+            dec_wr_data    <= {is_last_cordic_w, ~dec_first_sent, he_latched, 1'b0,
+                               cordic_rot_i, 4'b0000, cordic_rot_q, 4'b0000};
+            dec_first_sent <= 1'b1;
+            if (is_last_cordic_w) begin
+              dec_last_sent <= 1'b1;
             end
+          end else if (dec_first_sent) begin
+            // FIFO full mid-burst: abort cleanly so ST_WAIT_TAIL sends closing is_last=1
+            dec_abort_r <= 1'b1;
           end
         end
       end
 
-      // Pop FFT output FIFO strictly at in_valid rate
-      if (fft_fifo_pop_en) begin
-        fft_drain_v_r    <= 1'b1;
-        fft_drain_i_r    <= fft_fifo_rd_word[31:16];
-        fft_drain_q_r    <= fft_fifo_rd_word[15:0];
-        fft_bins_emitted <= fft_bins_emitted + 22'd1;
+      // Capture return-FIFO output words (valid 1 l_clk cycle after ret_rd_en)
+      if (ret_rd_valid && ret_drain_en_r) begin
+        ret_drain_v_r <= 1'b1;
+        ret_drain_i_r <= ret_rd_data[31:16];
+        ret_drain_q_r <= ret_rd_data[15:0];
       end
 
-      // Registered output stage
-      out_valid <= tag_out_v_r | iq_out_v_r | fft_drain_v_r;
+      // Registered output stage (only drives RX DMA when gate_en_latched=1)
+      out_valid <= gate_en_latched && (tag_out_v_r || iq_out_v_r || ret_drain_v_r);
       if (tag_out_v_r) begin
         out_i <= tag_out_i_r;
         out_q <= tag_out_q_r;
-      end else if (fft_drain_v_r) begin
-        out_i <= fft_drain_i_r;
-        out_q <= fft_drain_q_r;
+      end else if (ret_drain_v_r) begin
+        out_i <= ret_drain_i_r;
+        out_q <= ret_drain_q_r;
       end else if (iq_out_v_r) begin
         out_i <= iq_out_i_r;
         out_q <= iq_out_q_r;
@@ -500,7 +590,7 @@ module ofdm_frame_gate #(
       if (stat_clear) begin
         gated_sample_cnt <= 32'd0;
         frame_seq_cnt    <= 16'd0;
-      end else if (tag_out_v_r || iq_out_v_r || fft_drain_v_r) begin
+      end else if (gate_en_latched && (tag_out_v_r || iq_out_v_r || ret_drain_v_r)) begin
         if (gated_sample_cnt != 32'hFFFFFFFF) begin
           gated_sample_cnt <= gated_sample_cnt + 32'd1;
         end

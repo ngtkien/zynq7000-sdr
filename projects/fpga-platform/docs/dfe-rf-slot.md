@@ -7,23 +7,33 @@ controlled over AXI4-Lite at `0x43C00000`.
 
 ## Architecture
 
-```
-RX ch0: axi_ad9361/adc_{data,valid,enable}_{i0,q0} (12-bit signed @ l_clk)
-          │
-          ▼  (7 l_clk cycles latency when active, 1 cycle in bypass)
-     [ user_slot_0 ] ──> 1st-order shift IIR DC blocker (dfe_dc_blocker)
-                         ──> 2×2 Q2.14 RX IQ imbalance comp (dfe_iq_comp)
-                         ──> EWMA power meter (dfe_pwr_meter) + peak / clip telemetry
-                         ──> rx_fir_decimator
+```mermaid
+flowchart TD
+    subgraph RX["RX Ch0 Datapath (7 clk active / 1 clk RX_BYPASS=1 @ l_clk)"]
+        ADC["axi_ad9361 RX ch0 (12-bit signed I/Q)"]
+        DC["dfe_dc_blocker (1st-order shift IIR)"]
+        IQ["dfe_iq_comp (2x2 Q2.14 RX IQ imbalance comp)"]
+        RXPM["dfe_pwr_meter (EWMA power + peak/clip telemetry)"]
+        RXFIR["rx_fir_decimator"]
+        ADC --> DC --> IQ --> RXPM --> RXFIR
+    end
 
-TX ch0: tx_fir_interpolator/data_out_{0,1} (16-bit signed @ l_clk)
-          │
-          ▼  (17 l_clk cycles latency when active, 1 cycle in bypass)
-     [ user_slot_0 ] ──> Polar vector CFR / hard clipper + smooth ramp/mute (dfe_tx_cfr_ramp)
-                         ──> EWMA power meter (dfe_pwr_meter) + TX peak / clip telemetry
-                         ──> axi_ad9361/dac_data_{i0,q0}
+    subgraph TX["TX Ch0 Datapath (17 clk active / 1 clk TX_BYPASS=1 @ l_clk)"]
+        TXFIR["tx_fir_interpolator ch0 (16-bit signed I/Q)"]
+        CFR["dfe_tx_cfr_ramp (Polar vector CFR / hard clip + smooth ramp/mute)"]
+        TXPM["dfe_pwr_meter (EWMA power + TX peak/clip telemetry)"]
+        DAC["axi_ad9361 DAC ch0 (dac_data_i0/q0)"]
+        TXFIR --> CFR --> TXPM --> DAC
+    end
 
-Control: sys_ps7 M_AXI_GP0 @ 0x43C00000 (100 MHz, 4 KiB) <── closed-loop CDC ──> l_clk (up to 250 MHz)
+    subgraph CTRL["Control & Telemetry CDC"]
+        PS7["sys_ps7 M_AXI_GP0 @ 0x43C00000 (100 MHz, 4 KiB)"]
+        CSR["user_slot_axi_csr (l_clk, up to 250 MHz)"]
+        PS7 <-->|"Closed-loop toggle CDC"| CSR
+    end
+
+    CSR -. "RX config & telemetry" .-> RXPM
+    CSR -. "TX config & telemetry" .-> TXPM
 ```
 
 Out of reset (`CTRL = 0x00000083`), both `RX_BYPASS` (`bit 0`) and `TX_BYPASS` (`bit 1`) are
@@ -91,7 +101,7 @@ BOARD_IP=192.168.5.200 projects/fpga-platform/tests/hw/tc-hw-07-csr-selftest.sh
 python3 projects/fpga-platform/tests/hw/tc-hw-dfe-dsp.py --board-ip 192.168.5.200
 
 # 5. Live telemetry & control in stage_monitor.py
-#    Open the "FPGA & RF HW" tab in projects/ofdm-link/rf-demos/live-video/stage_monitor.py
+#    Open the "FPGA & RF HW" tab in projects/ofdm-link/rf-demos/qpsk-live-video/stage_monitor.py
 #
 # Quick devmem examples:
 #   Enable RX DC blocker + RX IQ comp (shift=6, RX_BYPASS=0, TX_BYPASS=1):

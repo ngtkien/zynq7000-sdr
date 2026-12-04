@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Status | Phase A (`bypass`/`dfe_rf` timing & CDC hardening) + Phase B (`dfe_rf` v2.0 + `stage_monitor.py`) + Pre-Phase-C Fixed-Point Simulation Signoff + Phase C1 (`ofdm_phy` v3.2 RTL, Vivado 2026.1 250 MHz closure, live `.200` verification) complete (2026-12-04) |
+| Status | Phase A (`bypass`/`dfe_rf` timing & CDC hardening) + Phase B (`dfe_rf` v2.0 + `stage_monitor.py`) + Pre-Phase-C Fixed-Point Simulation Signoff + Phase C1 (`ofdm_phy` v3.2) + Phase C2 (`ofdm_phy` v4.0 full 6..54 Mbps HW RX decoder, `0x800` mailbox, Vivado 2026.1 closure, live 2-board `.200`/`.201` OTA HW decode) complete (2026-12-04) |
 | Owner project | `projects/fpga-platform/` |
-| Companion | `docs/ofdm-link/system-specification.md` §13; evaluation gates in `docs/ofdm-link/simulation-before-fpga-evaluation.md`; hardware matrix in `projects/fpga-platform/docs/test-plan.md`; `dfe_rf` v2.0 in `projects/fpga-platform/docs/dfe-rf-slot.md`; `ofdm_phy` v3.2 in `projects/fpga-platform/docs/ofdm-phy-slot.md` |
-| Scope | Base FPGA shell (`bypass`) + `dfe_rf` v2.0 DSP slot + `ofdm_phy` v3.2 OFDM RX sync/gate/FFT slot on `xc7z020clg400-2` |
+| Companion | `docs/ofdm-link/system-specification.md` §13; evaluation gates in `docs/ofdm-link/simulation-before-fpga-evaluation.md`; hardware matrix in `projects/fpga-platform/docs/test-plan.md`; `dfe_rf` v2.0 in `projects/fpga-platform/docs/dfe-rf-slot.md`; `ofdm_phy` v4.0 in `projects/fpga-platform/docs/ofdm-phy-slot.md` |
+| Scope | Base FPGA shell (`bypass`) + `dfe_rf` v2.0 DSP slot + `ofdm_phy` v4.0 full IEEE 802.11a/g OFDM RX PHY slot on `xc7z020clg400-2` |
 
 ## 1. Goals
 
@@ -82,7 +82,8 @@ Linux stays on vendor firmware throughout phases 0–3: the custom bitstream is 
 | **P2–P4 — Bench bring-up & RF parity** | Done (`2026-12-01`) | Runtime FPGA manager reload + vendor QPSK `stage_monitor.py` parity verified on `.200`/`.201` (ZedBoard deferred) |
 | **P5 — RF DSP slot `dfe_rf` v2.0** | Done (`2026-12-04`) | Closed-loop CDC, RX DC blocker, 2×2 Q2.14 IQ comp, TX Polar CFR + smooth ramp, EWMA power meters, `xsim` 8/8, `dfe_rf` Vivado WNS `+0.132 ns`, `stage_monitor.py` HW tab |
 | **Pre-P6 — Octave fixed-point sim signoff** | Done (`2026-12-04`) | Audited/fixed `ofdm_tx`/`ofdm_rx`/`viterbi80211`; added `dfe_rf_model.m` (5/5), `test_golden_11a_fcs.m` (7/7), `ofdm_rx_sync_fxp.m` (20/20, worst noiseless EVM `-54.5 dB`, 7/7 golden decode) |
-| **P6 / Phase C1 — OFDM PHY in fabric (`ofdm_phy` v3.2)** | Done (`2026-12-04`) | `user_slot_ofdm_phy` (`VERSION=0x00030002`): `ofdm_stf_sync` (STF + Wi-Fi 6 `RL-SIG`), 20-bit BAM `ofdm_cordic20`, 64-tap `ofdm_lts_corr`, 1024-deep `ofdm_frame_gate`, parameterized `ofdm_fft_sdf` (64-pt active, 256-pt verified); `TC-OFDM-SIM-01..08` `8/8` (`-63.58 dB` EVM, golden + CFO FCS decode); Vivado 2026.1 **WNS `+0.014 ns` / WHS `+0.040 ns`** @ `250 MHz rx_clk` (`59.26%` LUT, `55.00%` DSP); live `.200` `TC-HW-04` 0 err / 101.6 Mb & `tc-hw-ofdm-phy.py` PASS @ 20 MSPS (`24 Mbps` FCS + Wi-Fi 6 `RL-SIG`) |
+| **P6 / Phase C1 — OFDM RX sync/gate/FFT (`ofdm_phy` v3.2)** | Done (`2026-12-04`) | `user_slot_ofdm_phy` (`VERSION=0x00030002`): `ofdm_stf_sync`, `ofdm_cordic20`, `ofdm_lts_corr`, `ofdm_frame_gate`, `ofdm_fft_sdf`; `TC-OFDM-SIM-01..08` `8/8`; Vivado 2026.1 WNS `+0.014 ns` / WHS `+0.040 ns` @ `250 MHz rx_clk`; live `.200` `TC-HW-04` 0 err & `tc-hw-ofdm-phy.py` PASS @ 20 MSPS |
+| **P6 / Phase C2 — Full 6..54 Mbps HW OFDM RX decoder (`ofdm_phy` v4.0)** | Done (`2026-12-04`) | `user_slot_ofdm_phy` (`VERSION=0x00040002`): 250 MHz `l_clk` sync/gate + dual-clock `ofdm_async_fifo` -> 100 MHz `ofdm_rx_decoder` (`ofdm_fft_sdf` -> `ofdm_chan_eq` -> `ofdm_demap_deint` -> `ofdm_viterbi_k7` -> `ofdm_descram_fcs` -> 4-slot x 2 KiB BRAM mailbox `@0x800`); `TC-OFDM-SIM-01..12` `12/12` (`6/12/24/36/48/54 Mbps` + `strm_mode` 0/1/2 + recovery); Vivado 2026.1 **WNS `+0.011 ns` / WHS `+0.027 ns`** (`no_clock=0`, **0** `user_slot_0` Unsafe/Unknown CDC, `74.35%` LUT, `51.27%` FF, `7.14%` BRAM, `63.64%` DSP); live `.200` & `.201` `tc-hw-ofdm-phy.py` PASS @ 20 MSPS + 2-board OTA HW decode (`6/12/24/36 Mbps` exact `0x800` PSDU readout) |
 
 ## 7. Risks and pre-emptive answers
 

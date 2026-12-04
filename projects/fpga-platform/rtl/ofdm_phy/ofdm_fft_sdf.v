@@ -335,14 +335,29 @@ module ofdm_fft_sdf #(
   wire [LOG2_N-1:0] wr_idx_eff = sdf_out_first ? {LOG2_N{1'b0}} : wr_idx;
   wire              wr_fire    = sdf_step && sdf_out_tok;
   wire              wr_done    = wr_fire && (wr_idx_eff == (N - 1));
-
   wire [LOG2_N:0]   wr_addr    = {wr_bank, bitrev(wr_idx_eff)};
+
+  // Pipeline stage between final rounding/saturation and reord_ram write
+  // for >1 ns setup slack at 250 MHz rx_clk (cuts CARRY4+sat+RAM_WA path).
+  reg                     sc_wr_fire_r;
+  reg                     sc_wr_done_r;
+  reg                     sc_wr_bank_r;
+  reg [LOG2_N:0]          sc_wr_addr_r;
+  reg signed [WIDTH-1:0]  sc_i_r;
+  reg signed [WIDTH-1:0]  sc_q_r;
+
   wire [LOG2_N:0]   rd_addr    = {rd_bank, rd_idx};
   wire [2*WIDTH-1:0] rd_word   = reord_ram[rd_addr];
 
   always @(posedge clk) begin
     if (wr_fire) begin
-      reord_ram[wr_addr] <= {sat_out(shr_i_w), sat_out(shr_q_w)};
+      sc_i_r       <= sat_out(shr_i_w);
+      sc_q_r       <= sat_out(shr_q_w);
+      sc_wr_addr_r <= wr_addr;
+      sc_wr_bank_r <= wr_bank;
+    end
+    if (sc_wr_fire_r) begin
+      reord_ram[sc_wr_addr_r] <= {sc_i_r, sc_q_r};
     end
   end
 
@@ -350,6 +365,8 @@ module ofdm_fft_sdf #(
     if (rst) begin
       wr_bank       <= 1'b0;
       wr_idx        <= {LOG2_N{1'b0}};
+      sc_wr_fire_r  <= 1'b0;
+      sc_wr_done_r  <= 1'b0;
       rd_active     <= 1'b0;
       rd_bank       <= 1'b0;
       rd_idx        <= {LOG2_N{1'b0}};
@@ -359,6 +376,9 @@ module ofdm_fft_sdf #(
       out_i         <= {WIDTH{1'b0}};
       out_q         <= {WIDTH{1'b0}};
     end else begin
+      sc_wr_fire_r <= wr_fire;
+      sc_wr_done_r <= wr_done;
+
       if (wr_fire) begin
         if (wr_done) begin
           wr_idx  <= {LOG2_N{1'b0}};
@@ -368,9 +388,9 @@ module ofdm_fft_sdf #(
         end
       end
 
-      if (wr_done) begin
+      if (sc_wr_done_r) begin
         rd_active <= 1'b1;
-        rd_bank   <= wr_bank;
+        rd_bank   <= sc_wr_bank_r;
         rd_idx    <= {LOG2_N{1'b0}};
       end else if (rd_active) begin
         if (rd_idx == (N - 1)) begin

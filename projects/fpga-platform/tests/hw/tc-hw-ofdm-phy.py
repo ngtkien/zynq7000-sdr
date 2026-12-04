@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """TC-HW-OFDM-PHY: Live hardware verification for user_slot_ofdm_phy (@0x43C00000).
 
-Verifies on a PlutoSky 7020 board loaded with the ofdm_phy PL profile:
-  1. CSR identity: MAGIC_ID=0x44464531, VERSION=0x00030002, l_clk_alive=1.
+Verifies on a PlutoSky 7020 board loaded with the ofdm_phy v4.0 PL profile:
+  1. CSR identity: MAGIC_ID=0x44464531, VERSION=0x00040002, l_clk_alive=1.
   2. AD9361 internal digital loopback=1 at 20 MSPS (rx_fir_decimator bypassed).
-  3. Idle-noise gating: OFDM_OUT_SMP_CNT stays 0 when only low-power noise runs.
-  4. 802.11a 24 Mbps frame + noise gap: OFDM_STF_CNT/OFDM_LTS_CNT increment,
-     idle gaps are dropped by the BRAM gate, and RX DMA capture decodes with
-     valid SERVICE + IEEE 802.11 FCS + payload match.
-  5. Wi-Fi 6 (802.11ax) synthetic RL-SIG burst: OFDM_HE_CNT increments.
-  6. Safe cleanup in finally: CTRL=0x00000083, OFDM_CTRL=0x00000001, loopback=0.
+  3. Idle-noise gating: OFDM_OUT_SMP_CNT, OFDM_LSIG_CNT, OFDM_FCS_OK_CNT stay 0.
+  4. 802.11a 24 Mbps gated frame + RX DMA decode + HW OFDM_FCS_OK_CNT & 0x800
+     mailbox PSDU readout & pop verification.
+  5. Passive-mode (gate_en=0, dec_en=1) 12 Mbps QPSK HW decode & 0x800 readout.
+  6. Wi-Fi 6 (802.11ax) synthetic RL-SIG burst: OFDM_HE_CNT increments.
+  7. Safe cleanup in finally: CTRL=0x00000083, OFDM_CTRL=0x00000101, loopback=0.
 """
 import argparse
 import cmath
@@ -28,7 +28,7 @@ from gnuradio import blocks, gr, iio
 
 BASE = 0x43C00000
 EXPECTED_MAGIC = 0x44464531
-EXPECTED_VERSION = 0x00030002
+EXPECTED_VERSION = 0x00040002
 
 # IEEE 802.11a 20 MHz PHY constants
 SUBCARRIERS = list(range(-26, 0)) + list(range(1, 27))
@@ -412,6 +412,33 @@ def devmem_w(ip, user, env, offset, val):
     bsh(ip, user, env, f'devmem 0x{BASE + offset:08X} 32 0x{val:08X}')
 
 
+def read_mailbox_psdu(ip, user, env, nbytes):
+    """Read *nbytes* of the head packet from 0x43C0_0800..0xFFC in one SSH call."""
+    nwords = (nbytes + 3) // 4
+    if nwords <= 0:
+        return b''
+    out = bsh(
+        ip, user, env,
+        f'w=0; while [ $w -lt {nwords} ]; do '
+        f'devmem $(printf "0x%08X" $((0x{BASE + 0x800:08X} + w * 4))); '
+        f'w=$((w + 1)); done',
+    )
+    words = [int(tok, 16) for tok in out.splitlines() if tok.strip()]
+    raw = b''.join(w.to_bytes(4, 'little') for w in words)
+    return raw[:nbytes]
+
+
+def decode_pkt_meta(reg_val):
+    return {
+        'fcs_ok': bool((reg_val >> 31) & 1),
+        'he_flag': bool((reg_val >> 30) & 1),
+        'rate_code': (reg_val >> 24) & 0xF,
+        'overflow': bool((reg_val >> 23) & 1),
+        'pkt_avail_cnt': (reg_val >> 20) & 0x7,
+        'psdu_len': reg_val & 0xFFF,
+    }
+
+
 def s32(val):
     val &= 0xFFFFFFFF
     return val - 0x100000000 if (val & 0x80000000) else val
@@ -503,7 +530,7 @@ def run_test(ip, user, password, sample_rate, freq_hz):
 
         devmem_w(ip, user, env, 0x0C, 0x00000083)        # Safe bypass on DFE path
         devmem_w(ip, user, env, 0x58, 0x00A00320)        # pre_ltf=160, frame_samples=800
-        devmem_w(ip, user, env, 0x50, 0x00000027)        # mon_en | gate_en | cfo_comp_en | he_detect_en
+        devmem_w(ip, user, env, 0x50, 0x00000127)        # mon | gate | cfo_comp | he_detect | dec_en
 
         rng = np.random.default_rng(0x0FD3C101)
         buf_len = 16384
@@ -512,17 +539,19 @@ def run_test(ip, user, password, sample_rate, freq_hz):
         idle_only = (4.0 * (rng.standard_normal(buf_len) + 1j * rng.standard_normal(buf_len)) / 2048.0).astype(np.complex64)
         tb = start_cyclic_tx(ip, idle_only, sample_rate, freq_hz)
         time.sleep(0.25)
-        devmem_w(ip, user, env, 0x18, 0x00000001)        # Clear stats
+        devmem_w(ip, user, env, 0x18, 0x00000001)        # Clear stats & packet ring
         time.sleep(0.25)
         idle_rx_cnt = devmem_r(ip, user, env, 0x34)
         idle_stf_cnt = devmem_r(ip, user, env, 0x60)
         idle_lts_cnt = devmem_r(ip, user, env, 0x64)
         idle_out_cnt = devmem_r(ip, user, env, 0x70)
+        idle_lsig_cnt = devmem_r(ip, user, env, 0x74)
+        idle_fcs_ok_cnt = devmem_r(ip, user, env, 0x78)
         stop_cyclic_tx(tb)
         tb = None
 
-        # 2) Real 802.11a 24 Mbps frame + idle noise gap + RX DMA decode/FCS check
-        payload_msg = b'PLUTOSKY_OFDM_PHY_HW_LOOPBACK_C1'
+        # 2) Real 802.11a 24 Mbps frame + idle noise gap + RX DMA decode + HW 0x800 mailbox check
+        payload_msg = b'PLUTOSKY_OFDM_PHY_HW_LOOPBACK_C2'
         wf_11a, expected_psdu = build_80211a_frame(payload_msg, rate=24, with_fcs=True)
         tx_pkt_c = scale_to_tx_complex64(wf_11a, peak_lsb=1400.0)
         noise_11a = (4.0 * (rng.standard_normal(buf_len) + 1j * rng.standard_normal(buf_len)) / 2048.0).astype(np.complex64)
@@ -538,8 +567,29 @@ def run_test(ip, user, password, sample_rate, freq_hz):
         pkt_lts_cnt = devmem_r(ip, user, env, 0x64)
         pkt_out_cnt = devmem_r(ip, user, env, 0x70)
         pkt_last_cfo = s32(devmem_r(ip, user, env, 0x6C))
+        hw_lsig_cnt = devmem_r(ip, user, env, 0x74)
+        hw_fcs_ok_cnt = devmem_r(ip, user, env, 0x78)
+        hw_fcs_bad_cnt = devmem_r(ip, user, env, 0x7C)
+        hw_last_sig = devmem_r(ip, user, env, 0x80)
+        hw_fifo_stat = devmem_r(ip, user, env, 0x84)
         stop_cyclic_tx(tb)
         tb = None
+
+        hw_meta_24 = decode_pkt_meta(hw_fifo_stat)
+        hw_psdu_24 = read_mailbox_psdu(ip, user, env, hw_meta_24['psdu_len']) if hw_meta_24['pkt_avail_cnt'] > 0 else b''
+        hw_24_match = (
+            hw_lsig_cnt >= 5
+            and hw_fcs_ok_cnt >= 5
+            and hw_fcs_bad_cnt == 0
+            and hw_meta_24['pkt_avail_cnt'] >= 1
+            and hw_meta_24['fcs_ok']
+            and hw_meta_24['rate_code'] == 0x9
+            and hw_meta_24['psdu_len'] == len(expected_psdu)
+            and hw_psdu_24 == expected_psdu
+        )
+        devmem_w(ip, user, env, 0x84, 0x00000001)        # Pop head packet slot
+        hw_fifo_after_pop = decode_pkt_meta(devmem_r(ip, user, env, 0x84))
+        hw_pop_ok = hw_fifo_after_pop['pkt_avail_cnt'] < hw_meta_24['pkt_avail_cnt']
 
         rx_z = rx_dma[:, 0].astype(np.float64) + 1j * rx_dma[:, 1].astype(np.float64)
         decoded_ok = False
@@ -557,7 +607,42 @@ def run_test(ip, user, password, sample_rate, freq_hz):
                 }
                 break
 
-        # 3) Wi-Fi 6 (802.11ax) RL-SIG burst -> OFDM_HE_CNT increments
+        # 3) Passive-mode (gate_en=0, dec_en=1) 12 Mbps QPSK HW decode + 0x800 mailbox check
+        devmem_w(ip, user, env, 0x50, 0x00000101)        # mon_en | dec_en (passive DMA bypass)
+        payload_12m = b'PLUTOSKY_PASSIVE_12M_QPSK_V4'
+        wf_12m, expected_psdu_12m = build_80211a_frame(payload_12m, rate=12, with_fcs=True)
+        tx_12m_c = scale_to_tx_complex64(wf_12m, peak_lsb=1400.0)
+        noise_12m = (4.0 * (rng.standard_normal(buf_len) + 1j * rng.standard_normal(buf_len)) / 2048.0).astype(np.complex64)
+        noise_12m[512:512 + len(tx_12m_c)] = tx_12m_c
+
+        tb = start_cyclic_tx(ip, noise_12m, sample_rate, freq_hz)
+        time.sleep(0.25)
+        devmem_w(ip, user, env, 0x18, 0x00000001)
+        time.sleep(0.25)
+        p12_out_cnt = devmem_r(ip, user, env, 0x70)
+        p12_lsig_cnt = devmem_r(ip, user, env, 0x74)
+        p12_fcs_ok_cnt = devmem_r(ip, user, env, 0x78)
+        p12_fcs_bad_cnt = devmem_r(ip, user, env, 0x7C)
+        p12_fifo_stat = devmem_r(ip, user, env, 0x84)
+        stop_cyclic_tx(tb)
+        tb = None
+
+        hw_meta_12 = decode_pkt_meta(p12_fifo_stat)
+        hw_psdu_12 = read_mailbox_psdu(ip, user, env, hw_meta_12['psdu_len']) if hw_meta_12['pkt_avail_cnt'] > 0 else b''
+        hw_12_match = (
+            p12_out_cnt == 0
+            and p12_lsig_cnt >= 5
+            and p12_fcs_ok_cnt >= 5
+            and p12_fcs_bad_cnt == 0
+            and hw_meta_12['pkt_avail_cnt'] >= 1
+            and hw_meta_12['fcs_ok']
+            and hw_meta_12['rate_code'] == 0xA
+            and hw_meta_12['psdu_len'] == len(expected_psdu_12m)
+            and hw_psdu_12 == expected_psdu_12m
+        )
+
+        # 4) Wi-Fi 6 (802.11ax) RL-SIG burst -> OFDM_HE_CNT increments
+        devmem_w(ip, user, env, 0x50, 0x00000127)
         wf_he = build_he_rlsig_burst()
         tx_he_c = scale_to_tx_complex64(wf_he, peak_lsb=1400.0)
         noise_he = (4.0 * (rng.standard_normal(buf_len) + 1j * rng.standard_normal(buf_len)) / 2048.0).astype(np.complex64)
@@ -584,11 +669,16 @@ def run_test(ip, user, password, sample_rate, freq_hz):
             and idle_stf_cnt == 0
             and idle_lts_cnt == 0
             and idle_out_cnt == 0
+            and idle_lsig_cnt == 0
+            and idle_fcs_ok_cnt == 0
             and pkt_stf_cnt >= 5
             and pkt_lts_cnt >= 5
             and pkt_out_cnt > 0
             and gate_ratio < 0.20
             and decoded_ok
+            and hw_24_match
+            and hw_pop_ok
+            and hw_12_match
             and he_lts_cnt >= 5
             and he_cnt >= 1
         )
@@ -603,6 +693,8 @@ def run_test(ip, user, password, sample_rate, freq_hz):
                 'stf_cnt': idle_stf_cnt,
                 'lts_cnt': idle_lts_cnt,
                 'out_smp_cnt': idle_out_cnt,
+                'lsig_cnt': idle_lsig_cnt,
+                'fcs_ok_cnt': idle_fcs_ok_cnt,
             },
             'dot11a_24mbps': {
                 'rx_sample_cnt': pkt_rx_cnt,
@@ -614,6 +706,23 @@ def run_test(ip, user, password, sample_rate, freq_hz):
                 'last_cfo_hz': round(cfo_hz, 1),
                 'decoded_ok': decoded_ok,
                 'decode': decoded_info,
+                'hw_decoder': {
+                    'lsig_cnt': hw_lsig_cnt,
+                    'fcs_ok_cnt': hw_fcs_ok_cnt,
+                    'fcs_bad_cnt': hw_fcs_bad_cnt,
+                    'last_sig': f'0x{hw_last_sig:08X}',
+                    'fifo_status': f'0x{hw_fifo_stat:08X}',
+                    'psdu_match': hw_24_match,
+                    'pop_ok': hw_pop_ok,
+                },
+            },
+            'passive_12mbps': {
+                'out_smp_cnt': p12_out_cnt,
+                'lsig_cnt': p12_lsig_cnt,
+                'fcs_ok_cnt': p12_fcs_ok_cnt,
+                'fcs_bad_cnt': p12_fcs_bad_cnt,
+                'fifo_status': f'0x{p12_fifo_stat:08X}',
+                'psdu_match': hw_12_match,
             },
             'wifi6_he_rlsig': {
                 'stf_cnt': he_stf_cnt,
@@ -627,7 +736,7 @@ def run_test(ip, user, password, sample_rate, freq_hz):
         stop_cyclic_tx(tb)
         try:
             devmem_w(ip, user, env, 0x0C, 0x00000083)
-            devmem_w(ip, user, env, 0x50, 0x00000001)
+            devmem_w(ip, user, env, 0x50, 0x00000101)
             devmem_w(ip, user, env, 0x58, 0x00A00320)
         except Exception:
             pass
