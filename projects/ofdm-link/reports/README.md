@@ -7,6 +7,7 @@ Evidence reports and architecture notes for `projects/ofdm-link/`, grouped by to
 | Report | Milestone | Status | Summary |
 |---|---|---|---|
 | [live-video-qpsk-e2e-report.md](rf-demos/live-video-qpsk-e2e-report.md) | M-D1-GR / M-D1b | Done | End-to-end technical report: QPSK live JPEG video architecture, DSP, 13-run sweep, and accepted metrics (~8 fps, ~161–165 ms median latency, 98–100% delivery) |
+| [live-video-stages-capture.md](rf-demos/live-video-stages-capture.md) | M-D1b | Done | Real over-the-air stage capture & waveform/constellation/packet plots (`Stage D`, `F1-F5`, `G1-G3`) at 2.45 GHz |
 | [live-video-qpsk.md](rf-demos/live-video-qpsk.md) | M-D1-GR | Done | Live-video parameter sweep, credit-pacing analysis, and accepted RF baseline |
 | [live-video-mp4-split-pc.md](rf-demos/live-video-mp4-split-pc.md) | M-D1b | Done | MP4 input via `ffmpeg`, Linux-TX / Mac-RX split-PC runbook, and bundle packaging |
 | [file-transfer-qpsk.md](rf-demos/file-transfer-qpsk.md) | M-D0-GR | Done | Two-PlutoSky QPSK file transfer with 3× repeat and SHA-256 verification |

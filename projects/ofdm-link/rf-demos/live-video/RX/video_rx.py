@@ -10,7 +10,7 @@ import sys
 import threading
 
 from PyQt5 import Qt, QtCore, QtWidgets
-from gnuradio import blocks, digital, gr, iio, qtgui
+from gnuradio import analog, blocks, digital, gr, iio, qtgui
 from gnuradio.fft import window
 from gnuradio.filter import firdes
 import sip
@@ -34,7 +34,8 @@ def _clear_layout(layout):
 
 def snipfcn_reduce_video_buffering(self):
     # Keep scheduler batches small; Windows rounds byte buffers to at least 64 KiB.
-    for name in ('blocks_char_to_float_0_0_1_0', 'blocks_unpack_k_bits_bb_0',
+    for name in ('analog_agc2_xx_0', 'agc_c2f', 'agc_rail_i', 'agc_rail_q', 'agc_f2c',
+                 'blocks_char_to_float_0_0_1_0', 'blocks_unpack_k_bits_bb_0',
                  'blocks_throttle2_1', 'channels_channel_model_0',
                  'digital_pfb_clock_sync_xxx_0', 'digital_linear_equalizer_0',
                  'digital_costas_loop_cc_0', 'digital_constellation_decoder_cb_0',
@@ -77,7 +78,7 @@ def _make_const_sink(title):
 class RxFlowgraph(gr.top_block):
     """Recreatable GNU Radio RX flowgraph (ensures clean IIO buffer teardown/reopen)."""
 
-    def __init__(self, rx_uri, bit_rate, uhd_gain, metrics_log=None, frame_dump_dir=None,
+    def __init__(self, rx_uri, bit_rate, uhd_gain, gain_mode='manual', metrics_log=None, frame_dump_dir=None,
                  iq_nsamps=256, iq_auto_trigger=True, iq_autoscale=True):
         gr.top_block.__init__(self, 'Live Video Receiver B Flowgraph', catch_exceptions=True)
         self.bit_rate = int(bit_rate)
@@ -88,14 +89,15 @@ class RxFlowgraph(gr.top_block):
             [0, 1, 2, 3], 4, 2, 2, 1, 1,
         ).base()
         self.nfilts = 32
-        self.variable_adaptive_algorithm = digital.adaptive_algorithm_cma(self.qpsk, 0.001, 4).base()
+        self.variable_adaptive_algorithm = digital.adaptive_algorithm_cma(self.qpsk, 0.0006, 4).base()
         self.uhd_gain = float(uhd_gain)
+        self.gain_mode = str(gain_mode)
         self.samp_rate_after_constellation = int(self.symbol_rate * self.sps)
         self.rx_uri = rx_uri
         self.rrc_taps = firdes.root_raised_cosine(
             self.nfilts, self.nfilts, 1.0 / float(self.sps), 0.35, 11 * self.sps * self.nfilts
         )
-        self.phase_bw = 0.0628
+        self.phase_bw = 0.045
         self.freq = 2.45e9
         self.excess_bw = 0.35
 
@@ -107,8 +109,9 @@ class RxFlowgraph(gr.top_block):
         self.r2_source.set_len_tag_key('')
         self.r2_source.set_frequency(int(self.freq))
         self.r2_source.set_samplerate(self.samp_rate_after_constellation)
-        self.r2_source.set_gain_mode(0, 'manual')
-        self.r2_source.set_gain(0, self.uhd_gain)
+        self.r2_source.set_gain_mode(0, self.gain_mode)
+        if self.gain_mode == 'manual':
+            self.r2_source.set_gain(0, self.uhd_gain)
         self.r2_source.set_quadrature(True)
         self.r2_source.set_rfdc(True)
         self.r2_source.set_bbdc(True)
@@ -161,6 +164,12 @@ class RxFlowgraph(gr.top_block):
         self.epy_block_0._metrics_log = metrics_log
         self.epy_block_0._frame_dump_dir = frame_dump_dir
 
+        self.analog_agc2_xx_0 = analog.agc2_cc(1e-1, 1e-3, 0.45, 1.0)
+        self.analog_agc2_xx_0.set_max_gain(64.0)
+        self.agc_c2f = blocks.complex_to_float(1)
+        self.agc_rail_i = analog.rail_ff(-0.8, 0.8)
+        self.agc_rail_q = analog.rail_ff(-0.8, 0.8)
+        self.agc_f2c = blocks.float_to_complex(1)
         self.digital_pfb_clock_sync_xxx_0 = digital.pfb_clock_sync_ccf(
             self.sps, (2 * 3.14 / 100.0), self.rrc_taps, self.nfilts, 0, 0.5, 2
         )
@@ -189,7 +198,13 @@ class RxFlowgraph(gr.top_block):
         self.connect((self.digital_map_bb_0, 0), (self.sym_probe, 0))
         self.connect((self.digital_pfb_clock_sync_xxx_0, 0), (self.digital_linear_equalizer_0, 0))
         self.connect((self.digital_pfb_clock_sync_xxx_0, 0), (self.qtgui_const_sink_x_0_0_1_0, 0))
-        self.connect((self.r2_source, 0), (self.digital_pfb_clock_sync_xxx_0, 0))
+        self.connect((self.r2_source, 0), (self.analog_agc2_xx_0, 0))
+        self.connect((self.analog_agc2_xx_0, 0), (self.agc_c2f, 0))
+        self.connect((self.agc_c2f, 0), (self.agc_rail_i, 0))
+        self.connect((self.agc_c2f, 1), (self.agc_rail_q, 0))
+        self.connect((self.agc_rail_i, 0), (self.agc_f2c, 0))
+        self.connect((self.agc_rail_q, 0), (self.agc_f2c, 1))
+        self.connect((self.agc_f2c, 0), (self.digital_pfb_clock_sync_xxx_0, 0))
         self.connect((self.r2_source, 0), (self.qtgui_const_sink_x_0_0_0, 0))
         self.connect((self.r2_source, 0), (self.qtgui_freq_sink_x_0, 0))
         self.connect((self.r2_source, 0), (self.rx_iq_time, 0))
@@ -199,7 +214,14 @@ class RxFlowgraph(gr.top_block):
 
     def set_uhd_gain(self, uhd_gain):
         self.uhd_gain = float(uhd_gain)
-        self.r2_source.set_gain(0, self.uhd_gain)
+        if self.gain_mode == 'manual':
+            self.r2_source.set_gain(0, self.uhd_gain)
+
+    def set_gain_mode(self, mode):
+        self.gain_mode = str(mode)
+        self.r2_source.set_gain_mode(0, self.gain_mode)
+        if self.gain_mode == 'manual':
+            self.r2_source.set_gain(0, self.uhd_gain)
 
     def set_iq_nsamps(self, nsamps):
         self.rx_iq_time.set_nsamps(int(nsamps))
@@ -233,17 +255,18 @@ class RxFlowgraph(gr.top_block):
 class LiveVideoRxWindow(Qt.QWidget):
     """Persistent RX GUI window supporting Start/Stop cycles and post-stop inspection."""
 
-    def __init__(self, rx_uri=None, bit_rate=None, rx_gain=35.0, metrics_log=None,
+    def __init__(self, rx_uri=None, bit_rate=None, rx_gain=35.0, gain_mode='manual', metrics_log=None,
                  frame_dump_dir=None, no_fpga_telemetry=False, app=None):
         super().__init__()
         self._app = app
         self.rx_uri = rx_uri or os.environ.get('RX_URI', 'ip:192.168.5.200')
-        self.bit_rate = int(bit_rate or os.environ.get('VIDEO_BIT_RATE', '1024000'))
+        self.bit_rate = int(bit_rate or os.environ.get('VIDEO_BIT_RATE', '2048000'))
         self.symbol_rate = self.bit_rate / 2.0
         self.sps = 4
         self.samp_rate_after_constellation = int(self.symbol_rate * self.sps)
         self.freq = 2.45e9
         self.uhd_gain = float(rx_gain)
+        self.gain_mode = str(gain_mode or os.environ.get('VIDEO_RX_GAIN_MODE', 'manual'))
         self._metrics_log = metrics_log
         self._frame_dump_dir = frame_dump_dir
         self._no_fpga_telemetry = bool(no_fpga_telemetry)
@@ -339,12 +362,18 @@ class LiveVideoRxWindow(Qt.QWidget):
         self._gain_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
         self._gain_slider.setRange(0, 70)
         self._gain_slider.setValue(int(round(self.uhd_gain)))
-        self._gain_slider.setFixedWidth(150)
+        self._gain_slider.setFixedWidth(140)
+        self._gain_slider.setEnabled(self.gain_mode == 'manual')
         top_bar.addWidget(self._gain_slider)
-        self._gain_val_lbl = QtWidgets.QLabel(f'{self.uhd_gain:.0f} dB')
+        self._gain_val_lbl = QtWidgets.QLabel('AGC' if self.gain_mode == 'slow_attack' else f'{self.uhd_gain:.0f} dB')
         self._gain_val_lbl.setStyleSheet('font-family:monospace; font-weight:700; min-width:44px;')
         top_bar.addWidget(self._gain_val_lbl)
         self._gain_slider.valueChanged.connect(self.set_uhd_gain)
+
+        self._agc_chk = QtWidgets.QCheckBox('Auto RF Gain (AGC)')
+        self._agc_chk.setChecked(self.gain_mode == 'slow_attack')
+        self._agc_chk.toggled.connect(self._on_gain_mode_toggled)
+        top_bar.addWidget(self._agc_chk)
 
         self._rf_banner_lbl = QtWidgets.QLabel(
             f'URI: {self.rx_uri} | {self.freq/1e9:.4f} GHz | '
@@ -564,6 +593,7 @@ class LiveVideoRxWindow(Qt.QWidget):
                 rx_uri=self.rx_uri,
                 bit_rate=self.bit_rate,
                 uhd_gain=self.uhd_gain,
+                gain_mode=self.gain_mode,
                 metrics_log=self._metrics_log,
                 frame_dump_dir=self._frame_dump_dir,
                 iq_nsamps=self._iq_nsamps,
@@ -624,9 +654,17 @@ class LiveVideoRxWindow(Qt.QWidget):
 
     def set_uhd_gain(self, uhd_gain):
         self.uhd_gain = float(uhd_gain)
-        self._gain_val_lbl.setText(f'{self.uhd_gain:.0f} dB')
+        if self.gain_mode == 'manual':
+            self._gain_val_lbl.setText(f'{self.uhd_gain:.0f} dB')
         if self._fg is not None and self._running:
             self._fg.set_uhd_gain(self.uhd_gain)
+
+    def _on_gain_mode_toggled(self, checked):
+        self.gain_mode = 'slow_attack' if checked else 'manual'
+        self._gain_slider.setEnabled(not checked)
+        self._gain_val_lbl.setText('AGC' if checked else f'{self.uhd_gain:.0f} dB')
+        if self._fg is not None and self._running:
+            self._fg.set_gain_mode(self.gain_mode)
 
     def _on_iq_nsamps_changed(self, _index):
         nsamps = self._iq_nsamps_combo.currentData()
@@ -657,7 +695,7 @@ class LiveVideoRxWindow(Qt.QWidget):
             e_txt = f"{e_tag} | {fpga['values'].get('RSSI', '--')}"
             e_state = 'ok'
         else:
-            e_txt = f'gain {self.uhd_gain:.0f} dB'
+            e_txt = 'AGC (slow)' if self.gain_mode == 'slow_attack' else f'gain {self.uhd_gain:.0f} dB'
             e_state = 'warn' if not self._no_fpga_telemetry else 'idle'
         self.ribbon.set_stage('E', e_txt, e_state)
 
@@ -698,7 +736,8 @@ class LiveVideoRxWindow(Qt.QWidget):
         # Tab 0 overview strip
         self._ov_rf_card.set_value('AD9361 Peak (I, Q)', f"({raw['peak_lsb_i']}, {raw['peak_lsb_q']}) / 2048")
         self._ov_rf_card.set_value('RMS / Headroom', f"{raw['rms_dbfs']:.1f} dBFS")
-        self._ov_rf_card.set_value('Clip % / Gain', f"{raw['clip_pct']:.2f}% | {self.uhd_gain:.0f} dB",
+        gain_txt = 'AGC' if self.gain_mode == 'slow_attack' else f'{self.uhd_gain:.0f} dB'
+        self._ov_rf_card.set_value('Clip % / Gain', f"{raw['clip_pct']:.2f}% | {gain_txt}",
                                    '#ef4444' if raw['clip_pct'] > 1.0 else '#f8fafc')
 
         self._ov_phy_card.set_value('Costas EVM', f'{evm:.1f}%' if evm is not None else '--')
@@ -808,8 +847,10 @@ r2_camera_only_rx = LiveVideoRxWindow
 def main(top_block_cls=LiveVideoRxWindow, options=None):
     parser = ArgumentParser(description='PlutoSky live video RX')
     parser.add_argument('--rx-uri', default=os.environ.get('RX_URI', 'ip:192.168.5.200'))
-    parser.add_argument('--bit-rate', type=int, default=int(os.environ.get('VIDEO_BIT_RATE', '1024000')))
+    parser.add_argument('--bit-rate', type=int, default=int(os.environ.get('VIDEO_BIT_RATE', '2048000')))
     parser.add_argument('--rx-gain', type=float, default=float(os.environ.get('VIDEO_RX_GAIN', '35.0')))
+    parser.add_argument('--gain-mode', choices=('manual', 'slow_attack'),
+                        default=os.environ.get('VIDEO_RX_GAIN_MODE', 'manual'))
     parser.add_argument('--metrics-log', default=os.environ.get('VIDEO_RX_METRICS_LOG'))
     parser.add_argument('--no-autostart', action='store_true',
                         help='Open GUI in stopped state until Start RX is clicked')
@@ -831,6 +872,7 @@ def main(top_block_cls=LiveVideoRxWindow, options=None):
         rx_uri=args.rx_uri,
         bit_rate=args.bit_rate,
         rx_gain=args.rx_gain,
+        gain_mode=args.gain_mode,
         metrics_log=args.metrics_log,
         frame_dump_dir=os.environ.get('VIDEO_RX_FRAME_DIR'),
         no_fpga_telemetry=args.no_fpga_telemetry,
@@ -854,7 +896,7 @@ def main(top_block_cls=LiveVideoRxWindow, options=None):
             qapp.processEvents()
             sys.exit(1)
     win.show()
-    print(f'RX uri={win.rx_uri} freq={win.freq/1e9:.4f} GHz', flush=True)
+    print(f'RX uri={win.rx_uri} freq={win.freq/1e9:.4f} GHz bitrate={win.bit_rate} gain_mode={win.gain_mode}', flush=True)
     qapp.exec_()
 
 

@@ -1,13 +1,25 @@
 """Version 1 live JPEG video transport, independent of the old file protocol."""
+import collections
+import io
 import json
 import os
+import secrets
 import shutil
 import socket
 import struct
 import subprocess
+import threading
 import time
 import zlib
 import numpy as np
+from PyQt5 import QtCore, QtGui, QtWidgets, QtMultimedia
+
+try:
+    from PIL import Image
+    _PIL_LANCZOS = Image.Resampling.LANCZOS if hasattr(Image, 'Resampling') else Image.LANCZOS
+except ImportError:
+    Image = None
+    _PIL_LANCZOS = None
 
 SYNC = bytes.fromhex('acdda4e2f28c20fc')
 HEADER = struct.Struct('!BBHIIHH')
@@ -150,8 +162,57 @@ class UnitAssembler:
         self.units += 1
         return session, sequence, raw[4:]
 
-import threading
-from PyQt5 import QtCore, QtGui, QtWidgets, QtMultimedia
+def _qimage_to_pil(image):
+    rgb = image if image.format() == QtGui.QImage.Format_RGB888 else image.convertToFormat(QtGui.QImage.Format_RGB888)
+    w, h = rgb.width(), rgb.height()
+    bpl = rgb.bytesPerLine()
+    ptr = rgb.constBits()
+    ptr.setsize(h * bpl)
+    arr = np.frombuffer(ptr, dtype=np.uint8).reshape(h, bpl)[:, :w * 3].reshape(h, w, 3)
+    return Image.fromarray(np.ascontiguousarray(arr), mode='RGB')
+
+
+def _pil_to_qpixmap(pil_img, dpr=1.0):
+    rgb = pil_img if pil_img.mode == 'RGB' else pil_img.convert('RGB')
+    w, h = rgb.size
+    raw = rgb.tobytes()
+    qimg = QtGui.QImage(raw, w, h, w * 3, QtGui.QImage.Format_RGB888).copy()
+    pix = QtGui.QPixmap.fromImage(qimg)
+    pix.setDevicePixelRatio(dpr)
+    return pix
+
+
+def _pil_fit_size(src_w, src_h, max_w, max_h, upscale=True):
+    if src_w <= 0 or src_h <= 0 or max_w <= 0 or max_h <= 0:
+        return max(1, max_w), max(1, max_h)
+    scale = min(max_w / float(src_w), max_h / float(src_h))
+    if not upscale:
+        scale = min(1.0, scale)
+    return max(1, int(round(src_w * scale))), max(1, int(round(src_h * scale)))
+
+
+def _jpeg_encode_ladder(target_q, init_sub):
+    specs = ((0, 68, 2), (1, 52, 5), (2, 42, 5))
+    top_caps = {1: 80, 2: 70}
+    seen = set()
+    for sub, floor_q, step in specs:
+        if sub < init_sub:
+            continue
+        start_q = target_q if sub == init_sub else min(target_q, top_caps[sub])
+        if start_q < floor_q:
+            if (start_q, sub) not in seen:
+                seen.add((start_q, sub))
+                yield start_q, sub
+            continue
+        q = start_q
+        while q >= floor_q:
+            if (q, sub) not in seen:
+                seen.add((q, sub))
+                yield q, sub
+            q -= step
+        if (floor_q, sub) not in seen:
+            seen.add((floor_q, sub))
+            yield floor_q, sub
 
 
 def live_test_image(index, width, height):
@@ -279,6 +340,7 @@ class LiveQtBridge(QtCore.QObject):
         self.capture_timer=None
         self.serial=None
         self.pixmap=None
+        self._pil_image=None
         self.last_size=None
         self.test_index=0
         self._stopping=False
@@ -325,8 +387,9 @@ class LiveQtBridge(QtCore.QObject):
                 self.preview_choice=QtWidgets.QComboBox()
                 self.preview_choice.addItems(['Original source image','Image sent over the air'])
                 controls.addWidget(self.preview_choice)
-            self.enlarge=QtWidgets.QCheckBox('Fit to window (may look blurry)')
-            self.enlarge.setChecked(False)
+            self.enlarge=QtWidgets.QCheckBox('Fit to panel (HiDPI Lanczos)')
+            self.enlarge.setChecked(True)
+            self.enlarge.toggled.connect(self._on_display_opt_changed)
             controls.addWidget(self.enlarge)
             controls.addStretch(1)
             layout.addLayout(controls)
@@ -350,6 +413,11 @@ class LiveQtBridge(QtCore.QObject):
         self.video_timer.start(25)
 
     @QtCore.pyqtSlot()
+    def _on_display_opt_changed(self):
+        self.last_size=None
+        self.update_player()
+
+    @QtCore.pyqtSlot()
     def update_player(self):
         original=self.role=='tx' and self.preview_choice.currentIndex()==0
         kind='original' if original else 'transmitted'
@@ -359,18 +427,49 @@ class LiveQtBridge(QtCore.QObject):
         latest=self.block.get_original_frame() if original else self.block.get_latest_frame()
         if latest and latest[0]!=self.serial:
             self.serial,payload=latest
-            image=payload if original else QtGui.QImage.fromData(payload,'JPEG')
-            if image.isNull():
-                self.block._error='The received image cannot be decoded'
+            if Image is not None:
+                try:
+                    if original:
+                        self._pil_image=_qimage_to_pil(payload)
+                    else:
+                        with Image.open(io.BytesIO(payload)) as dec:
+                            self._pil_image=dec.convert('RGB')
+                    self.pixmap=None
+                    self.last_size=None
+                    if self.role=='rx':self.block.displayed_frames+=1
+                except Exception:
+                    self.block._error='The received image cannot be decoded'
             else:
-                self.pixmap=QtGui.QPixmap.fromImage(image)
-                self.last_size=None
-                if self.role=='rx':self.block.displayed_frames+=1
-        size=self.picture.size();render_key=(size.width(),size.height(),self.enlarge.isChecked())
-        if self.pixmap is not None and render_key!=self.last_size:
-            target=size if self.enlarge.isChecked() else QtCore.QSize(min(size.width(),self.pixmap.width()),min(size.height(),self.pixmap.height()))
-            self.picture.setPixmap(self.pixmap.scaled(target,QtCore.Qt.KeepAspectRatio,QtCore.Qt.SmoothTransformation))
-            self.last_size=render_key
+                image=payload if original else QtGui.QImage.fromData(payload,'JPEG')
+                if image.isNull():
+                    self.block._error='The received image cannot be decoded'
+                else:
+                    self.pixmap=QtGui.QPixmap.fromImage(image)
+                    self._pil_image=None
+                    self.last_size=None
+                    if self.role=='rx':self.block.displayed_frames+=1
+        size=self.picture.size()
+        if size.width()>0 and size.height()>0:
+            dpr=max(1.0,float(self.picture.devicePixelRatioF()))
+            render_key=(size.width(),size.height(),round(dpr,3),self.enlarge.isChecked())
+            if render_key!=self.last_size:
+                if Image is not None and self._pil_image is not None:
+                    src_w,src_h=self._pil_image.size
+                    log_w,log_h=_pil_fit_size(src_w,src_h,size.width(),size.height(),upscale=self.enlarge.isChecked())
+                    phys_w=max(1,int(round(log_w*dpr)))
+                    phys_h=max(1,int(round(log_h*dpr)))
+                    scaled=self._pil_image if (phys_w,phys_h)==(src_w,src_h) else self._pil_image.resize((phys_w,phys_h),_PIL_LANCZOS)
+                    self.picture.setPixmap(_pil_to_qpixmap(scaled,dpr=dpr))
+                    self.last_size=render_key
+                elif self.pixmap is not None:
+                    src_w,src_h=self.pixmap.width(),self.pixmap.height()
+                    log_w,log_h=_pil_fit_size(src_w,src_h,size.width(),size.height(),upscale=self.enlarge.isChecked())
+                    phys_w=max(1,int(round(log_w*dpr)))
+                    phys_h=max(1,int(round(log_h*dpr)))
+                    pix=self.pixmap.scaled(phys_w,phys_h,QtCore.Qt.KeepAspectRatio,QtCore.Qt.SmoothTransformation)
+                    pix.setDevicePixelRatio(dpr)
+                    self.picture.setPixmap(pix)
+                    self.last_size=render_key
         self.status.setText(self.block.get_status())
 
     def _test_tick(self):
@@ -449,7 +548,7 @@ class LiveQtBridge(QtCore.QObject):
             raise RuntimeError('ffmpeg is required for --source-mode file')
         w,h=self.block._width,self.block._height
         self._frame_bytes=w*h*3
-        vf=f'scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1'
+        vf=f'scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1'
         cmd=['ffmpeg','-hide_banner','-loglevel','error',
              '-stream_loop','-1','-i',path,
              '-vf',vf,'-r',str(self.block._fps),
@@ -557,21 +656,19 @@ class LiveQtBridge(QtCore.QObject):
             self.camera.deleteLater()
             self.camera=None
 
-import collections
-import secrets
 from gnuradio import gr
 
 
 class VideoSource(gr.sync_block):
     """Camera / test-pattern / MP4-file -> JPEG video stream over QPSK."""
-    def __init__(self,source_mode='camera',camera_name='default',video_width=320,
-                 video_height=240,video_fps=8,jpeg_quality=65,max_frame_bytes=10000,
-                 radio_bitrate=1024000,video_path='',listen_port=4701):
+    def __init__(self,source_mode='camera',camera_name='default',video_width=640,
+                 video_height=360,video_fps=8,jpeg_quality=82,max_frame_bytes=22000,
+                 radio_bitrate=2048000,video_path='',listen_port=4701):
         gr.sync_block.__init__(self,name='Camera Live Stream (Qt/JPEG)',in_sig=None,out_sig=[np.uint8])
         self.set_max_output_buffer(65536)
         self.set_max_noutput_items(4096)
         self._consumed_bytes=None
-        self._credit_bytes=4096
+        self._credit_bytes=8192
         self._metrics_log=None
         self._frame_dump_dir=None
         self._mode,self._camera=str(source_mode),str(camera_name)
@@ -581,7 +678,7 @@ class VideoSource(gr.sync_block):
         self._max_bytes=int(max_frame_bytes)
         self._radio_bitrate=int(radio_bitrate)
         self._listen_port=int(listen_port)
-        if self._mode not in ('camera','test','file','net') or not 1<=self._fps<=30 or not 10<=self._quality<=90 or min(self._width,self._height)<64 or not 2000<=self._max_bytes<=20000:
+        if self._mode not in ('camera','test','file','net') or not 1<=self._fps<=30 or not 10<=self._quality<=95 or min(self._width,self._height)<64 or not 2000<=self._max_bytes<=65536:
             raise ValueError('Invalid video settings')
         if self._mode=='file' and not self._video_path:
             raise ValueError('source_mode=file requires video_path')
@@ -660,22 +757,71 @@ class VideoSource(gr.sync_block):
             if not self._next_encode or now-self._next_encode>1.0/self._fps:self._next_encode=now
             self._next_encode+=1.0/self._fps
             t_enc0=time.monotonic()
-            image=image.scaled(self._width,self._height,QtCore.Qt.KeepAspectRatio,QtCore.Qt.SmoothTransformation)
-            quality=self._last_quality or self._quality
-            if self._last_size<self._max_bytes*.75:quality=min(self._quality,quality+5)
-            while True:
-                buffer=QtCore.QBuffer()
-                buffer.open(QtCore.QIODevice.WriteOnly)
-                if not image.save(buffer,'JPEG',quality):raise RuntimeError('Qt JPEG encoding failed')
-                jpeg=bytes(buffer.data())
-                if len(jpeg)<=self._max_bytes:break
-                minimum=min(40,self._quality)
-                if quality>minimum:quality=max(minimum,quality-5)
+            jpeg=None
+            quality=self._quality
+            tx_w,tx_h=self._width,self._height
+            dumped_pil=None
+            dumped_qimg=None
+            if Image is not None:
+                pil_in=_qimage_to_pil(image)
+                in_w,in_h=pil_in.size
+                if (in_w,in_h)==(self._width,self._height):
+                    base_img=pil_in
                 else:
-                    if image.width()<=160 or image.height()<=90:
+                    fit_w,fit_h=_pil_fit_size(in_w,in_h,self._width,self._height,upscale=True)
+                    base_img=pil_in.resize((fit_w,fit_h),_PIL_LANCZOS)
+                init_sub=0 if self._max_bytes>=16000 else 1
+                cur_img=base_img
+                while True:
+                    cur_w,cur_h=cur_img.size
+                    found=False
+                    for cand_q,cand_sub in _jpeg_encode_ladder(self._quality,init_sub):
+                        buf=io.BytesIO()
+                        cur_img.save(buf,format='JPEG',quality=cand_q,subsampling=cand_sub,optimize=True)
+                        cand=buf.getvalue()
+                        if len(cand)<=self._max_bytes:
+                            jpeg=cand
+                            quality=cand_q
+                            tx_w,tx_h=cur_w,cur_h
+                            dumped_pil=cur_img
+                            found=True
+                            break
+                    if found:
+                        break
+                    next_w,next_h=round(cur_w*0.88),round(cur_h*0.88)
+                    if next_w<=160 or next_h<=90:
                         self.oversize_frames+=1
                         return
-                    image=image.scaled(round(image.width()*.85),round(image.height()*.85),QtCore.Qt.KeepAspectRatio,QtCore.Qt.SmoothTransformation)
+                    cur_img=base_img.resize((next_w,next_h),_PIL_LANCZOS)
+            else:
+                base_img=image if (image.width(),image.height())==(self._width,self._height) else image.scaled(self._width,self._height,QtCore.Qt.KeepAspectRatio,QtCore.Qt.SmoothTransformation)
+                cur_img=base_img
+                minimum=min(40,self._quality)
+                while True:
+                    quality=self._quality
+                    found=False
+                    while True:
+                        buffer=QtCore.QBuffer()
+                        buffer.open(QtCore.QIODevice.WriteOnly)
+                        if not cur_img.save(buffer,'JPEG',quality):
+                            raise RuntimeError('Qt JPEG encoding failed')
+                        cand=bytes(buffer.data())
+                        if len(cand)<=self._max_bytes:
+                            jpeg=cand
+                            tx_w,tx_h=cur_img.width(),cur_img.height()
+                            dumped_qimg=cur_img
+                            found=True
+                            break
+                        if quality<=minimum:
+                            break
+                        quality=max(minimum,quality-5)
+                    if found:
+                        break
+                    next_w,next_h=round(cur_img.width()*0.88),round(cur_img.height()*0.88)
+                    if next_w<=160 or next_h<=90:
+                        self.oversize_frames+=1
+                        return
+                    cur_img=base_img.scaled(next_w,next_h,QtCore.Qt.KeepAspectRatio,QtCore.Qt.SmoothTransformation)
             encode_ms=(time.monotonic()-t_enc0)*1000.0
             sequence=self.encoded_frames & 0xffffffff
             pkts=split_unit(jpeg,self._session,sequence)
@@ -686,7 +832,7 @@ class VideoSource(gr.sync_block):
                 self._queue.append(wire)
                 self.encoded_frames+=1;self.encoded_bytes+=len(jpeg)
                 self._latest=(self.encoded_frames,jpeg)
-                self._last_quality=quality;self._last_size=len(jpeg);self._tx_size=(image.width(),image.height())
+                self._last_quality=quality;self._last_size=len(jpeg);self._tx_size=(tx_w,tx_h)
                 self.last_parts_count=len(pkts);self.last_sequence=sequence
                 self.last_encode_ms=encode_ms;self.last_packet_crc=last_crc
                 done_t=time.monotonic()
@@ -696,9 +842,14 @@ class VideoSource(gr.sync_block):
                 now_mono=time.monotonic()
                 now_wall=time.time()
                 with open(self._metrics_log,'a') as fh:
-                    fh.write(json.dumps({'event':'tx_encode','session':self._session,'sequence':sequence,'mono':now_mono,'wall':now_wall,'bytes':len(jpeg),'width':image.width(),'height':image.height()})+'\n')
+                    fh.write(json.dumps({'event':'tx_encode','session':self._session,'sequence':sequence,'mono':now_mono,'wall':now_wall,'bytes':len(jpeg),'width':tx_w,'height':tx_h,'quality':quality})+'\n')
             if self._frame_dump_dir and sequence % 50 == 0:
-                image.save(str(self._frame_dump_dir)+'/tx-frame-%04d.jpg' % sequence,'JPEG',85)
+                os.makedirs(str(self._frame_dump_dir),exist_ok=True)
+                out_path=str(self._frame_dump_dir)+'/tx-frame-%04d.jpg' % sequence
+                if dumped_pil is not None:
+                    dumped_pil.save(out_path,'JPEG',quality=85)
+                elif dumped_qimg is not None:
+                    dumped_qimg.save(out_path,'JPEG',85)
         except Exception as exc:
             self._error=str(exc)
 

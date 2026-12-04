@@ -1,4 +1,5 @@
 """Shared GNU Radio probes and PyQt5 stage-inspector widgets for QPSK live-video demo."""
+import collections
 import math
 import os
 import re
@@ -385,37 +386,70 @@ class FramePartsGrid(QtWidgets.QWidget):
 
 
 class FpgaTelemetryPoller(threading.Thread):
-    """Daemon thread polling AD9361 sysfs and optional dfe_rf @0x43C00000 CSRs via SSH."""
+    """Daemon thread maintaining one persistent SSH shell for AD9361 & dfe_rf telemetry."""
 
-    _REMOTE_PROBE_CMD = (
-        'ensm=$(cat /sys/bus/iio/devices/iio:device0/ensm_mode 2>/dev/null);'
-        'rssi=$(cat /sys/bus/iio/devices/iio:device0/in_voltage0_rssi 2>/dev/null);'
-        'rxg=$(cat /sys/bus/iio/devices/iio:device0/in_voltage0_hardwaregain 2>/dev/null);'
-        'txg=$(cat /sys/bus/iio/devices/iio:device0/out_voltage0_hardwaregain 2>/dev/null);'
-        'fs=$(cat /sys/bus/iio/devices/iio:device0/in_voltage_sampling_frequency 2>/dev/null);'
-        'rxlo=$(cat /sys/bus/iio/devices/iio:device0/out_altvoltage0_RX_LO_frequency 2>/dev/null);'
-        'txlo=$(cat /sys/bus/iio/devices/iio:device0/out_altvoltage1_TX_LO_frequency 2>/dev/null);'
-        'magic=$(devmem 0x43C00000 32 2>/dev/null);'
-        'echo "ENSM=$ensm";'
-        'echo "RSSI=$rssi";'
-        'echo "RXG=$rxg";'
-        'echo "TXG=$txg";'
-        'echo "FS=$fs";'
-        'echo "RXLO=$rxlo";'
-        'echo "TXLO=$txlo";'
-        'echo "MAGIC=$magic";'
-        'if [ "$magic" = "0x44464531" ]; then '
-        '  echo "VER=$(devmem 0x43C00004 32)";'
-        '  echo "CTRL=$(devmem 0x43C0000C 32)";'
-        '  echo "STATUS=$(devmem 0x43C0001C 32)";'
-        '  echo "RX_PEAK=$(devmem 0x43C00020 32)";'
-        '  echo "RX_CLIP=$(devmem 0x43C00024 32)";'
-        '  echo "TX_PEAK=$(devmem 0x43C00028 32)";'
-        '  echo "TX_CLIP=$(devmem 0x43C0002C 32)";'
-        '  echo "RX_DC=$(devmem 0x43C00030 32)";'
-        '  echo "RX_CNT=$(devmem 0x43C00034 32)";'
-        '  echo "TX_CNT=$(devmem 0x43C00038 32)";'
-        'fi'
+    _REMOTE_SHELL = (
+        'PHY="";'
+        'for d in /sys/bus/iio/devices/iio:device*; do '
+        '  [ "$(cat $d/name 2>/dev/null)" = "ad9361-phy" ] && PHY="$d" && break; '
+        'done;'
+        'DDS=$(devmem 0x79024000 32 2>/dev/null || echo 0x0);'
+        'MAGIC="0x0";'
+        'if [ "$DDS" != "0x00090162" ]; then '
+        '  MAGIC=$(devmem 0x43C00000 32 2>/dev/null || echo 0x0); '
+        'fi;'
+        'while IFS= read -r cmd; do '
+        '  case "$cmd" in '
+        '    Q) exit 0 ;; '
+        '    W\\ *) set -- $cmd; devmem "$2" 32 "$3" >/dev/null 2>&1 || true ;; '
+        '    R) MAGIC=$(devmem 0x43C00000 32 2>/dev/null || echo 0x0) ;; '
+        '  esac;'
+        '  ensm=$(cat $PHY/ensm_mode 2>/dev/null);'
+        '  rssi=$(cat $PHY/in_voltage0_rssi 2>/dev/null);'
+        '  rxg=$(cat $PHY/in_voltage0_hardwaregain 2>/dev/null);'
+        '  txg=$(cat $PHY/out_voltage0_hardwaregain 2>/dev/null);'
+        '  fs=$(cat $PHY/in_voltage_sampling_frequency 2>/dev/null);'
+        '  rxlo=$(cat $PHY/out_altvoltage0_RX_LO_frequency 2>/dev/null);'
+        '  txlo=$(cat $PHY/out_altvoltage1_TX_LO_frequency 2>/dev/null);'
+        '  echo "ENSM=$ensm";'
+        '  echo "RSSI=$rssi";'
+        '  echo "RXG=$rxg";'
+        '  echo "TXG=$txg";'
+        '  echo "FS=$fs";'
+        '  echo "RXLO=$rxlo";'
+        '  echo "TXLO=$txlo";'
+        '  echo "DDS=$DDS";'
+        '  echo "MAGIC=$MAGIC";'
+        '  if [ "$MAGIC" = "0x44464531" ]; then '
+        '    ver=$(devmem 0x43C00004 32);'
+        '    echo "VER=$ver";'
+        '    echo "CTRL=$(devmem 0x43C0000C 32)";'
+        '    echo "STATUS=$(devmem 0x43C0001C 32)";'
+        '    echo "RX_PEAK=$(devmem 0x43C00020 32)";'
+        '    echo "RX_CLIP=$(devmem 0x43C00024 32)";'
+        '    echo "TX_PEAK=$(devmem 0x43C00028 32)";'
+        '    echo "TX_CLIP=$(devmem 0x43C0002C 32)";'
+        '    echo "RX_DC=$(devmem 0x43C00030 32)";'
+        '    echo "RX_CNT=$(devmem 0x43C00034 32)";'
+        '    echo "TX_CNT=$(devmem 0x43C00038 32)";'
+        '    case "$ver" in '
+        '      0x0002*|0X0002*) '
+        '        echo "RX_PWR=$(devmem 0x43C0003C 32)";'
+        '        echo "TX_PWR=$(devmem 0x43C00040 32)";;'
+        '      0x0003*|0X0003*) '
+        '        echo "RX_PWR=$(devmem 0x43C0003C 32)";'
+        '        echo "TX_PWR=$(devmem 0x43C00040 32)";'
+        '        echo "OFDM_CTRL=$(devmem 0x43C00050 32)";'
+        '        echo "OFDM_STATUS=$(devmem 0x43C0005C 32)";'
+        '        echo "OFDM_STF_CNT=$(devmem 0x43C00060 32)";'
+        '        echo "OFDM_LTS_CNT=$(devmem 0x43C00064 32)";'
+        '        echo "OFDM_HE_CNT=$(devmem 0x43C00068 32)";'
+        '        echo "OFDM_LAST_CFO=$(devmem 0x43C0006C 32)";'
+        '        echo "OFDM_OUT_SMP_CNT=$(devmem 0x43C00070 32)";;'
+        '    esac;'
+        '  fi;'
+        '  echo "===END===";'
+        'done'
     )
 
     def __init__(self, board_ip, user='root', password='analog', interval_s=1.0):
@@ -426,11 +460,15 @@ class FpgaTelemetryPoller(threading.Thread):
         self.interval_s = float(interval_s)
         self._stop_ev = threading.Event()
         self._lock = threading.Lock()
+        self._cmd_q = collections.deque()
+        self._wake_ev = threading.Event()
+        self._proc = None
         self._askpass_path = None
         self._failures = 0
         self._snapshot = {
             'connected': False,
             'has_dfe': False,
+            'has_ofdm': False,
             'status_msg': f'Connecting to {board_ip}...',
             'values': {},
             'updated_mono': 0.0,
@@ -453,39 +491,81 @@ class FpgaTelemetryPoller(threading.Thread):
         env['DISPLAY'] = env.get('DISPLAY') or ':0'
         return env
 
-    def _run_ssh(self, remote_cmd, timeout_s=4.0):
-        cmd = [
+    def _ssh_base_cmd(self):
+        return [
             'ssh',
             '-o', 'StrictHostKeyChecking=no',
             '-o', 'UserKnownHostsFile=/dev/null',
             '-o', 'ConnectTimeout=2',
+            '-o', 'ServerAliveInterval=2',
+            '-o', 'ServerAliveCountMax=2',
             '-o', 'LogLevel=ERROR',
             '-o', 'PreferredAuthentications=password',
             '-o', 'PubkeyAuthentication=no',
             f'{self.user}@{self.board_ip}',
-            remote_cmd,
         ]
-        return subprocess.run(
-            cmd,
+
+    def _open_proc(self):
+        self._close_proc()
+        self._proc = subprocess.Popen(
+            self._ssh_base_cmd() + [self._REMOTE_SHELL],
             env=self._ssh_env(),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout_s,
+            bufsize=1,
             start_new_session=True,
         )
 
+    def _close_proc(self):
+        if self._proc is not None:
+            try:
+                if self._proc.stdin and not self._proc.stdin.closed:
+                    self._proc.stdin.write('Q\n')
+                    self._proc.stdin.flush()
+            except Exception:
+                pass
+            try:
+                self._proc.terminate()
+                self._proc.wait(timeout=0.8)
+            except Exception:
+                try:
+                    self._proc.kill()
+                except Exception:
+                    pass
+            self._proc = None
+
+    def _exchange(self, line_cmd):
+        if self._proc is None or self._proc.poll() is not None:
+            self._open_proc()
+        self._proc.stdin.write(line_cmd + '\n')
+        self._proc.stdin.flush()
+        vals = {}
+        while True:
+            ln = self._proc.stdout.readline()
+            if not ln:
+                raise EOFError('Persistent SSH telemetry stream closed')
+            s = ln.strip()
+            if s == '===END===':
+                break
+            if '=' in s:
+                k, v = s.split('=', 1)
+                vals[k.strip()] = v.strip()
+        return vals
+
     def write_csr(self, offset_hex, value_hex):
-        cmd = f'devmem $(printf "0x%08X" $((0x43C00000 + {offset_hex}))) 32 {value_hex}'
-        try:
-            res = self._run_ssh(cmd, timeout_s=4.0)
-            return res.returncode == 0
-        except Exception:
-            return False
+        addr = 0x43C00000 + int(offset_hex, 16)
+        val = int(value_hex, 16)
+        self._cmd_q.append(f'W 0x{addr:08X} 0x{val:08X}')
+        self._wake_ev.set()
+        return True
 
     def stop(self):
         self._stop_ev.set()
+        self._wake_ev.set()
         self.join(timeout=1.5)
+        self._close_proc()
         if self._askpass_path and os.path.isfile(self._askpass_path):
             try:
                 os.unlink(self._askpass_path)
@@ -498,6 +578,7 @@ class FpgaTelemetryPoller(threading.Thread):
             return {
                 'connected': self._snapshot['connected'],
                 'has_dfe': self._snapshot['has_dfe'],
+                'has_ofdm': self._snapshot.get('has_ofdm', False),
                 'status_msg': self._snapshot['status_msg'],
                 'values': dict(self._snapshot['values']),
                 'updated_mono': self._snapshot['updated_mono'],
@@ -505,43 +586,44 @@ class FpgaTelemetryPoller(threading.Thread):
 
     def run(self):
         while not self._stop_ev.is_set():
+            self._wake_ev.clear()
             try:
-                res = self._run_ssh(self._REMOTE_PROBE_CMD, timeout_s=4.0)
-                if res.returncode == 0 and 'ENSM=' in res.stdout:
-                    vals = {}
-                    for line in res.stdout.splitlines():
-                        if '=' in line:
-                            k, v = line.split('=', 1)
-                            vals[k.strip()] = v.strip()
+                cmd = self._cmd_q.popleft() if self._cmd_q else 'P'
+                vals = self._exchange(cmd)
+                if 'ENSM' in vals:
                     has_dfe = vals.get('MAGIC', '').upper() == '0X44464531'
+                    ver_str = vals.get('VER', '')
+                    has_ofdm = has_dfe and ver_str.upper().startswith('0X0003')
                     self._failures = 0
+                    if has_ofdm:
+                        profile_msg = f'Connected to {self.board_ip} | PL profile: ofdm_phy ({ver_str})'
+                    elif has_dfe:
+                        profile_msg = f'Connected to {self.board_ip} | PL profile: dfe_rf (0x44464531)'
+                    else:
+                        profile_msg = f'Connected to {self.board_ip} | PL profile: bypass / vendor (no user_slot_0 CSR at 0x43C00000)'
                     snap = {
                         'connected': True,
                         'has_dfe': has_dfe,
-                        'status_msg': (
-                            f'Connected to {self.board_ip} | PL profile: dfe_rf (0x44464531)'
-                            if has_dfe else
-                            f'Connected to {self.board_ip} | PL profile: bypass / vendor (no user_slot_0 CSR at 0x43C00000)'
-                        ),
+                        'has_ofdm': has_ofdm,
+                        'status_msg': profile_msg,
                         'values': vals,
                         'updated_mono': time.monotonic(),
                     }
                     with self._lock:
                         self._snapshot = snap
                 else:
-                    self._failures += 1
-                    err = (res.stderr or res.stdout or f'rc={res.returncode}').strip().splitlines()[-1:] or ['SSH failed']
-                    with self._lock:
-                        self._snapshot['connected'] = False
-                        self._snapshot['status_msg'] = f'SSH poll error ({self._failures}): {err[0]}'
+                    raise RuntimeError('Incomplete telemetry frame')
             except Exception as exc:
+                self._close_proc()
                 self._failures += 1
                 with self._lock:
                     self._snapshot['connected'] = False
                     self._snapshot['status_msg'] = f'SSH poll error ({self._failures}): {exc}'
 
+            if self._cmd_q and not self._stop_ev.is_set():
+                continue
             wait_s = 10.0 if self._failures >= 3 else self.interval_s
-            self._stop_ev.wait(wait_s)
+            self._wake_ev.wait(wait_s)
 
 
 def _decode_s16_pair(hex_str):
@@ -564,6 +646,14 @@ def _decode_u16_pair(hex_str):
     except (TypeError, ValueError):
         return (0, 0)
     return (v & 0xFFFF, (v >> 16) & 0xFFFF)
+
+
+def _decode_s32(hex_str):
+    try:
+        v = int(hex_str, 16) & 0xFFFFFFFF
+    except (TypeError, ValueError):
+        return 0
+    return v - 0x100000000 if (v & 0x80000000) else v
 
 
 class FpgaHardwareTab(QtWidgets.QWidget):
@@ -605,10 +695,18 @@ class FpgaHardwareTab(QtWidgets.QWidget):
         self._dfe_card = StageCard(
             'PlutoSky PL user_slot_0 (@0x43C00000)',
             ['Profile / MAGIC', 'CTRL / STATUS', 'RX Peak (I, Q)', 'RX Clip Count',
-             'TX Peak (I, Q)', 'TX Clip Count', 'RX DC Est (I, Q)', 'Sample Counters'],
+             'TX Peak (I, Q)', 'TX Clip Count', 'RX DC Est (I, Q)',
+             'RX / TX Power', 'Sample Counters'],
         )
+        self._ofdm_card = StageCard(
+            'OFDM PHY Telemetry (@0x43C00050)',
+            ['OFDM_CTRL / STATUS', 'Sync / Gate Flags', 'STF / LTS / HE Cnt',
+             'Last LTS Score', 'Last CFO (BAM20 / Hz)', 'Gated Out Samples'],
+        )
+        self._ofdm_card.setVisible(False)
         cards_row.addWidget(self._rf_card, 1)
         cards_row.addWidget(self._dfe_card, 1)
+        cards_row.addWidget(self._ofdm_card, 1)
         root.addLayout(cards_row)
 
         ctrl_box = QtWidgets.QGroupBox('dfe_rf Hardware Controls (0x43C00000)')
@@ -621,9 +719,12 @@ class FpgaHardwareTab(QtWidgets.QWidget):
         self._btns = []
         specs = [
             ('Clear Stats (STAT_CLR)', '0x18', '0x00000001'),
-            ('Safe Bypass (CTRL=0x83)', '0x0C', '0x00000083'),
-            ('Enable RX DC Blocker (0x86)', '0x0C', '0x00000086'),
-            ('Enable TX Clipper (0x89)', '0x0C', '0x00000089'),
+            ('Safe Bypass (0x83)', '0x0C', '0x00000083'),
+            ('RX DC Blocker (0x86)', '0x0C', '0x00000086'),
+            ('TX Rect Clip (0x89)', '0x0C', '0x00000089'),
+            ('TX Polar CFR (0x289)', '0x0C', '0x00000289'),
+            ('TX Smooth Mute (0xC81)', '0x0C', '0x00000C81'),
+            ('TX Unmute (0x481)', '0x0C', '0x00000481'),
         ]
         for label, off, val in specs:
             btn = QtWidgets.QPushButton(label)
@@ -638,20 +739,38 @@ class FpgaHardwareTab(QtWidgets.QWidget):
             btn_row.addWidget(btn)
             self._btns.append(btn)
         root.addWidget(ctrl_box)
+
+        self._ofdm_ctrl_box = QtWidgets.QGroupBox('ofdm_phy Hardware Controls (0x43C00050)')
+        self._ofdm_ctrl_box.setStyleSheet(ctrl_box.styleSheet())
+        ofdm_btn_row = QtWidgets.QHBoxLayout(self._ofdm_ctrl_box)
+        self._ofdm_btns = []
+        ofdm_specs = [
+            ('Monitor Only (0x01)', '0x50', '0x00000001'),
+            ('Gate + CFO (0x07)', '0x50', '0x00000007'),
+            ('Gate + CFO + Tag (0x17)', '0x50', '0x00000017'),
+            ('Gate + CFO + HE (0x27)', '0x50', '0x00000027'),
+            ('Gate + FFT Out (0x0F)', '0x50', '0x0000000F'),
+        ]
+        for label, off, val in ofdm_specs:
+            btn = QtWidgets.QPushButton(label)
+            btn.setEnabled(False)
+            btn.setStyleSheet(self._btns[0].styleSheet())
+            btn.clicked.connect(lambda _chk=False, o=off, v=val: self._send_csr(o, v))
+            ofdm_btn_row.addWidget(btn)
+            self._ofdm_btns.append(btn)
+        self._ofdm_ctrl_box.setVisible(False)
+        root.addWidget(self._ofdm_ctrl_box)
         root.addStretch(1)
 
     def _send_csr(self, off_hex, val_hex):
         if self._poller is not None:
-            threading.Thread(
-                target=self._poller.write_csr,
-                args=(off_hex, val_hex),
-                daemon=True,
-            ).start()
+            self._poller.write_csr(off_hex, val_hex)
 
     def latest_snapshot(self):
         return self._poller.get_snapshot() if self._poller is not None else {
             'connected': False,
             'has_dfe': False,
+            'has_ofdm': False,
             'status_msg': 'Hardware telemetry disabled',
             'values': {},
             'updated_mono': 0.0,
@@ -683,10 +802,16 @@ class FpgaHardwareTab(QtWidgets.QWidget):
             self._rf_card.set_value('AD9361 RSSI', vals.get('RSSI', '--'))
 
         has_dfe = snap['has_dfe']
+        has_ofdm = snap.get('has_ofdm', False)
         for btn in self._btns:
             btn.setEnabled(has_dfe)
+        self._ofdm_card.setVisible(has_ofdm)
+        self._ofdm_ctrl_box.setVisible(has_ofdm)
+        for btn in self._ofdm_btns:
+            btn.setEnabled(has_ofdm)
         if has_dfe:
-            self._dfe_card.set_value('Profile / MAGIC', f"dfe_rf ({vals.get('MAGIC', '--')}, ver {vals.get('VER', '--')})")
+            profile_name = 'ofdm_phy' if has_ofdm else 'dfe_rf'
+            self._dfe_card.set_value('Profile / MAGIC', f"{profile_name} ({vals.get('MAGIC', '--')}, ver {vals.get('VER', '--')})")
             self._dfe_card.set_value('CTRL / STATUS', f"{vals.get('CTRL', '--')} / {vals.get('STATUS', '--')}")
             rx_pi, rx_pq = _decode_u16_pair(vals.get('RX_PEAK', '0'))
             tx_pi, tx_pq = _decode_u16_pair(vals.get('TX_PEAK', '0'))
@@ -703,11 +828,59 @@ class FpgaHardwareTab(QtWidgets.QWidget):
             self._dfe_card.set_value('TX Peak (I, Q)', f'({tx_pi}, {tx_pq}) raw')
             self._dfe_card.set_value('TX Clip Count', f'{tx_clip:,} ({vals.get("TX_CLIP", "0")})')
             self._dfe_card.set_value('RX DC Est (I, Q)', f'({dc_i:+d}, {dc_q:+d}) LSB')
+            if 'RX_PWR' in vals and 'TX_PWR' in vals:
+                try:
+                    rx_p = int(vals['RX_PWR'], 16)
+                    tx_p = int(vals['TX_PWR'], 16)
+                    fs_pwr = 2048.0 * 2048.0
+                    rx_db = 10.0 * math.log10(max(rx_p, 1) / fs_pwr)
+                    tx_db = 10.0 * math.log10(max(tx_p, 1) / fs_pwr)
+                    self._dfe_card.set_value('RX / TX Power', f'{rx_db:.1f} / {tx_db:.1f} dBFS')
+                except ValueError:
+                    self._dfe_card.set_value('RX / TX Power', '--')
+            else:
+                self._dfe_card.set_value('RX / TX Power', 'N/A (v1 CSR)')
             self._dfe_card.set_value('Sample Counters', f'RX {rx_cnt:,} | TX {tx_cnt:,}')
+            if has_ofdm:
+                try:
+                    ofdm_st = int(vals.get('OFDM_STATUS', '0'), 16)
+                    stf_cnt = int(vals.get('OFDM_STF_CNT', '0'), 16)
+                    lts_cnt = int(vals.get('OFDM_LTS_CNT', '0'), 16)
+                    he_cnt = int(vals.get('OFDM_HE_CNT', '0'), 16)
+                    out_smp = int(vals.get('OFDM_OUT_SMP_CNT', '0'), 16)
+                except ValueError:
+                    ofdm_st = stf_cnt = lts_cnt = he_cnt = out_smp = 0
+                stf_act = (ofdm_st >> 0) & 1
+                lts_lck = (ofdm_st >> 1) & 1
+                gate_bsy = (ofdm_st >> 2) & 1
+                he_flg = (ofdm_st >> 3) & 1
+                lts_score = (ofdm_st >> 4) & 0xFFFF
+                cfo_bam = _decode_s32(vals.get('OFDM_LAST_CFO', '0'))
+                try:
+                    fs_hz = int(vals.get('FS', '20000000') or 20000000)
+                except ValueError:
+                    fs_hz = 20000000
+                cfo_hz = (cfo_bam / 1048576.0) * fs_hz
+                self._ofdm_card.set_value(
+                    'OFDM_CTRL / STATUS',
+                    f"{vals.get('OFDM_CTRL', '--')} / {vals.get('OFDM_STATUS', '--')}",
+                )
+                self._ofdm_card.set_value(
+                    'Sync / Gate Flags',
+                    f'STF={stf_act} LTS={lts_lck} GATE={gate_bsy} HE_RLSIG={he_flg}',
+                )
+                self._ofdm_card.set_value(
+                    'STF / LTS / HE Cnt',
+                    f'{stf_cnt:,} / {lts_cnt:,} / {he_cnt:,}',
+                )
+                self._ofdm_card.set_value('Last LTS Score', f'{lts_score:,} (0x{lts_score:04X})')
+                self._ofdm_card.set_value('Last CFO (BAM20 / Hz)', f'{cfo_bam:+d} ({cfo_hz:+,.0f} Hz)')
+                self._ofdm_card.set_value('Gated Out Samples', f'{out_smp:,}')
         elif snap['connected']:
             self._dfe_card.set_value('Profile / MAGIC', f"bypass / vendor ({vals.get('MAGIC', 'N/A')})")
             for k in ('CTRL / STATUS', 'RX Peak (I, Q)', 'RX Clip Count',
-                      'TX Peak (I, Q)', 'TX Clip Count', 'RX DC Est (I, Q)', 'Sample Counters'):
+                      'TX Peak (I, Q)', 'TX Clip Count', 'RX DC Est (I, Q)',
+                      'RX / TX Power', 'Sample Counters'):
                 self._dfe_card.set_value(k, 'N/A (no user_slot_0 CSR)')
         return snap
 

@@ -1,9 +1,21 @@
 """Version 1 live JPEG video transport, independent of the old file protocol."""
+import collections
+import io
 import json
 import struct
+import threading
 import time
 import zlib
 import numpy as np
+from PyQt5 import QtCore, QtGui, QtWidgets, QtMultimedia
+
+try:
+    from PIL import Image, ImageFilter
+    _PIL_LANCZOS = Image.Resampling.LANCZOS if hasattr(Image, 'Resampling') else Image.LANCZOS
+except ImportError:
+    Image = None
+    ImageFilter = None
+    _PIL_LANCZOS = None
 
 SYNC = bytes.fromhex('acdda4e2f28c20fc')
 HEADER = struct.Struct('!BBHIIHH')
@@ -172,9 +184,33 @@ class UnitAssembler:
         self.last_complete_parts = done_parts
         return session, sequence, raw[4:]
 
-import collections
-import threading
-from PyQt5 import QtCore, QtGui, QtWidgets, QtMultimedia
+def _qimage_to_pil(image):
+    rgb = image if image.format() == QtGui.QImage.Format_RGB888 else image.convertToFormat(QtGui.QImage.Format_RGB888)
+    w, h = rgb.width(), rgb.height()
+    bpl = rgb.bytesPerLine()
+    ptr = rgb.constBits()
+    ptr.setsize(h * bpl)
+    arr = np.frombuffer(ptr, dtype=np.uint8).reshape(h, bpl)[:, :w * 3].reshape(h, w, 3)
+    return Image.fromarray(np.ascontiguousarray(arr), mode='RGB')
+
+
+def _pil_to_qpixmap(pil_img, dpr=1.0):
+    rgb = pil_img if pil_img.mode == 'RGB' else pil_img.convert('RGB')
+    w, h = rgb.size
+    raw = rgb.tobytes()
+    qimg = QtGui.QImage(raw, w, h, w * 3, QtGui.QImage.Format_RGB888).copy()
+    pix = QtGui.QPixmap.fromImage(qimg)
+    pix.setDevicePixelRatio(dpr)
+    return pix
+
+
+def _pil_fit_size(src_w, src_h, max_w, max_h, upscale=True):
+    if src_w <= 0 or src_h <= 0 or max_w <= 0 or max_h <= 0:
+        return max(1, max_w), max(1, max_h)
+    scale = min(max_w / float(src_w), max_h / float(src_h))
+    if not upscale:
+        scale = min(1.0, scale)
+    return max(1, int(round(src_w * scale))), max(1, int(round(src_h * scale)))
 
 
 def live_test_image(index, width, height):
@@ -296,6 +332,7 @@ class LiveQtBridge(QtCore.QObject):
         self.capture_timer=None
         self.serial=None
         self.pixmap=None
+        self._pil_image=None
         self.last_size=None
         self.test_index=0
         self._stopping=False
@@ -337,9 +374,14 @@ class LiveQtBridge(QtCore.QObject):
                 self.preview_choice=QtWidgets.QComboBox()
                 self.preview_choice.addItems(['Original camera image','Image sent over the air'])
                 controls.addWidget(self.preview_choice)
-            self.enlarge=QtWidgets.QCheckBox('Fit to window (may look blurry)')
-            self.enlarge.setChecked(False)
+            self.enlarge=QtWidgets.QCheckBox('Fit to panel (HiDPI Lanczos)')
+            self.enlarge.setChecked(True)
+            self.enlarge.toggled.connect(self._on_display_opt_changed)
             controls.addWidget(self.enlarge)
+            self.sharpen_chk=QtWidgets.QCheckBox('Crisp detail enhance')
+            self.sharpen_chk.setChecked(True)
+            self.sharpen_chk.toggled.connect(self._on_display_opt_changed)
+            controls.addWidget(self.sharpen_chk)
             controls.addStretch(1)
             layout.addLayout(controls)
             self.picture=QtWidgets.QLabel('Waiting for the camera image...' if self.role=='tx' else 'Waiting for received video...')
@@ -362,6 +404,11 @@ class LiveQtBridge(QtCore.QObject):
         self.video_timer.start(25)
 
     @QtCore.pyqtSlot()
+    def _on_display_opt_changed(self):
+        self.last_size=None
+        self.update_player()
+
+    @QtCore.pyqtSlot()
     def update_player(self):
         original=self.role=='tx' and self.preview_choice.currentIndex()==0
         kind='original' if original else 'transmitted'
@@ -371,18 +418,51 @@ class LiveQtBridge(QtCore.QObject):
         latest=self.block.get_original_frame() if original else self.block.get_latest_frame()
         if latest and latest[0]!=self.serial:
             self.serial,payload=latest
-            image=payload if original else QtGui.QImage.fromData(payload,'JPEG')
-            if image.isNull():
-                self.block._error='The received image cannot be decoded'
+            if Image is not None:
+                try:
+                    if original:
+                        self._pil_image=_qimage_to_pil(payload)
+                    else:
+                        with Image.open(io.BytesIO(payload)) as dec:
+                            self._pil_image=dec.convert('RGB')
+                    self.pixmap=None
+                    self.last_size=None
+                    if self.role=='rx':self.block.displayed_frames+=1
+                except Exception:
+                    self.block._error='The received image cannot be decoded'
             else:
-                self.pixmap=QtGui.QPixmap.fromImage(image)
-                self.last_size=None
-                if self.role=='rx':self.block.displayed_frames+=1
-        size=self.picture.size();render_key=(size.width(),size.height(),self.enlarge.isChecked())
-        if self.pixmap is not None and render_key!=self.last_size:
-            target=size if self.enlarge.isChecked() else QtCore.QSize(min(size.width(),self.pixmap.width()),min(size.height(),self.pixmap.height()))
-            self.picture.setPixmap(self.pixmap.scaled(target,QtCore.Qt.KeepAspectRatio,QtCore.Qt.SmoothTransformation))
-            self.last_size=render_key
+                image=payload if original else QtGui.QImage.fromData(payload,'JPEG')
+                if image.isNull():
+                    self.block._error='The received image cannot be decoded'
+                else:
+                    self.pixmap=QtGui.QPixmap.fromImage(image)
+                    self._pil_image=None
+                    self.last_size=None
+                    if self.role=='rx':self.block.displayed_frames+=1
+        size=self.picture.size()
+        if size.width()>0 and size.height()>0:
+            dpr=max(1.0,float(self.picture.devicePixelRatioF()))
+            render_key=(size.width(),size.height(),round(dpr,3),self.enlarge.isChecked(),self.sharpen_chk.isChecked())
+            if render_key!=self.last_size:
+                if Image is not None and self._pil_image is not None:
+                    src_w,src_h=self._pil_image.size
+                    log_w,log_h=_pil_fit_size(src_w,src_h,size.width(),size.height(),upscale=self.enlarge.isChecked())
+                    phys_w=max(1,int(round(log_w*dpr)))
+                    phys_h=max(1,int(round(log_h*dpr)))
+                    rendered=self._pil_image if (phys_w,phys_h)==(src_w,src_h) else self._pil_image.resize((phys_w,phys_h),_PIL_LANCZOS)
+                    if self.sharpen_chk.isChecked() and ImageFilter is not None:
+                        rendered=rendered.filter(ImageFilter.UnsharpMask(radius=1.1,percent=65,threshold=2))
+                    self.picture.setPixmap(_pil_to_qpixmap(rendered,dpr=dpr))
+                    self.last_size=render_key
+                elif self.pixmap is not None:
+                    src_w,src_h=self.pixmap.width(),self.pixmap.height()
+                    log_w,log_h=_pil_fit_size(src_w,src_h,size.width(),size.height(),upscale=self.enlarge.isChecked())
+                    phys_w=max(1,int(round(log_w*dpr)))
+                    phys_h=max(1,int(round(log_h*dpr)))
+                    pix=self.pixmap.scaled(phys_w,phys_h,QtCore.Qt.KeepAspectRatio,QtCore.Qt.SmoothTransformation)
+                    pix.setDevicePixelRatio(dpr)
+                    self.picture.setPixmap(pix)
+                    self.last_size=render_key
         self.status.setText(self.block.get_status())
 
     def _test_tick(self):

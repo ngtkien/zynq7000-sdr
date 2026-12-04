@@ -593,7 +593,7 @@ def main():
     parser.add_argument('--freq', type=float, default=2.45e9)
     parser.add_argument('--tx-attenuation', type=float,
                         default=float(os.environ.get('VIDEO_TX_ATTENUATION', '10.0')))
-    parser.add_argument('--bit-rate', type=int, default=1024000)
+    parser.add_argument('--bit-rate', type=int, default=2048000)
     parser.add_argument('--sps', type=int, default=4)
     parser.add_argument('--excess-bw', type=float, default=0.35)
     parser.add_argument('--source-mode', choices=('camera', 'test', 'file', 'net'), default=default_mode())
@@ -605,10 +605,10 @@ def main():
     parser.add_argument('--video-width', type=int, default=640)
     parser.add_argument('--video-height', type=int, default=360)
     parser.add_argument('--video-fps', type=int, default=8)
-    parser.add_argument('--jpeg-quality', type=int, default=65)
-    parser.add_argument('--max-frame-bytes', type=int, default=10000)
+    parser.add_argument('--jpeg-quality', type=int, default=82)
+    parser.add_argument('--max-frame-bytes', type=int, default=22000)
     parser.add_argument('--iio-buffer-size', type=int, default=32768)
-    parser.add_argument('--credit-bytes', type=int, default=4096)
+    parser.add_argument('--credit-bytes', type=int, default=8192)
     parser.add_argument('--metrics-log', default=None)
     parser.add_argument('--frame-dump-dir', default=None)
     parser.add_argument('--duration', type=float, default=float(os.environ.get('VIDEO_TX_DURATION', '0')),

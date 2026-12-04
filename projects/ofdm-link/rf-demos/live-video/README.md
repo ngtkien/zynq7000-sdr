@@ -17,8 +17,8 @@ Both `run-live-video-rx.sh` and `run-live-video-tx.sh` are cross-platform (Linux
 | PC A (Linux or macOS) | **TX** | `ip:192.168.5.201` |
 | PC B (macOS or Linux) | **RX** | `ip:192.168.5.200` |
 
-Accepted RF defaults: 2.45 GHz, 1.024 Mbps QPSK, 640×360 @ 8 fps, JPEG ≤10 kB,
-TX atten 20 dB (slider adjustable), RX gain 35 dB, IIO buffer 32768, credit 4096.
+Accepted RF defaults: 2.45 GHz, 2.048 Mbps QPSK (`4.096 MSPS` @ `sps=4`), 640×360 @ 8 fps, stateless per-frame PIL Lanczos JPEG encoder (`quality=82`, 4:4:4 chroma subsampling when `max-frame-bytes >= 16000`, ≤22 kB/frame),
+TX atten 20 dB (slider adjustable), RX gain 35 dB (`--gain-mode manual|slow_attack` or live **Auto RF Gain (AGC)** toggle), CMA step `0.0006`, Costas `phase_bw 0.045`, IIO buffer 32768, credit 8192.
 
 ## Run order (two PCs: Linux + macOS)
 
@@ -28,17 +28,24 @@ TX atten 20 dB (slider adjustable), RX gain 35 dB, IIO buffer 32768, credit 4096
 # Optional on macOS radioconda/conda if python3 is not the GNU Radio Python:
 # export PYTHON=/opt/homebrew/Caskroom/miniforge/base/envs/gnuradio/bin/python
 ./projects/ofdm-link/scripts/run-live-video-rx.sh --rx-uri ip:192.168.5.200 --rx-gain 35
+
+# Or enable AD9361 slow-attack hardware AGC:
+./projects/ofdm-link/scripts/run-live-video-rx.sh --rx-uri ip:192.168.5.200 --gain-mode slow_attack
 ```
 
-Wait until the **Live Video Receiver B** window opens. On macOS, `run-live-video-rx.sh` automatically leaves `QT_QPA_PLATFORM` unset (Cocoa).
+Wait until the **Live Video Receiver B** window opens. On macOS, `run-live-video-rx.sh` automatically leaves `QT_QPA_PLATFORM` unset (Cocoa). The RX display uses HiDPI-aware Lanczos scaling (`Fit to panel (HiDPI Lanczos)`) and subtle detail enhancement (`Crisp detail enhance`) enabled by default.
 
 ### 2. TX host (Linux or macOS) — stream video
 
-Default source is `projects/samples/sample.mp4` (looped via `ffmpeg` → JPEG). No camera required.
+Default source is `projects/samples/sample.mp4` (looped via `ffmpeg` Lanczos → JPEG). No camera required.
 
 ```bash
-# from repo root
+# from repo root (2.048 Mbps HQ defaults: Q=82, max 22 kB/frame)
 ./projects/ofdm-link/scripts/run-live-video-tx.sh --tx-uri ip:192.168.5.201 --duration 30
+
+# custom bitrate / quality / frame budget:
+./projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 \
+  --bit-rate 2048000 --jpeg-quality 82 --max-frame-bytes 22000
 
 # explicit MP4:
 ./projects/ofdm-link/scripts/run-live-video-tx.sh --duration 30 \
@@ -107,8 +114,8 @@ Both `Live Video Transmitter A` (`TX/video_tx.py`) and `Live Video Receiver B` (
   - `Stage D: TX QPSK + RRC baseband`: live baseband spectrum, time-domain I/Q envelope, RRC constellation, and RMS/peak/PAPR metrics.
   - `Stage E: PlutoSky FPGA & AD9361 TX`: live AD9361 sysfs + `dfe_rf` `@0x43C00000` CSR telemetry and control buttons (disable via `--no-fpga-telemetry`).
 - **RX (`Live Video Receiver B`) tabs:**
-  - `Live video & overview`: live decoded JPEG display + health summary cards for Stage E/F1 (ADC peak/clip), F4 (EVM/SNR), G1 (deframer SYNC/CRC), and G2/G3 (delivery %/FPS).
+  - `Live video & overview`: live HiDPI Lanczos + detail-enhanced JPEG display (`Fit to panel (HiDPI Lanczos)`, `Crisp detail enhance`), **Auto RF Gain (AGC)** toggle (`manual` vs `slow_attack`), health summary cards for Stage E/F1 (ADC peak/clip), F4 (EVM/SNR), G1 (deframer SYNC/CRC), and G2/G3 (delivery %/FPS).
   - `Stage F1-F4: RX PHY constellations`: 4 constellation sinks (`F1: Raw AD9361 I/Q`, `F2: PFB Clock Sync`, `F3: CMA Linear Equalizer`, `F4: Costas Loop`) plus live EVM %, estimated SNR, and RMS phase error.
   - `Stage F1: RF spectrum & time domain`: I/Q time/frequency sinks plus 12-bit ADC headroom/clipping bar.
   - `Stage F5-G2: Symbols, deframer & reassembler`: QPSK symbol distribution (`00/01/10/11`), `WirePacketAnatomyWidget`, `BitDeframer` bit phase/CRC counters, active frame fragment tile grid (`FramePartsGrid`), and recent 15-frame log table.
-  - `Stage E: PlutoSky FPGA & AD9361 RX`: live AD9361 sysfs + optional `dfe_rf` CSR telemetry (disable via `--no-fpga-telemetry`, set initial gain via `--rx-gain`).
+  - `Stage E: PlutoSky FPGA & AD9361 RX`: live AD9361 sysfs + optional `dfe_rf` CSR telemetry (disable via `--no-fpga-telemetry`, set initial gain via `--rx-gain` or `--gain-mode slow_attack`).

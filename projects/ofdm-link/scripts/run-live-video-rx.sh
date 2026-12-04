@@ -13,6 +13,8 @@ ofdm_detect_linux_gui
 RX_DIR="$ROOT/rf-demos/live-video/RX"
 RX_URI="${RX_URI:-ip:192.168.5.200}"
 RX_GAIN="${VIDEO_RX_GAIN:-35}"
+BIT_RATE="${VIDEO_BIT_RATE:-2048000}"
+GAIN_MODE="${VIDEO_RX_GAIN_MODE:-manual}"
 NO_FPGA_TELEMETRY="${VIDEO_NO_FPGA_TELEMETRY:-0}"
 NO_AUTOSTART="${VIDEO_RX_NO_AUTOSTART:-0}"
 METRICS_LOG="${VIDEO_RX_METRICS_LOG:-}"
@@ -22,12 +24,14 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --rx-uri) RX_URI="$2"; shift 2 ;;
     --rx-gain) RX_GAIN="$2"; shift 2 ;;
+    --bit-rate) BIT_RATE="$2"; shift 2 ;;
+    --gain-mode) GAIN_MODE="$2"; shift 2 ;;
     --no-fpga-telemetry) NO_FPGA_TELEMETRY=1; shift ;;
     --no-autostart) NO_AUTOSTART=1; shift ;;
     --metrics-log) METRICS_LOG="$2"; shift 2 ;;
     --workspace) WS="$2"; shift 2 ;;
     -h|--help)
-      echo "Usage: $0 [--rx-uri ip:...] [--rx-gain DB] [--no-autostart] [--no-fpga-telemetry] [--metrics-log PATH] [--workspace WS]"
+      echo "Usage: $0 [--rx-uri ip:...] [--rx-gain DB] [--bit-rate BPS] [--gain-mode manual|slow_attack] [--no-autostart] [--no-fpga-telemetry] [--metrics-log PATH] [--workspace WS]"
       exit 0 ;;
     *) echo "Unknown: $1" >&2; exit 1 ;;
   esac
@@ -46,9 +50,9 @@ if [[ -n "$METRICS_LOG" ]]; then
   echo "[ofdm-link] metrics-log=$METRICS_LOG"
 fi
 
-echo "[ofdm-link] live-video RX $RX_URI gain=${RX_GAIN}dB"
+echo "[ofdm-link] live-video RX $RX_URI gain=${RX_GAIN}dB mode=${GAIN_MODE} bitrate=${BIT_RATE}bps"
 cd "$RX_DIR"
-args=(--rx-uri "$RX_URI" --rx-gain "$RX_GAIN")
+args=(--rx-uri "$RX_URI" --rx-gain "$RX_GAIN" --bit-rate "$BIT_RATE" --gain-mode "$GAIN_MODE")
 if [[ "$NO_FPGA_TELEMETRY" == "1" ]]; then
   args+=(--no-fpga-telemetry)
 fi

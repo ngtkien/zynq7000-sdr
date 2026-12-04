@@ -18,6 +18,11 @@ RX_URI="${RX_URI:-ip:192.168.5.200}"
 TX_URI="${TX_URI:-ip:192.168.5.201}"
 TX_ATTEN="${VIDEO_TX_ATTENUATION:-20}"
 RX_GAIN="${VIDEO_RX_GAIN:-35}"
+BIT_RATE="${VIDEO_BIT_RATE:-2048000}"
+JPEG_QUALITY="${VIDEO_JPEG_QUALITY:-82}"
+MAX_FRAME_BYTES="${VIDEO_MAX_FRAME_BYTES:-22000}"
+CREDIT_BYTES="${VIDEO_CREDIT_BYTES:-8192}"
+GAIN_MODE="${VIDEO_RX_GAIN_MODE:-manual}"
 DEFAULT_MP4="$PROJECTS/samples/sample.mp4"
 if [[ -z "${VIDEO_SOURCE_MODE:-}" ]]; then
   if [[ -f "$DEFAULT_MP4" ]]; then SOURCE_MODE=file; else SOURCE_MODE=test; fi
@@ -31,7 +36,7 @@ sleep 0.4
 
 (
   cd "$RX_DIR"
-  exec python3 video_rx.py --rx-uri "$RX_URI" --rx-gain "$RX_GAIN"
+  exec python3 video_rx.py --rx-uri "$RX_URI" --rx-gain "$RX_GAIN" --bit-rate "$BIT_RATE" --gain-mode "$GAIN_MODE"
 ) &
 RX_PID=$!
 sleep 4
@@ -42,11 +47,12 @@ sleep 4
     --tx-attenuation "$TX_ATTEN"
     --source-mode "$SOURCE_MODE"
     --duration "$VIDEO_TX_DURATION"
-    --bit-rate 1024000
+    --bit-rate "$BIT_RATE"
     --video-fps 8
-    --max-frame-bytes 10000
+    --jpeg-quality "$JPEG_QUALITY"
+    --max-frame-bytes "$MAX_FRAME_BYTES"
     --iio-buffer-size 32768
-    --credit-bytes 4096
+    --credit-bytes "$CREDIT_BYTES"
   )
   [[ "$SOURCE_MODE" == file ]] && tx_args+=(--video-file "$DEFAULT_MP4")
   exec python3 video_tx.py "${tx_args[@]}"
