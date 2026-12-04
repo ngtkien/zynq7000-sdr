@@ -10,7 +10,7 @@ This repo may be pushed later. `SECURITY.md` is the policy.
 - Track guides, scripts, and this policy. Leave `repos/`, `docs/pdf/`, `docs/wiki/`, bitstreams, XSA/HDF files, and SD images untracked.
 - Never stage license files, license-server addresses, private keys, tokens, or `.env` files.
 - After `git add` and before `git commit`, run `.cursor/skills/publish-safety/scripts/scan-staged.sh`. Do not commit if it fails.
-- The supported image build is `scripts/adi-kuiper-linux.sh` (plus `scripts/adi-kuiper-linux.sh --remote` for BOOT.BIN). Do not start a Buildroot image for this board.
+- For ZedBoard (`zed_fmcs2`), the supported image build is `scripts/adi-kuiper-linux.sh` (plus `scripts/adi-kuiper-linux.sh --remote` for `BOOT.BIN`). For PlutoSky 7020 (`clg400`), the active path uses vendor firmware `v0.38` + `projects/fpga-platform/` custom bitstreams (an earlier `plutosky_r2` Buildroot experiment was superseded by the `clg400` vs `clg484` FPGA mismatch; do not start a new Buildroot image).
 - Read tool paths from `build-machine.env`. In logs and docs, call the host `<build-machine>`. Do not write a hostname, license file, or license-server address into the repo.
 
 ```bash

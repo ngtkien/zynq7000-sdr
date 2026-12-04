@@ -23,7 +23,8 @@
 *.o
 *.ko
 *.elf
-*.bin
+*.[bB][iI][nN]
+*.dtb
 *.img
 *.ub
 *.wic
@@ -55,6 +56,10 @@ __pycache__/
 *.itb
 *.dfu
 *.gz
+*.npy
+*.wav
+*.mp4
+!projects/samples/sample.mp4
 uImage
 *.log
 __pycache__/
@@ -71,3 +76,5 @@ projects/*/refs/**/*.pdf
 
 projects/ofdm-link/results/*
 projects/ofdm-link/results/waveform-lab-2026-11-27/*
+projects/ofdm-link/results/**/rf-spectrogram.png
+results/**/*.mp4

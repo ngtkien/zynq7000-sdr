@@ -36,6 +36,8 @@
 ## Verification commands
 
 - Octave regression: `./projects/ofdm-link/ofdm-link sim` (or `cd projects/ofdm-link/sim/octave && flatpak run org.octave.Octave --no-gui --quiet test_loopback.m`) — expect `== 12/12 gates passed ==`
+- Full Octave + Python `refdec` validation: `./projects/ofdm-link/ofdm-link sim all && ./projects/ofdm-link/ofdm-link refdec` (7/7 conducted golden captures)
+- `fpga-platform` RTL simulation (`xsim` / Vivado): `projects/fpga-platform/tests/sim/run-sim.sh` (`dfe_rf`) and `projects/fpga-platform/tests/sim/run-sim-ofdm.sh` (`ofdm_phy`)
 - Octave runs via flatpak (user scope): `flatpak run org.octave.Octave`
 
 ## Hardware access
@@ -45,16 +47,20 @@
 - Factory backup of PlutoSky SD + QSPI: `projects/ofdm-link/results/plutosky-factory-backup/` — restore before any firmware experiment goes wrong.
 - Build machine: docker container `zed-petalinux` (ssh alias `petalinux-docker`), PetaLinux 2022.2. Setup script: `docker/petalinux/setup.sh`.
 
-## Live state (2026-12-01)
+## Live state (2026-12-04)
 
 - Both PlutoSky boards run vendor Linux `v0.38` (R1/clg400). Bench IPs:
-  `.200` and `.201` (not persistent across power-cycles — restore with
-  `ip addr add …/24 dev eth0` over Digilent UART `:1.1` by-path).
-- **PL:** both boards can run the fpga-platform **bypass** bitstream via
-  FPGA manager (`projects/fpga-platform/scripts/load-bypass-fpga.sh`).
-  Fingerprint: DDS core `9.01.b` (vendor) → `9.02.b` (bypass). Reboot
-  restores vendor PL; `/lib/firmware` is RAM — recopy `bit.bin` after reboot.
-  Docs: `projects/fpga-platform/docs/{runtime-load,block-design,test-plan}.md`.
+  `.200` and `.201` (shared role defaults in `projects/ofdm-link/scripts/lib/bench-env.sh`:
+  **TX = `192.168.5.201`**, **RX = `192.168.5.200`**; not persistent across
+  power-cycles — restore with `ip addr add …/24 dev eth0` over Digilent UART
+  `:1.1` by-path).
+- **PL:** both boards support custom `fpga-platform` bitstreams (`bypass`,
+  `dfe_rf` v2.0 `0x00020001`, and `ofdm_phy` v3.2→v4.0 `0x00040002`, closed
+  at 250 MHz) via FPGA manager (`projects/fpga-platform/scripts/load-bypass-fpga.sh`)
+  or repacked SD `BOOT.bin`. Fingerprint: DDS core `9.01.b` (vendor) → `9.02.b`
+  (custom PL). Reboot restores boot PL; `/lib/firmware` is RAM — recopy
+  `bit.bin` after reboot.
+  Docs: `projects/fpga-platform/docs/{runtime-load,block-design,dfe-rf-slot,ofdm-phy-slot,test-plan}.md`.
 - Both boards expose the same Digilent USB serial string. Never rely on ttyUSB
   numbers or by-id; use `/dev/serial/by-path/` and do not run two readers on
   the same tty.
@@ -62,15 +68,18 @@
   the openwifi plutosky_r2 bitstream targets clg484. Read
   `projects/ofdm-link/reports/hardware-openwifi/clg400-vs-clg484-rootcause.md` before any
   openwifi work. The hybrid FIT control experiment is complete and positive.
-- Current application path is the vendor-firmware GNU Radio QPSK link.
-  GNU Radio equivalents of M-D0 file transfer and M-D1 live video are complete;
-  see `projects/ofdm-link/reports/rf-demos/file-transfer-qpsk.md` and
-  `projects/ofdm-link/reports/rf-demos/live-video-qpsk.md`.
-- Live-video working copies and the experiment harness are in
-  `projects/ofdm-link/rf-demos/qpsk-live-video/`. Accepted bench defaults:
-  2.45 GHz, 1.024 Mbps QPSK, 640x360 at 8 fps, JPEG max 10 kB,
-  TX attenuation 10 dB, RX gain 35 dB, IIO buffer 32768 samples,
-  video credit 4096 bytes.
+- Active RF application paths:
+  - GNU Radio QPSK file transfer (`projects/ofdm-link/rf-demos/qpsk-file-transfer/`,
+    `projects/ofdm-link/reports/rf-demos/file-transfer-qpsk.md`) and 360p live video
+    (`projects/ofdm-link/rf-demos/qpsk-live-video/`,
+    `projects/ofdm-link/reports/rf-demos/live-video-qpsk.md`). Accepted QPSK bench
+    defaults: 2.45 GHz, 1.024 Mbps QPSK, 640x360 at 8 fps, JPEG max 10 kB,
+    TX attenuation 10 dB, RX gain 35 dB, IIO buffer 32768 samples, video credit
+    4096 bytes.
+  - Hybrid FPGA+Host IEEE 802.11a OFDM OTA (`projects/ofdm-link/rf-demos/ofdm-ota/`,
+    `projects/ofdm-link/reports/rf-demos/ofdm-ota-2board.md`) over `ofdm_phy`
+    (6..54 Mbps, 256 KiB SHA-256 file transfer, 720p MJPEG live video).
+  - Canonical demo video sample: `projects/samples/sample.mp4`.
 
 ## Historical live state (2026-06-10)
 

@@ -4,10 +4,10 @@ Two target platforms share this workspace:
 
 | | Board A | Board B |
 |---|---|---|
-| **Platform** | **ZedBoard (Zynq-7020) + AD-FMCOMMS3-EBZ** | **PlutoSky R2** (OpenSourceSDRLab) |
-| **RFIC** | AD9361, 70 MHz–6 GHz | AD9361 or AD9363 (bundle-dependent — verify!) |
-| **openwifi board name** | `zed_fmcs2` | `plutosky_r2` |
-| **openwifi build flow** | Kuiper overlay, OpenWrt, PetaLinux | buildroot (QSPI/DFU) |
+| **Platform** | **ZedBoard (Zynq-7020) + AD-FMCOMMS3-EBZ** | **PlutoSky 7020 (R1 / `xc7z020clg400`)** (OpenSourceSDRLab; originally mistaken for R2/`clg484`) |
+| **RFIC** | AD9361, 70 MHz–6 GHz | AD9361, 70 MHz–6 GHz (verified on bench) |
+| **openwifi board name** | `zed_fmcs2` | none upstream (`plutosky_r2` targets `clg484` — blocked on `clg400`) |
+| **openwifi build flow** | Kuiper overlay, OpenWrt, PetaLinux | blocked upstream; active PL path: `projects/fpga-platform/` on vendor `v0.38` |
 | **Board docs** | flat `docs/` files + `docs/wiki/analog/` (sections below) | **`docs/plutosky/`** |
 
 The transceiver (AD936x), SoC family (Zynq-7000) and openwifi stack are common
@@ -116,7 +116,7 @@ snapshot (HTML + assets). Open the `index.html`-equivalent file listed.
 | `2x2/github.io/pyadi-buffers.html` | pyadi-iio buffers | Buffer how-to. The Kuiper snapshot has no buffer page |
 | `2x2/github.io/libiio-buffer.html` | libiio Buffer | Buffer API. The libiio wiki page returned an error, so this API page is the saved copy |
 
-### `docs/wiki/opensourcesdrlab/` — PlutoSky R2 vendor manuals (offline snapshots)
+### `docs/wiki/opensourcesdrlab/` — PlutoSky vendor manuals (offline R2 snapshots)
 
 | Dir | Content |
 | ----- | --------- |
@@ -144,7 +144,7 @@ pins each URL and commit. Recreate or refresh them with `scripts/sync-repos.py`.
 
 | Repo | Purpose | Where the docs are |
 | ------ | --------- | -------------------- |
-| `PlutoSky-R2/` | Board B vendor repo: schematic, Quick Start Guide, firmware source patches, GNU Radio examples, Vivado bare-metal tests | `README.md`, `docs/Quick-Start-Guide.md`; details digested in `docs/plutosky/` |
+| `PlutoSky-R2/` | Board B vendor R2 repo (archived reference; bench boards are R1/`clg400`): schematic, Quick Start Guide, firmware source patches, GNU Radio examples, Vivado bare-metal tests | `README.md`, `docs/Quick-Start-Guide.md`; details digested in `docs/plutosky/` |
 
 ### `analogdevicesinc/` (sparse/blobless clones — offline-friendly)
 
@@ -195,14 +195,14 @@ Note: `hdl` uses git-lfs — installed locally at `~/.local/bin/git-lfs`.
 12. `projects/README.md` — extended lab programs: HE-shaped PHY (`projects/wifi6-zed-lab/`, host then PL HE slice per its milestones), PS+PL openwifi router bench (`zed-router-lab/`), and the self-built openwifi image versions (`openwifi-zed/` — OpenWrt and PetaLinux).
 13. `docs/pdf/zynq7000/Zynq-7000_TRM_UG585.pdf` — PS/PL, DMA, interrupts reference while hacking FPGA/driver.
 
-### Board B — PlutoSky R2 bring-up
+### Board B — PlutoSky 7020 (R1 / `clg400`) bring-up
 
-1. `docs/plutosky/README.md` — board overview, **variant check (AD9361 vs AD9363)**, documentation map.
+1. `docs/plutosky/README.md` — board overview, RFIC verification (`AD9361`), documentation map (note: vendor manuals label the product R2/`clg484`, whereas our bench units are R1/`clg400`).
 2. `docs/plutosky/first-boot-notes.md` — what our unit actually did on first power-up; open verification items.
 3. `docs/plutosky/hardware.md` + `docs/pdf/plutosky/PlutoSky-R2_Schematic.pdf` — connectors, boot switch, clocking.
 4. `docs/plutosky/connecting.md` — serial console, USB gadget `192.168.2.1`, Ethernet, iio host tools.
 5. `docs/plutosky/firmware-and-boot.md` — the three firmware worlds, flashing, unbrick. **Back up the factory SD before experimenting.**
-6. `docs/plutosky/openwifi-on-plutosky.md` — the buildroot/QSPI openwifi path and its limitations.
+6. `docs/plutosky/openwifi-on-plutosky.md` + `projects/ofdm-link/reports/hardware-openwifi/clg400-vs-clg484-rootcause.md` — why the upstream openwifi buildroot (`plutosky_r2` / `clg484`) path is blocked on `clg400` hardware.
 7. Vendor manuals offline under `docs/wiki/opensourcesdrlab/` for the deep dives (Tezuka features, Windows tooling).
 8. Shared AD9361/IIO material: same as Board A steps 6–9 (the chips and driver are identical).
 
@@ -218,9 +218,9 @@ Note: `hdl` uses git-lfs — installed locally at `~/.local/bin/git-lfs`.
 | openwifi PetaLinux version | `projects/openwifi-zed/petalinux/` | Fully source-built boot chain + rootfs incl. proper FSBL, with openwifi integration guide |
 | OpenWrt (upstream doc) | `repos/open-sdr/openwifi/doc/img_build_instruction/openwrt/README.md` | openwifi on OpenWrt |
 
-### Board B — PlutoSky R2
+### Board B — PlutoSky 7020 (R1 / `clg400`)
 
 | Path | Doc | What it boots |
 | ------ | ----- | ---------------- |
-| openwifi buildroot (only supported openwifi flow) | `docs/plutosky/openwifi-on-plutosky.md` | Fully source-built kernel+rootfs+bitstream FIT image, flashed to QSPI `/dev/mtd3` via DFU — 2.4 GHz only |
-| Vendor stock/Tezuka reinstall | `docs/plutosky/firmware-and-boot.md` | PlutoSDR-compatible firmware (no build, vendor binaries) |
+| Vendor stock/Tezuka + `projects/fpga-platform/` PL | `docs/plutosky/firmware-and-boot.md`, `projects/fpga-platform/README.md` | Vendor PlutoSDR-compatible Linux `v0.38` + custom `xc7z020clg400-2` PL bitstreams (`bypass`, `dfe_rf`, `ofdm_phy`) |
+| openwifi buildroot (`plutosky_r2`, blocked on `clg400`) | `docs/plutosky/openwifi-on-plutosky.md`, `projects/ofdm-link/reports/hardware-openwifi/clg400-vs-clg484-rootcause.md` | Upstream `plutosky_r2` FIT image targets `clg484` and cannot probe AD9361 on our `clg400` boards (historical M-OS1/M-OS2 reference only) |
