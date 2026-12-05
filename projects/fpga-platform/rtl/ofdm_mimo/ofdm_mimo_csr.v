@@ -695,6 +695,7 @@ module ofdm_mimo_csr #(
 
   (* ASYNC_REG = "TRUE" *) reg snap_req_sync1_reg;
   (* ASYNC_REG = "TRUE" *) reg snap_req_sync2_reg;
+  (* MAX_FANOUT = 32 *) reg snap_do_r;
 
   reg [31:0] snap_rx_peak_reg;
   reg [31:0] snap_rx_clip_cnt_reg;
@@ -774,6 +775,7 @@ module ofdm_mimo_csr #(
 
       snap_req_sync1_reg        <= 1'b0;
       snap_req_sync2_reg        <= 1'b0;
+      snap_do_r                 <= 1'b0;
       snap_ack_tog_reg          <= 1'b0;
       snap_rx_peak_reg          <= 32'd0;
       snap_rx_clip_cnt_reg      <= 32'd0;
@@ -854,8 +856,9 @@ module ofdm_mimo_csr #(
 
       snap_req_sync1_reg <= snap_req_tog_reg;
       snap_req_sync2_reg <= snap_req_sync1_reg;
+      snap_do_r          <= (snap_req_sync2_reg != snap_ack_tog_reg) && !snap_do_r;
 
-      if (snap_req_sync2_reg != snap_ack_tog_reg) begin
+      if (snap_do_r) begin
         snap_rx_peak_reg          <= {lclk_rx_peak_q, lclk_rx_peak_i};
         snap_rx_clip_cnt_reg      <= lclk_rx_clip_cnt;
         snap_tx_peak_reg          <= {lclk_tx_peak_q, lclk_tx_peak_i};
