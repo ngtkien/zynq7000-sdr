@@ -405,9 +405,12 @@ module user_slot_ofdm_mimo (
   (* MAX_FANOUT = 128 *) reg l_rst_gate_r;
   (* MAX_FANOUT = 128 *) reg l_rst_top_r;
   reg        ofdm_mon_en_r, ofdm_gate_en_r;
-  (* MAX_FANOUT = 4 *) reg ofdm_gate_en_mux_v_r;
-  (* MAX_FANOUT = 4 *) reg ofdm_gate_en_mux_i_r;
-  (* MAX_FANOUT = 4 *) reg ofdm_gate_en_mux_q_r;
+  (* DONT_TOUCH = "TRUE" *) reg ofdm_gate_mux0_v_r;
+  (* DONT_TOUCH = "TRUE" *) reg ofdm_gate_mux0_i_r;
+  (* DONT_TOUCH = "TRUE" *) reg ofdm_gate_mux0_q_r;
+  (* DONT_TOUCH = "TRUE" *) reg ofdm_gate_mux1_v_r;
+  (* DONT_TOUCH = "TRUE" *) reg ofdm_gate_mux1_i_r;
+  (* DONT_TOUCH = "TRUE" *) reg ofdm_gate_mux1_q_r;
   reg        ofdm_cfo_comp_en_r, ofdm_out_fft_en_r, ofdm_tag_en_r, ofdm_he_detect_en_r, ofdm_dec_en_r;
   reg [1:0]  ofdm_strm_mode_r, mimo_mode_r;
   reg [7:0]  sc_thresh_num_r, min_plateau_r;
@@ -423,9 +426,12 @@ module user_slot_ofdm_mimo (
     l_rst_top_r          <= l_rst;
     ofdm_mon_en_r        <= lclk_ofdm_mon_en;
     ofdm_gate_en_r       <= lclk_ofdm_gate_en;
-    ofdm_gate_en_mux_v_r <= lclk_ofdm_gate_en;
-    ofdm_gate_en_mux_i_r <= lclk_ofdm_gate_en;
-    ofdm_gate_en_mux_q_r <= lclk_ofdm_gate_en;
+    ofdm_gate_mux0_v_r   <= lclk_ofdm_gate_en;
+    ofdm_gate_mux0_i_r   <= lclk_ofdm_gate_en;
+    ofdm_gate_mux0_q_r   <= lclk_ofdm_gate_en;
+    ofdm_gate_mux1_v_r   <= lclk_ofdm_gate_en;
+    ofdm_gate_mux1_i_r   <= lclk_ofdm_gate_en;
+    ofdm_gate_mux1_q_r   <= lclk_ofdm_gate_en;
     ofdm_cfo_comp_en_r   <= lclk_ofdm_cfo_comp_en;
     ofdm_out_fft_en_r    <= lclk_ofdm_out_fft_en;
     ofdm_tag_en_r        <= lclk_ofdm_tag_en;
@@ -911,19 +917,19 @@ module user_slot_ofdm_mimo (
 
   // RX ch0 & ch1 output muxes
   always @(*) begin
-    rx_out_valid_i0  = ofdm_gate_en_mux_v_r ? gate0_out_valid_w : iq_out_valid_w;
-    rx_out_valid_q0  = ofdm_gate_en_mux_v_r ? gate0_out_valid_w : iq_out_valid_w;
+    rx_out_valid_i0  = ofdm_gate_mux0_v_r ? gate0_out_valid_w : iq_out_valid_w;
+    rx_out_valid_q0  = ofdm_gate_mux0_v_r ? gate0_out_valid_w : iq_out_valid_w;
     rx_out_enable_i0 = iq_out_ei_w;
     rx_out_enable_q0 = iq_out_eq_w;
-    rx_out_data_i0   = ofdm_gate_en_mux_i_r ? gate0_out_i_w : iq_out_i_w;
-    rx_out_data_q0   = ofdm_gate_en_mux_q_r ? gate0_out_q_w : iq_out_q_w;
+    rx_out_data_i0   = ofdm_gate_mux0_i_r ? gate0_out_i_w : iq_out_i_w;
+    rx_out_data_q0   = ofdm_gate_mux0_q_r ? gate0_out_q_w : iq_out_q_w;
 
-    rx_out_valid_i1  = ofdm_gate_en_mux_v_r ? gate1_out_valid_w : iq1_out_valid_w;
-    rx_out_valid_q1  = ofdm_gate_en_mux_v_r ? gate1_out_valid_w : iq1_out_valid_w;
+    rx_out_valid_i1  = ofdm_gate_mux1_v_r ? gate1_out_valid_w : iq1_out_valid_w;
+    rx_out_valid_q1  = ofdm_gate_mux1_v_r ? gate1_out_valid_w : iq1_out_valid_w;
     rx_out_enable_i1 = iq1_out_ei_w;
     rx_out_enable_q1 = iq1_out_eq_w;
-    rx_out_data_i1   = ofdm_gate_en_mux_i_r ? gate1_out_i_w : iq1_out_i_w;
-    rx_out_data_q1   = ofdm_gate_en_mux_q_r ? gate1_out_q_w : iq1_out_q_w;
+    rx_out_data_i1   = ofdm_gate_mux1_i_r ? gate1_out_i_w : iq1_out_i_w;
+    rx_out_data_q1   = ofdm_gate_mux1_q_r ? gate1_out_q_w : iq1_out_q_w;
   end
 
   // RX magnitude / peak / clip monitor (ch0)
@@ -1106,35 +1112,47 @@ module ofdm_mimo_alamouti_ltf (
   wire is_ala_r  = (mode_r == 2'b10);
   wire v_in = en_r & in_valid;
 
-  // CARRY4-free 3-stage bitwise-OR MSB AGC pipeline (Stage A0 -> A1 -> A2 -> s0)
+  // CARRY4-free 4-stage bitwise-OR MSB AGC + pipelined shift/clamp (A0 -> A1 -> A2 -> A3 -> s0)
   reg [9:0] raw_smp_cnt;
-  reg       pre_v0, pre_v1, pre_v2;
+  reg       pre_v0, pre_v1, pre_v2, pre_v3;
   reg signed [11:0] pre0_i0, pre0_q0, pre1_i0, pre1_q0;
   reg signed [11:0] pre0_i1, pre0_q1, pre1_i1, pre1_q1;
   reg signed [11:0] pre0_i2, pre0_q2, pre1_i2, pre1_q2;
-  reg [9:0]  smp_id_a0, smp_id_a1, smp_id_a2;
+  reg signed [11:0] pre0_i3, pre0_q3, pre1_i3, pre1_q3;
+  reg signed [11:0] vs0_i3, vs0_q3, vs1_i3, vs1_q3;
+  reg [9:0]  smp_id_a0, smp_id_a1, smp_id_a2, smp_id_a3;
   reg [10:0] pk_or_r, stf_or_acc_r;
-  reg [3:0]  agc_sh_r;
+  (* MAX_FANOUT = 12, DONT_TOUCH = "TRUE" *) reg [3:0] agc_sh_0_r, agc_sh_1_r;
   reg        stf_act_d1;
 
   wire [10:0] m0i = pre0_i0[11] ? ~pre0_i0[10:0] : pre0_i0[10:0];
   wire [10:0] m0q = pre0_q0[11] ? ~pre0_q0[10:0] : pre0_q0[10:0];
   wire [10:0] m1i = pre1_i0[11] ? ~pre1_i0[10:0] : pre1_i0[10:0];
   wire [10:0] m1q = pre1_q0[11] ? ~pre1_q0[10:0] : pre1_q0[10:0];
+  wire [3:0] agc_sh_nxt_w = stf_or_acc_r[10] ? 4'd8 :
+                            stf_or_acc_r[9]  ? 4'd7 :
+                            stf_or_acc_r[8]  ? 4'd6 :
+                            stf_or_acc_r[7]  ? 4'd5 :
+                            stf_or_acc_r[6]  ? 4'd4 :
+                            stf_or_acc_r[5]  ? 4'd3 : 4'd2;
 
   always @(posedge clk) begin
     if (rst) begin
       raw_smp_cnt <= 10'd0;
-      pre_v0 <= 1'b0; pre_v1 <= 1'b0; pre_v2 <= 1'b0;
+      pre_v0 <= 1'b0; pre_v1 <= 1'b0; pre_v2 <= 1'b0; pre_v3 <= 1'b0;
       pre0_i0 <= 12'sd0; pre0_q0 <= 12'sd0; pre1_i0 <= 12'sd0; pre1_q0 <= 12'sd0;
       pre0_i1 <= 12'sd0; pre0_q1 <= 12'sd0; pre1_i1 <= 12'sd0; pre1_q1 <= 12'sd0;
       pre0_i2 <= 12'sd0; pre0_q2 <= 12'sd0; pre1_i2 <= 12'sd0; pre1_q2 <= 12'sd0;
-      smp_id_a0 <= 10'd0; smp_id_a1 <= 10'd0; smp_id_a2 <= 10'd0;
-      pk_or_r <= 11'd0; stf_or_acc_r <= 11'd0; agc_sh_r <= 4'd2; stf_act_d1 <= 1'b0;
+      pre0_i3 <= 12'sd0; pre0_q3 <= 12'sd0; pre1_i3 <= 12'sd0; pre1_q3 <= 12'sd0;
+      vs0_i3  <= 12'sd0; vs0_q3  <= 12'sd0; vs1_i3  <= 12'sd0; vs1_q3  <= 12'sd0;
+      smp_id_a0 <= 10'd0; smp_id_a1 <= 10'd0; smp_id_a2 <= 10'd0; smp_id_a3 <= 10'd0;
+      pk_or_r <= 11'd0; stf_or_acc_r <= 11'd0; agc_sh_0_r <= 4'd2; agc_sh_1_r <= 4'd2;
+      stf_act_d1 <= 1'b0;
     end else if (ctrl_rst_r) begin
       raw_smp_cnt <= 10'd0;
-      pre_v0 <= 1'b0; pre_v1 <= 1'b0; pre_v2 <= 1'b0;
-      pk_or_r <= 11'd0; stf_or_acc_r <= 11'd0; agc_sh_r <= 4'd2; stf_act_d1 <= 1'b0;
+      pre_v0 <= 1'b0; pre_v1 <= 1'b0; pre_v2 <= 1'b0; pre_v3 <= 1'b0;
+      pk_or_r <= 11'd0; stf_or_acc_r <= 11'd0; agc_sh_0_r <= 4'd2; agc_sh_1_r <= 4'd2;
+      stf_act_d1 <= 1'b0;
     end else begin
       pre_v0 <= v_in;
       if (v_in) begin
@@ -1163,12 +1181,8 @@ module ofdm_mimo_alamouti_ltf (
       end else if (stf_active && pre_v1) begin
         stf_or_acc_r <= stf_or_acc_r | pk_or_r;
       end
-      agc_sh_r <= stf_or_acc_r[10] ? 4'd8 :
-                  stf_or_acc_r[9]  ? 4'd7 :
-                  stf_or_acc_r[8]  ? 4'd6 :
-                  stf_or_acc_r[7]  ? 4'd5 :
-                  stf_or_acc_r[6]  ? 4'd4 :
-                  stf_or_acc_r[5]  ? 4'd3 : 4'd2;
+      agc_sh_0_r <= agc_sh_nxt_w;
+      agc_sh_1_r <= agc_sh_nxt_w;
       if (pre_v1) begin
         pre0_i2   <= pre0_i1;
         pre0_q2   <= pre0_q1;
@@ -1176,18 +1190,28 @@ module ofdm_mimo_alamouti_ltf (
         pre1_q2   <= pre1_q1;
         smp_id_a2 <= smp_id_a1;
       end
+
+      pre_v3 <= pre_v2;
+      if (pre_v2) begin
+        vs0_i3    <= pre0_i2 >>> agc_sh_0_r;
+        vs0_q3    <= pre0_q2 >>> agc_sh_0_r;
+        vs1_i3    <= pre1_i2 >>> agc_sh_1_r;
+        vs1_q3    <= pre1_q2 >>> agc_sh_1_r;
+        pre0_i3   <= pre0_i2;
+        pre0_q3   <= pre0_q2;
+        pre1_i3   <= pre1_i2;
+        pre1_q3   <= pre1_q2;
+        smp_id_a3 <= smp_id_a2;
+      end
     end
   end
 
-  function signed [3:0] slice_sat4;
-    input signed [11:0] v;
-    input        [3:0]  sh;
-    reg signed [11:0] vs;
+  function signed [3:0] sat4_fast;
+    input signed [11:0] vs;
     begin
-      vs = v >>> sh;
-      if (vs > 12'sd7)       slice_sat4 = 4'sd7;
-      else if (vs < -12'sd8) slice_sat4 = -4'sd8;
-      else                   slice_sat4 = vs[3:0];
+      if (!vs[11] && (|vs[9:3]))      sat4_fast =  4'sd7;
+      else if (vs[11] && (~&vs[9:3])) sat4_fast = -4'sd8;
+      else                            sat4_fast =  vs[3:0];
     end
   endfunction
 
@@ -1209,10 +1233,10 @@ module ofdm_mimo_alamouti_ltf (
   reg signed [11:0] cur0_i_s0, cur0_q_s0, del0_i_s0, del0_q_s0;
   reg signed [11:0] cur1_i_s0, cur1_q_s0, del1_i_s0, del1_q_s0;
 
-  wire signed [3:0] in0_q4i_w = slice_sat4(pre0_i2, agc_sh_r);
-  wire signed [3:0] in0_q4q_w = slice_sat4(pre0_q2, agc_sh_r);
-  wire signed [3:0] in1_q4i_w = slice_sat4(pre1_i2, agc_sh_r);
-  wire signed [3:0] in1_q4q_w = slice_sat4(pre1_q2, agc_sh_r);
+  wire signed [3:0] in0_q4i_w = sat4_fast(vs0_i3);
+  wire signed [3:0] in0_q4q_w = sat4_fast(vs0_q3);
+  wire signed [3:0] in1_q4i_w = sat4_fast(vs1_i3);
+  wire signed [3:0] in1_q4q_w = sat4_fast(vs1_q3);
 
   integer si;
   initial begin
@@ -1228,18 +1252,18 @@ module ofdm_mimo_alamouti_ltf (
   end
 
   always @(posedge clk) begin
-    if (pre_v2) begin
+    if (pre_v3) begin
       cur0_q4i_s0 <= in0_q4i_w; cur0_q4q_s0 <= in0_q4q_w;
       cur1_q4i_s0 <= in1_q4i_w; cur1_q4q_s0 <= in1_q4q_w;
-      cur0_i_s0   <= pre0_i2;   cur0_q_s0   <= pre0_q2;
+      cur0_i_s0   <= pre0_i3;   cur0_q_s0   <= pre0_q3;
       del0_i_s0   <= d0i_sr[0]; del0_q_s0   <= d0q_sr[0];
-      cur1_i_s0   <= pre1_i2;   cur1_q_s0   <= pre1_q2;
+      cur1_i_s0   <= pre1_i3;   cur1_q_s0   <= pre1_q3;
       del1_i_s0   <= d1i_sr[0]; del1_q_s0   <= d1q_sr[0];
 
       q0i_sr[63] <= in0_q4i_w; q0q_sr[63] <= in0_q4q_w;
       q1i_sr[63] <= in1_q4i_w; q1q_sr[63] <= in1_q4q_w;
-      d0i_sr[63] <= pre0_i2;   d0q_sr[63] <= pre0_q2;
-      d1i_sr[63] <= pre1_i2;   d1q_sr[63] <= pre1_q2;
+      d0i_sr[63] <= pre0_i3;   d0q_sr[63] <= pre0_q3;
+      d1i_sr[63] <= pre1_i3;   d1q_sr[63] <= pre1_q3;
       for (si = 0; si < 63; si = si + 1) begin
         q0i_sr[si] <= q0i_sr[si + 1]; q0q_sr[si] <= q0q_sr[si + 1];
         q1i_sr[si] <= q1i_sr[si + 1]; q1q_sr[si] <= q1q_sr[si + 1];
@@ -1254,9 +1278,9 @@ module ofdm_mimo_alamouti_ltf (
       warmup_cnt <= 8'd0; rdy_144 <= 1'b0;
       v_s0 <= 1'b0; rdy_s0 <= 1'b0; t1_id_s0 <= 10'd0;
     end else begin
-      v_s0 <= pre_v2;
-      if (pre_v2) begin
-        t1_id_s0 <= smp_id_a2 - (is_ala_r ? 10'd143 : 10'd127);
+      v_s0 <= pre_v3;
+      if (pre_v3) begin
+        t1_id_s0 <= smp_id_a3 - (is_ala_r ? 10'd143 : 10'd127);
         rdy_s0   <= rdy_144;
         if (warmup_cnt >= (is_ala_r ? 8'd143 : 8'd127)) rdy_144 <= 1'b1;
         else warmup_cnt <= warmup_cnt + 8'd1;
@@ -1359,44 +1383,48 @@ module ofdm_mimo_alamouti_ltf (
   reg signed [10:0] dif_e_s3;
   reg [15:0] e64_s4, e64_s5, e64_s6, e64_s7, e64_s8;
 
-  reg signed [25:0] fp_re_s2, fp_im_s2, new_fre_s3, old_fre_s3, new_fim_s3, old_fim_s3;
-  reg signed [26:0] dif_fre_s4, dif_fim_s4;
-  reg signed [31:0] fine16_re_s5, fine16_im_s5;
-  reg signed [27:0] fine_re_dly [0:3];
-  reg signed [27:0] fine_im_dly [0:3];
+  reg signed [24:0] fp0_re_s2, fp1_re_s2, fp0_im_s2, fp1_im_s2;
+  reg signed [25:0] fp_re_s3, fp_im_s3, new_fre_s4, old_fre_s4, new_fim_s4, old_fim_s4;
+  reg signed [26:0] dif_fre_s5, dif_fim_s5;
+  reg signed [31:0] fine16_re_s6, fine16_im_s6;
+  reg signed [27:0] fine_re_dly [0:1];
+  reg signed [27:0] fine_im_dly [0:1];
 
   always @(posedge clk) begin
     if (v_s1) begin
-      new_e_s2 <= {1'b0, pwr0_s1} + {1'b0, pwr1_s1};
-      fp_re_s2 <= ({{2{f0_ii_s1[23]}}, f0_ii_s1} + {{2{f0_qq_s1[23]}}, f0_qq_s1}) +
-                  ({{2{f1_ii_s1[23]}}, f1_ii_s1} + {{2{f1_qq_s1[23]}}, f1_qq_s1});
-      fp_im_s2 <= ({{2{f0_qi_s1[23]}}, f0_qi_s1} - {{2{f0_iq_s1[23]}}, f0_iq_s1}) +
-                  ({{2{f1_qi_s1[23]}}, f1_qi_s1} - {{2{f1_iq_s1[23]}}, f1_iq_s1});
+      new_e_s2  <= {1'b0, pwr0_s1} + {1'b0, pwr1_s1};
+      fp0_re_s2 <= {f0_ii_s1[23], f0_ii_s1} + {f0_qq_s1[23], f0_qq_s1};
+      fp1_re_s2 <= {f1_ii_s1[23], f1_ii_s1} + {f1_qq_s1[23], f1_qq_s1};
+      fp0_im_s2 <= {f0_qi_s1[23], f0_qi_s1} - {f0_iq_s1[23], f0_iq_s1};
+      fp1_im_s2 <= {f1_qi_s1[23], f1_qi_s1} - {f1_iq_s1[23], f1_iq_s1};
     end
     if (v_s2) begin
-      old_e_s2 <= ewin_full ? e64_mem[ewin_ptr] : 10'd0;
+      old_e_s2          <= ewin_full ? e64_mem[ewin_ptr] : 10'd0;
       e64_mem[ewin_ptr] <= new_e_s2;
-
-      new_fre_s3 <= fp_re_s2;
-      old_fre_s3 <= fwin_full ? fre_mem[fwin_ptr] : 26'sd0;
-      new_fim_s3 <= fp_im_s2;
-      old_fim_s3 <= fwin_full ? fim_mem[fwin_ptr] : 26'sd0;
-      fre_mem[fwin_ptr] <= fp_re_s2;
-      fim_mem[fwin_ptr] <= fp_im_s2;
+      fp_re_s3          <= {fp0_re_s2[24], fp0_re_s2} + {fp1_re_s2[24], fp1_re_s2};
+      fp_im_s3          <= {fp0_im_s2[24], fp0_im_s2} + {fp1_im_s2[24], fp1_im_s2};
     end
     if (v_s3) begin
-      dif_e_s3   <= $signed({1'b0, new_e_s2}) - $signed({1'b0, old_e_s2});
-      dif_fre_s4 <= {new_fre_s3[25], new_fre_s3} - {old_fre_s3[25], old_fre_s3};
-      dif_fim_s4 <= {new_fim_s3[25], new_fim_s3} - {old_fim_s3[25], old_fim_s3};
+      dif_e_s3          <= $signed({1'b0, new_e_s2}) - $signed({1'b0, old_e_s2});
+      new_fre_s4        <= fp_re_s3;
+      old_fre_s4        <= fwin_full ? fre_mem[fwin_ptr] : 26'sd0;
+      new_fim_s4        <= fp_im_s3;
+      old_fim_s4        <= fwin_full ? fim_mem[fwin_ptr] : 26'sd0;
+      fre_mem[fwin_ptr] <= fp_re_s3;
+      fim_mem[fwin_ptr] <= fp_im_s3;
     end
-    if (v_s4) begin e64_s5 <= e64_s4; end
-    if (v_s5) begin
-      e64_s6         <= e64_s5;
-      fine_re_dly[0] <= is_ala_r ? fine16_re_s5[29:2] : fine16_re_s5[31:4];
-      fine_im_dly[0] <= is_ala_r ? fine16_im_s5[29:2] : fine16_im_s5[31:4];
+    if (v_s4) begin
+      e64_s5     <= e64_s4;
+      dif_fre_s5 <= {new_fre_s4[25], new_fre_s4} - {old_fre_s4[25], old_fre_s4};
+      dif_fim_s5 <= {new_fim_s4[25], new_fim_s4} - {old_fim_s4[25], old_fim_s4};
     end
-    if (v_s6) begin e64_s7 <= e64_s6; fine_re_dly[1] <= fine_re_dly[0]; fine_im_dly[1] <= fine_im_dly[0]; end
-    if (v_s7) begin e64_s8 <= e64_s7; fine_re_dly[2] <= fine_re_dly[1]; fine_im_dly[2] <= fine_im_dly[1]; end
+    if (v_s5) begin e64_s6 <= e64_s5; end
+    if (v_s6) begin
+      e64_s7         <= e64_s6;
+      fine_re_dly[0] <= is_ala_r ? fine16_re_s6[29:2] : fine16_re_s6[31:4];
+      fine_im_dly[0] <= is_ala_r ? fine16_im_s6[29:2] : fine16_im_s6[31:4];
+    end
+    if (v_s7) begin e64_s8 <= e64_s7; fine_re_dly[1] <= fine_re_dly[0]; fine_im_dly[1] <= fine_im_dly[0]; end
   end
 
   // Fix e64 alignment: pwr_s1 (s1) -> new_e_s2 (s2) -> dif_e_s3 (s3) -> e64_s4 (s4) -> ... -> e64_s8 (s8)
@@ -1411,22 +1439,22 @@ module ofdm_mimo_alamouti_ltf (
       v_s5 <= 1'b0; v_s6 <= 1'b0; v_s7 <= 1'b0; v_s8 <= 1'b0; v_s9 <= 1'b0;
       ewin_ptr <= 6'd0; ewin_full <= 1'b0;
       fwin_ptr <= 6'd0; fwin_full <= 1'b0;
-      e64_s4 <= 16'd0; fine16_re_s5 <= 32'sd0; fine16_im_s5 <= 32'sd0;
+      e64_s4 <= 16'd0; fine16_re_s6 <= 32'sd0; fine16_im_s6 <= 32'sd0;
     end else begin
       v_s1 <= v_s0; v_s2 <= v_s1; v_s3 <= v_s2; v_s4 <= v_s3;
       v_s5 <= v_s4; v_s6 <= v_s5; v_s7 <= v_s6; v_s8 <= v_s7; v_s9 <= v_s8;
       if (v_s2) begin
         if (ewin_ptr == 6'd63) begin ewin_ptr <= 6'd0; ewin_full <= 1'b1; end
         else ewin_ptr <= ewin_ptr + 6'd1;
-        if (fwin_ptr >= fwin_max_w) begin fwin_ptr <= 6'd0; fwin_full <= 1'b1; end
-        else fwin_ptr <= fwin_ptr + 6'd1;
       end
       if (v_s3) begin
         e64_s4 <= $unsigned($signed({1'b0, e64_s4}) + {{6{dif_e_s3[10]}}, dif_e_s3});
+        if (fwin_ptr >= fwin_max_w) begin fwin_ptr <= 6'd0; fwin_full <= 1'b1; end
+        else fwin_ptr <= fwin_ptr + 6'd1;
       end
-      if (v_s4) begin
-        fine16_re_s5 <= fine16_re_s5 + {{5{dif_fre_s4[26]}}, dif_fre_s4};
-        fine16_im_s5 <= fine16_im_s5 + {{5{dif_fim_s4[26]}}, dif_fim_s4};
+      if (v_s5) begin
+        fine16_re_s6 <= fine16_re_s6 + {{5{dif_fre_s5[26]}}, dif_fre_s5};
+        fine16_im_s6 <= fine16_im_s6 + {{5{dif_fim_s5[26]}}, dif_fim_s5};
       end
     end
   end
@@ -1454,8 +1482,8 @@ module ofdm_mimo_alamouti_ltf (
     if (v_s8) begin
       x_mag2_s9  <= {2'd0, sq_0r_s8} + {2'd0, sq_0i_s8} + {2'd0, sq_1r_s8} + {2'd0, sq_1i_s8};
       e_s9       <= e64_s8;
-      fine_re_s9 <= fine_re_dly[2];
-      fine_im_s9 <= fine_im_dly[2];
+      fine_re_s9 <= fine_re_dly[1];
+      fine_im_s9 <= fine_im_dly[1];
     end
   end
 
