@@ -113,6 +113,91 @@ module tb_user_slot_ofdm_phy;
     .tx_out_data_q0   (tx_out_data_q0)
   );
 
+  // Phase D1/D2 DUT: user_slot_ofdm_trx_siso (VERSION=0x00050002, ENABLE_HW_TX=1)
+  reg  [11:0] trx_awaddr = 12'd0;
+  reg         trx_awvalid = 1'b0;
+  wire        trx_awready;
+  reg  [31:0] trx_wdata = 32'd0;
+  reg  [3:0]  trx_wstrb = 4'd0;
+  reg         trx_wvalid = 1'b0;
+  wire        trx_wready;
+  wire [1:0]  trx_bresp;
+  wire        trx_bvalid;
+  reg         trx_bready = 1'b0;
+  reg  [11:0] trx_araddr = 12'd0;
+  reg         trx_arvalid = 1'b0;
+  wire        trx_arready;
+  wire [31:0] trx_rdata;
+  wire [1:0]  trx_rresp;
+  wire        trx_rvalid;
+  reg         trx_rready = 1'b0;
+
+  reg         trx_rx_in_valid_i0 = 1'b0;
+  reg         trx_rx_in_enable_i0 = 1'b0;
+  reg  [15:0] trx_rx_in_data_i0 = 16'd0;
+  reg         trx_rx_in_valid_q0 = 1'b0;
+  reg         trx_rx_in_enable_q0 = 1'b0;
+  reg  [15:0] trx_rx_in_data_q0 = 16'd0;
+  wire        trx_rx_out_valid_i0;
+  wire        trx_rx_out_enable_i0;
+  wire [15:0] trx_rx_out_data_i0;
+  wire        trx_rx_out_valid_q0;
+  wire        trx_rx_out_enable_q0;
+  wire [15:0] trx_rx_out_data_q0;
+
+  reg         trx_tx_valid_i0 = 1'b0;
+  reg         trx_tx_enable_i0 = 1'b0;
+  reg  [15:0] trx_tx_in_data_i0 = 16'd0;
+  reg         trx_tx_valid_q0 = 1'b0;
+  reg         trx_tx_enable_q0 = 1'b0;
+  reg  [15:0] trx_tx_in_data_q0 = 16'd0;
+  wire [15:0] trx_tx_out_data_i0;
+  wire [15:0] trx_tx_out_data_q0;
+
+  user_slot_ofdm_trx_siso dut_trx (
+    .s_axi_aclk       (s_axi_aclk),
+    .s_axi_aresetn    (s_axi_aresetn),
+    .s_axi_awaddr     (trx_awaddr),
+    .s_axi_awvalid    (trx_awvalid),
+    .s_axi_awready    (trx_awready),
+    .s_axi_wdata      (trx_wdata),
+    .s_axi_wstrb      (trx_wstrb),
+    .s_axi_wvalid     (trx_wvalid),
+    .s_axi_wready     (trx_wready),
+    .s_axi_bresp      (trx_bresp),
+    .s_axi_bvalid     (trx_bvalid),
+    .s_axi_bready     (trx_bready),
+    .s_axi_araddr     (trx_araddr),
+    .s_axi_arvalid    (trx_arvalid),
+    .s_axi_arready    (trx_arready),
+    .s_axi_rdata      (trx_rdata),
+    .s_axi_rresp      (trx_rresp),
+    .s_axi_rvalid     (trx_rvalid),
+    .s_axi_rready     (trx_rready),
+    .l_clk            (l_clk),
+    .l_rst            (l_rst),
+    .rx_in_valid_i0   (trx_rx_in_valid_i0),
+    .rx_in_enable_i0  (trx_rx_in_enable_i0),
+    .rx_in_data_i0    (trx_rx_in_data_i0),
+    .rx_in_valid_q0   (trx_rx_in_valid_q0),
+    .rx_in_enable_q0  (trx_rx_in_enable_q0),
+    .rx_in_data_q0    (trx_rx_in_data_q0),
+    .rx_out_valid_i0  (trx_rx_out_valid_i0),
+    .rx_out_enable_i0 (trx_rx_out_enable_i0),
+    .rx_out_data_i0   (trx_rx_out_data_i0),
+    .rx_out_valid_q0  (trx_rx_out_valid_q0),
+    .rx_out_enable_q0 (trx_rx_out_enable_q0),
+    .rx_out_data_q0   (trx_rx_out_data_q0),
+    .tx_valid_i0      (trx_tx_valid_i0),
+    .tx_enable_i0     (trx_tx_enable_i0),
+    .tx_in_data_i0    (trx_tx_in_data_i0),
+    .tx_valid_q0      (trx_tx_valid_q0),
+    .tx_enable_q0     (trx_tx_enable_q0),
+    .tx_in_data_q0    (trx_tx_in_data_q0),
+    .tx_out_data_i0   (trx_tx_out_data_i0),
+    .tx_out_data_q0   (trx_tx_out_data_q0)
+  );
+
   ofdm_fft_sdf #(
     .LOG2_N (6),
     .WIDTH  (16)
@@ -326,6 +411,269 @@ module tb_user_slot_ofdm_phy;
           dummy_early, valid_late_cnt,
           k, 0, check_late_after
         );
+      end
+    end
+  endtask
+
+  task automatic trx_axi_write(input [11:0] addr, input [31:0] data, input [3:0] strb = 4'hF, output int cycles);
+    int c;
+    begin
+      c = 0;
+      @(posedge s_axi_aclk);
+      trx_awaddr  <= addr;
+      trx_awvalid <= 1'b1;
+      trx_wdata   <= data;
+      trx_wstrb   <= strb;
+      trx_wvalid  <= 1'b1;
+      trx_bready  <= 1'b1;
+      while (!(trx_awready && trx_wready) && c < 20) begin
+        @(posedge s_axi_aclk);
+        c++;
+        if (trx_awready) trx_awvalid <= 1'b0;
+        if (trx_wready)  trx_wvalid  <= 1'b0;
+      end
+      @(posedge s_axi_aclk);
+      trx_awvalid <= 1'b0;
+      trx_wvalid  <= 1'b0;
+      while (!trx_bvalid && c < 30) begin
+        @(posedge s_axi_aclk);
+        c++;
+      end
+      cycles = c;
+      if (!trx_bvalid || trx_bresp !== 2'b00) begin
+        fail_msg($sformatf("trx_axi_write timeout/bad bresp addr=0x%03x", addr));
+      end
+      @(posedge s_axi_aclk);
+      trx_bready <= 1'b0;
+    end
+  endtask
+
+  task automatic trx_axi_read(input [11:0] addr, output [31:0] data, output int cycles);
+    int c;
+    begin
+      c = 0;
+      @(posedge s_axi_aclk);
+      trx_araddr  <= addr;
+      trx_arvalid <= 1'b1;
+      trx_rready  <= 1'b1;
+      while (!trx_arready && c < 20) begin
+        @(posedge s_axi_aclk);
+        c++;
+      end
+      @(posedge s_axi_aclk);
+      trx_arvalid <= 1'b0;
+      while (!trx_rvalid && c < 30) begin
+        @(posedge s_axi_aclk);
+        c++;
+      end
+      cycles = c;
+      data = trx_rdata;
+      if (!trx_rvalid || trx_rresp !== 2'b00 || (^trx_rdata === 1'bx)) begin
+        fail_msg($sformatf("trx_axi_read error/X addr=0x%03x data=0x%08x", addr, trx_rdata));
+      end
+      @(posedge s_axi_aclk);
+      trx_rready <= 1'b0;
+    end
+  endtask
+
+  task automatic trx_clear_stats();
+    int cyc;
+    begin
+      trx_axi_write(12'h018, 32'h1, 4'hF, cyc);
+      wait_cdc();
+    end
+  endtask
+
+  task automatic trx_push_rx_sample(
+    input logic signed [15:0] i_s16,
+    input logic signed [15:0] q_s16
+  );
+    begin
+      @(posedge l_clk);
+      trx_rx_in_valid_i0  <= 1'b1;
+      trx_rx_in_enable_i0 <= 1'b1;
+      trx_rx_in_data_i0   <= i_s16;
+      trx_rx_in_valid_q0  <= 1'b1;
+      trx_rx_in_enable_q0 <= 1'b1;
+      trx_rx_in_data_q0   <= q_s16;
+      @(posedge l_clk);
+      trx_rx_in_valid_i0  <= 1'b0;
+      trx_rx_in_valid_q0  <= 1'b0;
+      repeat (10) @(posedge l_clk);
+    end
+  endtask
+
+  function automatic [31:0] ieee_crc32_byte(input [31:0] crc_in, input [7:0] dbyte);
+    reg [31:0] c;
+    integer bi;
+    begin
+      c = crc_in ^ {24'd0, dbyte};
+      for (bi = 0; bi < 8; bi = bi + 1) begin
+        if (c[0]) c = {1'b0, c[31:1]} ^ 32'hEDB88320;
+        else      c = {1'b0, c[31:1]};
+      end
+      ieee_crc32_byte = c;
+    end
+  endfunction
+
+  task automatic run_hw_tx_and_rx_loopback(
+    input  [3:0]  rate_code,
+    input  int    psdu_len_bytes,
+    input  [6:0]  scram_seed,
+    input  [11:0] gain_q10,
+    input  [11:0] inter_gap,
+    input  string dump_fname,
+    input  string tag_name
+  );
+    logic [7:0]  psdu_bytes [0:2043];
+    logic [31:0] psdu_words [0:511];
+    logic [31:0] crc_val;
+    logic [15:0] cap_i [0:65535];
+    logic [15:0] cap_q [0:65535];
+    int n_words, cap_cnt, cyc, fd_tx, poll_it, timeout_smp;
+    logic [31:0] rdata, tx_ctrl_val, wgot;
+    logic signed [11:0] s12_i, s12_q;
+    logic [15:0] done_before;
+    begin
+      n_words = (psdu_len_bytes + 3) / 4;
+      crc_val = 32'hFFFFFFFF;
+      for (int k = 0; k < psdu_len_bytes - 4; k++) begin
+        psdu_bytes[k] = (8'h35 + k * 8'd19 + {rate_code, 4'd0}) & 8'hFF;
+        crc_val = ieee_crc32_byte(crc_val, psdu_bytes[k]);
+      end
+      crc_val = ~crc_val;
+      psdu_bytes[psdu_len_bytes - 4] = crc_val[7:0];
+      psdu_bytes[psdu_len_bytes - 3] = crc_val[15:8];
+      psdu_bytes[psdu_len_bytes - 2] = crc_val[23:16];
+      psdu_bytes[psdu_len_bytes - 1] = crc_val[31:24];
+      for (int w = 0; w < n_words; w++) begin
+        logic [7:0] b0, b1, b2, b3;
+        b0 = ((w*4 + 0) < psdu_len_bytes) ? psdu_bytes[w*4 + 0] : 8'd0;
+        b1 = ((w*4 + 1) < psdu_len_bytes) ? psdu_bytes[w*4 + 1] : 8'd0;
+        b2 = ((w*4 + 2) < psdu_len_bytes) ? psdu_bytes[w*4 + 2] : 8'd0;
+        b3 = ((w*4 + 3) < psdu_len_bytes) ? psdu_bytes[w*4 + 3] : 8'd0;
+        psdu_words[w] = {b3, b2, b1, b0};
+        trx_axi_write(12'h800 + (w * 4), psdu_words[w], 4'hF, cyc);
+      end
+
+      // Clear RX stats & pop any stale RX packet
+      trx_axi_write(12'h058, 32'h00A00320, 4'hF, cyc);
+      trx_axi_write(12'h050, 32'h00001901, 4'hF, cyc);
+      trx_clear_stats();
+
+      trx_axi_read(12'h098, rdata, cyc);
+      done_before = rdata[31:16];
+
+      trx_axi_write(12'h094, {4'd0, inter_gap, 4'd0, psdu_len_bytes[11:0]}, 4'hF, cyc);
+      tx_ctrl_val = {4'd0, gain_q10, 1'b0, scram_seed, 2'b00, rate_code, 1'b1, 1'b1}; // tx_start=1, tx_phy_en=1
+      trx_axi_write(12'h090, tx_ctrl_val, 4'hF, cyc);
+
+      // Immediately verify tx_busy == 1 (0 blind spot) and tx_start reads 0
+      trx_axi_read(12'h098, rdata, cyc);
+      if (rdata[0] !== 1'b1) fail_msg($sformatf("%s expected tx_busy=1 right after tx_start (0x%08x)", tag_name, rdata));
+      trx_axi_read(12'h090, rdata, cyc);
+      if (rdata[1] !== 1'b0) fail_msg($sformatf("%s tx_start bit[1] must read 0 (0x%08x)", tag_name, rdata));
+
+      cap_cnt = 0;
+      timeout_smp = 0;
+      fork
+        begin : tx_cap_mon
+          while (1) begin
+            @(posedge l_clk);
+            if (dut_trx.u_core.tx_cfr_valid_w && cap_cnt < 65536) begin
+              s12_i = $signed(trx_tx_out_data_i0[15:4]);
+              s12_q = $signed(trx_tx_out_data_q0[15:4]);
+              cap_i[cap_cnt] = {{4{s12_i[11]}}, s12_i};
+              cap_q[cap_cnt] = {{4{s12_q[11]}}, s12_q};
+              cap_cnt++;
+            end
+          end
+        end
+      join_none
+
+      while (timeout_smp < 64000) begin
+        @(posedge l_clk);
+        trx_tx_valid_i0  <= 1'b1;
+        trx_tx_enable_i0 <= 1'b1;
+        trx_tx_valid_q0  <= 1'b1;
+        trx_tx_enable_q0 <= 1'b1;
+        @(posedge l_clk);
+        trx_tx_valid_i0 <= 1'b0;
+        trx_tx_valid_q0 <= 1'b0;
+        repeat (10) @(posedge l_clk);
+        timeout_smp++;
+        if ((timeout_smp % 64) == 0) begin
+          trx_axi_read(12'h098, rdata, cyc);
+          if (rdata[0] == 1'b0) break;
+        end
+      end
+      if (rdata[0] !== 1'b0) begin
+        $display("DBG %s: mod_active=%0b drain_pend=%0b enc_st=%0d enc_u=%0d txf_st=%0d in_flt=%0d skid=%0d fifo_empty=%0b pref_cnt=%0d gap_act=%0b gap_rem=%0d cap=%0d",
+                 tag_name,
+                 dut_trx.u_core.gen_hw_tx.u_tx_modulator.tx_mod_active,
+                 dut_trx.u_core.gen_hw_tx.u_tx_modulator.tx_drain_pending,
+                 dut_trx.u_core.gen_hw_tx.u_tx_modulator.enc_state,
+                 dut_trx.u_core.gen_hw_tx.u_tx_modulator.enc_u_idx,
+                 dut_trx.u_core.gen_hw_tx.u_tx_modulator.txf_state,
+                 dut_trx.u_core.gen_hw_tx.u_tx_modulator.fft_sym_in_flight,
+                 dut_trx.u_core.gen_hw_tx.u_tx_modulator.skid_count,
+                 dut_trx.u_core.gen_hw_tx.tx_fifo_rd_empty_w,
+                 dut_trx.u_core.gen_hw_tx.tx_pref_cnt,
+                 dut_trx.u_core.gen_hw_tx.lclk_tx_gap_active_r,
+                 dut_trx.u_core.gen_hw_tx.lclk_tx_gap_rem_r,
+                 cap_cnt);
+        fail_msg($sformatf("%s tx_busy did not clear", tag_name));
+      end
+      if (rdata[31:16] !== (done_before + 16'd1)) begin
+        fail_msg($sformatf("%s tx_pkt_done_cnt=%0d expected %0d", tag_name, rdata[31:16], done_before + 1));
+      end
+
+      // Flush remaining 17-stage u_tx_cfr pipeline samples
+      for (int t = 0; t < 24; t++) begin
+        @(posedge l_clk);
+        trx_tx_valid_i0 <= 1'b1; trx_tx_valid_q0 <= 1'b1;
+        @(posedge l_clk);
+        trx_tx_valid_i0 <= 1'b0; trx_tx_valid_q0 <= 1'b0;
+        repeat (10) @(posedge l_clk);
+      end
+      disable tx_cap_mon;
+      @(posedge l_clk);
+      trx_tx_enable_i0 <= 1'b0; trx_tx_enable_q0 <= 1'b0;
+
+      // Dump TX IQ hex to TV_DIR for external refdec / qam256_research verification
+      if (dump_fname != "") begin
+        fd_tx = $fopen({tv_dir, "/", dump_fname}, "w");
+        if (fd_tx == 0) fail_msg($sformatf("%s failed to open %s", tag_name, dump_fname));
+        else begin
+          for (int k = 0; k < 64; k++) $fwrite(fd_tx, "00000000\n");
+          for (int k = 0; k < cap_cnt; k++) $fwrite(fd_tx, "%04x%04x\n", cap_i[k], cap_q[k]);
+          for (int k = 0; k < 64; k++) $fwrite(fd_tx, "00000000\n");
+          $fclose(fd_tx);
+        end
+      end
+
+      // Loop captured TX IQ through dut_trx RX chain
+      for (int k = 0; k < 128; k++) trx_push_rx_sample(16'sd0, 16'sd0);
+      for (int k = 0; k < cap_cnt; k++) trx_push_rx_sample(cap_i[k], cap_q[k]);
+      for (poll_it = 0; poll_it < 24; poll_it++) begin
+        for (int k = 0; k < 64; k++) trx_push_rx_sample(16'sd0, 16'sd0);
+        trx_axi_read(12'h078, rdata, cyc);
+        if (rdata >= 32'd1) break;
+      end
+      trx_axi_read(12'h078, rdata, cyc);
+      if (rdata !== 32'd1) fail_msg($sformatf("%s RX FCS_OK_CNT=%0d expected 1", tag_name, rdata));
+      trx_axi_read(12'h07C, rdata, cyc);
+      if (rdata !== 32'd0) fail_msg($sformatf("%s RX FCS_BAD_CNT=%0d expected 0", tag_name, rdata));
+      trx_axi_read(12'h084, rdata, cyc);
+      if (rdata[31] !== 1'b1 || rdata[27:24] !== rate_code || rdata[22:20] !== 3'd1 || rdata[11:0] !== psdu_len_bytes[11:0]) begin
+        fail_msg($sformatf("%s RX status=0x%08x expected fcs_ok=1 rc=0x%x avail=1 len=%0d", tag_name, rdata, rate_code, psdu_len_bytes));
+      end
+      for (int w = 0; w < n_words; w++) begin
+        trx_axi_read(12'h800 + (w * 4), wgot, cyc);
+        if (wgot !== psdu_words[w]) begin
+          fail_msg($sformatf("%s RX word[%0d]=0x%08x expected 0x%08x", tag_name, w, wgot, psdu_words[w]));
+          break;
+        end
       end
     end
   endtask
@@ -2069,17 +2417,213 @@ module tb_user_slot_ofdm_phy;
       if (total_errors == g_errs) $display("PASS: TC-OFDM-SIM-20 sfo_track_en=0 FAIL -> sfo_track_en=1 PASS A/B gate");
     end
 
-    // Restore defaults before exit
+    // Restore defaults before exit on ofdm_phy dut
     axi_write(12'h00C, 32'h00000083, 4'hF, cyc);
     axi_write(12'h050, 32'h00000901, 4'hF, cyc);
     wait_cdc();
 
+    // -----------------------------------------------------------------------
+    // TC-OFDM-SIM-21: ofdm_trx_siso CSR defaults, W1P, tx_phy_en=0 bypass,
+    //                 and asymmetric 0x800 TX/RX mailbox isolation
+    // -----------------------------------------------------------------------
+    begin
+      logic [31:0] wgot;
+      int poll_it;
+
+      g_errs = total_errors;
+      trx_axi_read(12'h000, rdata, cyc);
+      if (rdata !== 32'h44464531) fail_msg($sformatf("SIM-21 MAGIC_ID=0x%08x", rdata));
+      trx_axi_read(12'h004, rdata, cyc);
+      if (rdata !== 32'h00050002) fail_msg($sformatf("SIM-21 VERSION=0x%08x expected 0x00050002", rdata));
+      trx_axi_read(12'h050, rdata, cyc);
+      if (rdata !== 32'h00001901) fail_msg($sformatf("SIM-21 OFDM_CTRL=0x%08x expected 0x00001901", rdata));
+      trx_axi_read(12'h090, rdata, cyc);
+      if (rdata !== 32'h04005D24) fail_msg($sformatf("SIM-21 OFDM_TX_CTRL=0x%08x expected 0x04005D24", rdata));
+      trx_axi_read(12'h094, rdata, cyc);
+      if (rdata !== 32'h02000040) fail_msg($sformatf("SIM-21 OFDM_TX_LEN=0x%08x expected 0x02000040", rdata));
+      trx_axi_read(12'h098, rdata, cyc);
+      if (rdata !== 32'h00000000) fail_msg($sformatf("SIM-21 OFDM_TX_STATUS=0x%08x expected 0", rdata));
+
+      // RO immunity on 0x98 and invalid length reject (< 4 and > 2044)
+      trx_axi_write(12'h098, 32'hFFFFFFFF, 4'hF, cyc);
+      trx_axi_read(12'h098, rdata, cyc);
+      if (rdata !== 32'h00000000) fail_msg($sformatf("SIM-21 0x98 RO violated: 0x%08x", rdata));
+      trx_axi_write(12'h094, 32'h02000003, 4'hF, cyc); // len=3 (< 4)
+      trx_axi_write(12'h090, 32'h04005D26, 4'hF, cyc); // tx_start=1
+      trx_axi_read(12'h098, rdata, cyc);
+      if (rdata[0] !== 1'b0) fail_msg("SIM-21 launched with invalid len=3");
+      trx_axi_write(12'h094, 32'h020007FD, 4'hF, cyc); // len=2045 (> 2044)
+      trx_axi_write(12'h090, 32'h04005D26, 4'hF, cyc);
+      trx_axi_read(12'h098, rdata, cyc);
+      if (rdata[0] !== 1'b0) fail_msg("SIM-21 launched with invalid len=2045");
+      trx_axi_write(12'h094, 32'h02000040, 4'hF, cyc);
+      trx_axi_write(12'h090, 32'h04005D24, 4'hF, cyc);
+      wait_cdc();
+
+      // tx_phy_en=0 DAC DMA bypass bit-exactness over 128 samples
+      prng = 32'h1234ABCD;
+      for (int k = 0; k < 128; k++) begin
+        prng = {prng[30:0], prng[31] ^ prng[21] ^ prng[1] ^ prng[0]};
+        @(posedge l_clk);
+        trx_tx_valid_i0   <= 1'b1; trx_tx_enable_i0 <= 1'b1; trx_tx_in_data_i0 <= prng[15:0];
+        trx_tx_valid_q0   <= 1'b1; trx_tx_enable_q0 <= 1'b1; trx_tx_in_data_q0 <= prng[31:16];
+        @(posedge l_clk);
+        trx_tx_valid_i0   <= 1'b0; trx_tx_valid_q0  <= 1'b0;
+        repeat (16) @(posedge l_clk);
+        #0.2;
+        if (trx_tx_out_data_i0 !== prng[15:0] || trx_tx_out_data_q0 !== prng[31:16]) begin
+          fail_msg($sformatf("SIM-21 tx_phy_en=0 bypass mismatch at sample %0d", k));
+          break;
+        end
+      end
+      @(posedge l_clk);
+      trx_tx_enable_i0 <= 1'b0; trx_tx_enable_q0 <= 1'b0;
+
+      // Asymmetric 0x800 mailbox isolation: decode stim2 into RX mailbox, write TX mailbox, verify RX unchanged
+      trx_axi_write(12'h058, 32'h00A00320, 4'hF, cyc);
+      trx_axi_write(12'h050, 32'h00001901, 4'hF, cyc);
+      trx_clear_stats();
+      for (int k = 0; k < N_STIM2; k++) begin
+        trx_push_rx_sample(stim2_mem[k][31:16], stim2_mem[k][15:0]);
+      end
+      for (poll_it = 0; poll_it < 20; poll_it++) begin
+        for (int k = 0; k < 64; k++) trx_push_rx_sample(16'sd0, 16'sd0);
+        trx_axi_read(12'h078, rdata, cyc);
+        if (rdata >= 32'd1) break;
+      end
+      if (rdata !== 32'd1) fail_msg($sformatf("SIM-21 RX stim2 FCS_OK_CNT=%0d expected 1", rdata));
+      trx_axi_write(12'h800, 32'hDEADBEEF, 4'hF, cyc);
+      trx_axi_write(12'h804, 32'hCAFEBABE, 4'hF, cyc);
+      trx_axi_read(12'h800, wgot, cyc);
+      if (wgot !== stim2_psdu_mem[0]) fail_msg($sformatf("SIM-21 RX mailbox[0] corrupted: 0x%08x != 0x%08x", wgot, stim2_psdu_mem[0]));
+      trx_axi_read(12'h804, wgot, cyc);
+      if (wgot !== stim2_psdu_mem[1]) fail_msg($sformatf("SIM-21 RX mailbox[1] corrupted: 0x%08x != 0x%08x", wgot, stim2_psdu_mem[1]));
+
+      if (total_errors == g_errs) $display("PASS: TC-OFDM-SIM-21 ofdm_trx_siso CSRs, W1P, bypass, asymmetric mailbox");
+    end
+
+    // -----------------------------------------------------------------------
+    // TC-OFDM-SIM-22: On-FPGA ofdm_tx 6/24/54 Mbps -> HW RX + external refdec dumps
+    // -----------------------------------------------------------------------
+    begin
+      g_errs = total_errors;
+      trx_clear_stats();
+      run_hw_tx_and_rx_loopback(4'hB, 100, 7'h00, 12'd1024, 12'd128, "dump_tx_6m.hex",  "SIM-22-6M");
+      run_hw_tx_and_rx_loopback(4'h9, 200, 7'h2A, 12'd1536, 12'd96,  "dump_tx_24m.hex", "SIM-22-24M");
+      run_hw_tx_and_rx_loopback(4'hC, 300, 7'h5D, 12'd1024, 12'd64,  "dump_tx_54m.hex", "SIM-22-54M");
+
+      trx_axi_read(12'h098, rdata, cyc);
+      if (rdata[31:16] !== 16'd1) fail_msg($sformatf("SIM-22 tx_pkt_done_cnt=%0d expected 1", rdata[31:16]));
+      trx_clear_stats();
+      trx_axi_read(12'h098, rdata, cyc);
+      if (rdata[31:16] !== 16'd0) fail_msg($sformatf("SIM-22 STAT_CTRL[0] did not clear tx_pkt_done_cnt (%0d)", rdata[31:16]));
+      if (total_errors == g_errs) $display("PASS: TC-OFDM-SIM-22 HW ofdm_tx 6/24/54 Mbps -> RX loopback & refdec dumps");
+    end
+
+    // -----------------------------------------------------------------------
+    // TC-OFDM-SIM-23: Phase D2 256-QAM 72 Mbps RX + OFDM_CTRL[12] gating + SFO/CFO
+    // -----------------------------------------------------------------------
+    begin
+      logic [31:0] iq72     [0:4095];
+      logic [31:0] psdu72   [0:249];
+      logic [31:0] wgot;
+      logic signed [15:0] omega_got;
+      int poll_it;
+
+      g_errs = total_errors;
+      $readmemh({tv_dir, "/stim_72m_1000b.mem"},      iq72,   0, 2895);
+      $readmemh({tv_dir, "/stim_72m_1000b_psdu.mem"}, psdu72, 0, 249);
+
+      // Part A: OFDM_CTRL[12] == 0 on ofdm_phy dut -> 72 Mbps (4'h5) must be rejected
+      axi_write(12'h058, 32'h00A00320, 4'hF, cyc);
+      axi_write(12'h050, 32'h00000901, 4'hF, cyc); // research_256qam_en=0
+      clear_stats();
+      dump_cnt = 0; early_vld = 0; late_vld = 0; first_tag_i = 16'd0;
+      for (int k = 0; k < 2896; k++) begin
+        push_rx_sample(iq72[k][31:16], iq72[k][15:0], 0, dump_cnt, first_tag_i, early_vld, late_vld, k, 0, 2896);
+      end
+      drive_idle_tail(256, 0, dump_cnt, first_tag_i, late_vld, 64);
+      axi_read(12'h074, rdata, cyc);
+      if (rdata !== 32'd0) fail_msg($sformatf("SIM-23A OFDM_CTRL[12]=0 LSIG_CNT=%0d expected 0", rdata));
+      axi_read(12'h078, rdata, cyc);
+      if (rdata !== 32'd0) fail_msg($sformatf("SIM-23A OFDM_CTRL[12]=0 FCS_OK_CNT=%0d expected 0", rdata));
+
+      // Part B: OFDM_CTRL[12] == 1 on dut_trx -> 72 Mbps 1000B decodes bit-exactly
+      trx_axi_write(12'h058, 32'h00A00320, 4'hF, cyc);
+      trx_axi_write(12'h050, 32'h00001901, 4'hF, cyc);
+      trx_clear_stats();
+      for (int k = 0; k < 2896; k++) trx_push_rx_sample(iq72[k][31:16], iq72[k][15:0]);
+      for (poll_it = 0; poll_it < 24; poll_it++) begin
+        for (int k = 0; k < 64; k++) trx_push_rx_sample(16'sd0, 16'sd0);
+        trx_axi_read(12'h078, rdata, cyc);
+        if (rdata >= 32'd1) break;
+      end
+      trx_axi_read(12'h078, rdata, cyc);
+      if (rdata !== 32'd1) fail_msg($sformatf("SIM-23B 72M FCS_OK_CNT=%0d expected 1", rdata));
+      trx_axi_read(12'h07C, rdata, cyc);
+      if (rdata !== 32'd0) fail_msg($sformatf("SIM-23B 72M FCS_BAD_CNT=%0d expected 0", rdata));
+      trx_axi_read(12'h084, rdata, cyc);
+      if (rdata[31] !== 1'b1 || rdata[27:24] !== 4'h5 || rdata[22:20] !== 3'd1 || rdata[11:0] !== 12'd1000) begin
+        fail_msg($sformatf("SIM-23B 72M status=0x%08x expected fcs_ok=1 rc=0x5 avail=1 len=1000", rdata));
+      end
+      for (int w = 0; w < 250; w++) begin
+        trx_axi_read(12'h800 + (w * 4), wgot, cyc);
+        if (wgot !== psdu72[w]) begin
+          fail_msg($sformatf("SIM-23B 72M word[%0d]=0x%08x expected 0x%08x", w, wgot, psdu72[w]));
+          break;
+        end
+      end
+
+      // Part C: 72 Mbps 1000B with +50 ppm SFO + coupled CFO
+      $readmemh({tv_dir, "/stim_72m_sfo_p50.mem"},      iq72,   0, 3007);
+      $readmemh({tv_dir, "/stim_72m_sfo_p50_psdu.mem"}, psdu72, 0, 249);
+      trx_clear_stats();
+      for (int k = 0; k < 3008; k++) trx_push_rx_sample(iq72[k][31:16], iq72[k][15:0]);
+      for (poll_it = 0; poll_it < 24; poll_it++) begin
+        for (int k = 0; k < 64; k++) trx_push_rx_sample(16'sd0, 16'sd0);
+        trx_axi_read(12'h078, rdata, cyc);
+        if (rdata >= 32'd1) break;
+      end
+      trx_axi_read(12'h078, rdata, cyc);
+      if (rdata !== 32'd1) fail_msg($sformatf("SIM-23C 72M+SFO FCS_OK_CNT=%0d expected 1", rdata));
+      trx_axi_read(12'h084, rdata, cyc);
+      if (rdata[31] !== 1'b1 || rdata[27:24] !== 4'h5 || rdata[11:0] !== 12'd1000) begin
+        fail_msg($sformatf("SIM-23C 72M+SFO status=0x%08x expected fcs_ok=1 rc=0x5 len=1000", rdata));
+      end
+      for (int w = 0; w < 250; w++) begin
+        trx_axi_read(12'h800 + (w * 4), wgot, cyc);
+        if (wgot !== psdu72[w]) begin
+          fail_msg($sformatf("SIM-23C 72M+SFO word[%0d]=0x%08x expected 0x%08x", w, wgot, psdu72[w]));
+          break;
+        end
+      end
+      trx_axi_read(12'h088, rdata, cyc);
+      omega_got = $signed(rdata[15:0]);
+      if (omega_got <= 16'sd2500) begin
+        fail_msg($sformatf("SIM-23C 72M+SFO omega_q26=%0d expected > 2500", omega_got));
+      end
+
+      if (total_errors == g_errs) $display("PASS: TC-OFDM-SIM-23 256-QAM 72 Mbps RX, OFDM_CTRL[12] gating & SFO");
+    end
+
+    // -----------------------------------------------------------------------
+    // TC-OFDM-SIM-24: Full HW ofdm_tx 72 Mbps (256-QAM 1000B) -> HW RX + qam256_research dump
+    // -----------------------------------------------------------------------
+    begin
+      g_errs = total_errors;
+      trx_clear_stats();
+      run_hw_tx_and_rx_loopback(4'h5, 1000, 7'h5D, 12'd1024, 12'd128, "dump_tx_72m.hex", "SIM-24-72M");
+      trx_axi_write(12'h090, 32'h04005D24, 4'hF, cyc); // restore tx_phy_en=0
+      wait_cdc();
+      if (total_errors == g_errs) $display("PASS: TC-OFDM-SIM-24 HW ofdm_tx 72 Mbps 256-QAM -> HW RX & Octave dump");
+    end
+
     if (total_errors == 0) begin
-      $display("PASS: TC-OFDM-SIM-01..20 ALL GATES PASSED");
+      $display("PASS: TC-OFDM-SIM-01..24 ALL GATES PASSED");
       $finish;
     end else begin
       $display("FAIL: total_errors=%0d", total_errors);
-      $fatal(1, "Phase C3 OFDM PHY simulation verification failed");
+      $fatal(1, "Phase D1/D2 OFDM TRX simulation verification failed");
     end
   end
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # TC-HW-07: user_slot AXI4-Lite CSR selftest against live board (@0x43C00000).
 # Usage:
-#   BOARD_IP=192.168.5.200 ./tc-hw-07-csr-selftest.sh [--profile auto|dfe_rf|ofdm_phy] [--expected-version 0xHEX]
+#   BOARD_IP=192.168.5.200 ./tc-hw-07-csr-selftest.sh [--profile auto|dfe_rf|ofdm_phy|ofdm_trx_siso] [--expected-version 0xHEX]
 #   PROFILE=ofdm_phy BOARD_IP=192.168.5.200 ./tc-hw-07-csr-selftest.sh
 set -euo pipefail
 
@@ -42,9 +42,10 @@ echo "== TC-HW-07 user_slot CSR selftest against $BOARD_IP (base $BASE, profile=
 
 version_for_profile() {
   case "$1" in
-    dfe_rf)   echo "0X00020101" ;;
-    ofdm_phy) echo "0X00040202" ;;
-    *)        return 1 ;;
+    dfe_rf)        echo "0X00020101" ;;
+    ofdm_phy)      echo "0X00040202" ;;
+    ofdm_trx_siso) echo "0X00050002" ;;
+    *)             return 1 ;;
   esac
 }
 
@@ -52,6 +53,7 @@ profile_for_version() {
   case "${1^^}" in
     0X00020101) echo "dfe_rf" ;;
     0X00040202) echo "ofdm_phy" ;;
+    0X00050002) echo "ofdm_trx_siso" ;;
     *)          return 1 ;;
   esac
 }
@@ -65,7 +67,7 @@ if [[ -n "$EXPECTED_VERSION" ]]; then
   expected_ver=${EXPECTED_VERSION^^}
 elif [[ "$PROFILE" != "auto" ]]; then
   expected_ver=$(version_for_profile "$PROFILE") || {
-    echo "unknown profile '$PROFILE' (expected auto, dfe_rf, or ofdm_phy)" >&2
+    echo "unknown profile '$PROFILE' (expected auto, dfe_rf, ofdm_phy, or ofdm_trx_siso)" >&2
     exit 2
   }
 else
@@ -103,8 +105,8 @@ else
     expected_ver=${ver^^}
     pass "VERSION == $ver (detected profile=$detected_profile)"
   else
-    expected_ver="0X00020101_OR_0X00040202"
-    fail "VERSION matches known profile (dfe_rf=0x00020101, ofdm_phy=0x00040202; got $ver)"
+    expected_ver="0X00020101_OR_0X00040202_OR_0X00050002"
+    fail "VERSION matches known profile (dfe_rf=0x00020101, ofdm_phy=0x00040202, ofdm_trx_siso=0x00050002; got $ver)"
   fi
 fi
 
@@ -167,12 +169,18 @@ rx_pwr=$(rd32 0x3C)
 tx_pwr=$(rd32 0x40)
 echo "info: RX_PWR_AVG=$rx_pwr TX_PWR_AVG=$tx_pwr"
 
-if [[ "$detected_profile" == "ofdm_phy" ]]; then
+if [[ "$detected_profile" == "ofdm_phy" || "$detected_profile" == "ofdm_trx_siso" ]]; then
   ofdm_ctrl=$(rd32 0x50)
   ofdm_status=$(rd32 0x5C)
   ofdm_fifo=$(rd32 0x84)
   ofdm_sfo=$(rd32 0x88)
   echo "info: OFDM_CTRL=$ofdm_ctrl OFDM_STATUS=$ofdm_status OFDM_PKT_FIFO_STATUS=$ofdm_fifo OFDM_SFO_STATUS=$ofdm_sfo"
+  if [[ "$detected_profile" == "ofdm_trx_siso" ]]; then
+    ofdm_tx_ctrl=$(rd32 0x90)
+    ofdm_tx_len=$(rd32 0x94)
+    ofdm_tx_status=$(rd32 0x98)
+    echo "info: OFDM_TX_CTRL=$ofdm_tx_ctrl OFDM_TX_LEN=$ofdm_tx_len OFDM_TX_STATUS=$ofdm_tx_status"
+  fi
 fi
 
 # STAT_CTRL clear pulse (clears clip/peak registers cleanly)

@@ -10,6 +10,7 @@ module ofdm_descram_fcs (
   input  wire        clk,
   input  wire        rst,
   input  wire        pkt_start,
+  input  wire        research_256qam_en,
   input  wire        in_valid,
   input  wire        in_blk_start,
   input  wire        in_blk_last,
@@ -45,19 +46,20 @@ module ofdm_descram_fcs (
 
   wire [4:0]  eff_lsig_idx_w = (pkt_start || in_blk_start) ? 5'd0 : lsig_idx_r;
 
-  function [7:0] get_ndbps;
+  function [8:0] get_ndbps;
     input [3:0] rc;
     begin
       case (rc)
-        4'hB:    get_ndbps = 8'd24;  // 6 Mbps
-        4'hF:    get_ndbps = 8'd36;  // 9 Mbps
-        4'hA:    get_ndbps = 8'd48;  // 12 Mbps
-        4'hE:    get_ndbps = 8'd72;  // 18 Mbps
-        4'h9:    get_ndbps = 8'd96;  // 24 Mbps
-        4'hD:    get_ndbps = 8'd144; // 36 Mbps
-        4'h8:    get_ndbps = 8'd192; // 48 Mbps
-        4'hC:    get_ndbps = 8'd216; // 54 Mbps
-        default: get_ndbps = 8'd24;
+        4'hB:    get_ndbps = 9'd24;  // 6 Mbps
+        4'hF:    get_ndbps = 9'd36;  // 9 Mbps
+        4'hA:    get_ndbps = 9'd48;  // 12 Mbps
+        4'hE:    get_ndbps = 9'd72;  // 18 Mbps
+        4'h9:    get_ndbps = 9'd96;  // 24 Mbps
+        4'hD:    get_ndbps = 9'd144; // 36 Mbps
+        4'h8:    get_ndbps = 9'd192; // 48 Mbps
+        4'hC:    get_ndbps = 9'd216; // 54 Mbps
+        4'h5:    get_ndbps = 9'd288; // 72 Mbps (research 256-QAM R=3/4)
+        default: get_ndbps = 9'd24;
       endcase
     end
   endfunction
@@ -75,6 +77,7 @@ module ofdm_descram_fcs (
         4'hD:    get_recip_q22 = 18'd29128;  // 144
         4'h8:    get_recip_q22 = 18'd21846;  // 192
         4'hC:    get_recip_q22 = 18'd19419;  // 216
+        4'h5:    get_recip_q22 = 18'd14564;  // 288
         default: get_recip_q22 = 18'd174763;
       endcase
     end
@@ -182,7 +185,8 @@ module ofdm_descram_fcs (
           reg [23:0] cand_lsig;
           reg [3:0]  cand_rc;
           reg [11:0] cand_len;
-          reg [7:0]  cand_ndbps;
+          reg [8:0]  cand_ndbps;
+          reg        cand_rc_ok;
           reg        cand_ok;
 
           cand_lsig = (in_blk_start ? 24'd0 : lsig_bits_r);
@@ -196,8 +200,9 @@ module ofdm_descram_fcs (
             cand_rc    = cand_lsig[3:0];
             cand_len   = cand_lsig[16:5];
             cand_ndbps = get_ndbps(cand_rc);
+            cand_rc_ok = (cand_rc[3] == 1'b1) || (research_256qam_en && (cand_rc == 4'h5));
             cand_ok    = (eff_lsig_idx_w == 5'd23) &&
-                         (cand_rc[3] == 1'b1) &&
+                         cand_rc_ok &&
                          ((^cand_lsig[17:0]) == 1'b0) &&
                          (cand_lsig[23:18] == 6'd0) &&
                          (cand_len >= 12'd4) &&
@@ -205,7 +210,7 @@ module ofdm_descram_fcs (
             rate_code <= cand_rc;
             psdu_len  <= cand_len;
             if (cand_ok) begin
-              lsig_total_r <= 15'd22 + {cand_len, 3'b000} + {7'd0, cand_ndbps} - 15'd1;
+              lsig_total_r <= 15'd22 + {cand_len, 3'b000} + {6'd0, cand_ndbps} - 15'd1;
               lsig_recip_r <= get_recip_q22(cand_rc);
               lsig_calc_s1 <= 1'b1;
             end else begin

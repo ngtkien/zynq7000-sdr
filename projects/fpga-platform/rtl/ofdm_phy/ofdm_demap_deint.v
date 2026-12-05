@@ -8,8 +8,8 @@
 //       4'hB=6M, 4'hF=9M, 4'hA=12M, 4'hE=18M, 4'h9=24M, 4'hD=36M, 4'h8=48M, 4'hC=54M
 //   - 4-symbol Q3.12 input FIFO buffers DATA symbols until rate_valid arrives
 //   - Gray soft-LLRs in signed 4-bit [-7..+7] (+ = bit 1, - = bit 0, 0 = erasure)
-//     with Q3.12 thresholds: 16QAM 2591, 64QAM 2528 & 1264
-//   - IEEE 2-step block deinterleaver (N_CBPS = 48/96/192/288)
+//     with Q3.12 thresholds: 16QAM 2591, 64QAM 2528 & 1264, 256QAM 2513 & 1257 & 628
+//   - IEEE 2-step block deinterleaver (N_CBPS = 48/96/192/288/384)
 //   - R=1/2, 2/3, 3/4 depuncturer streaming 1 trellis step/clk -> vit_valid
 module ofdm_demap_deint (
   input  wire               clk,
@@ -43,6 +43,9 @@ module ofdm_demap_deint (
   localparam signed [16:0] TH_16QAM = 17'sd2591;
   localparam signed [16:0] TH_64A   = 17'sd2528;
   localparam signed [16:0] TH_64B   = 17'sd1264;
+  localparam signed [16:0] TH_256A  = 17'sd2513;
+  localparam signed [16:0] TH_256B  = 17'sd1257;
+  localparam signed [16:0] TH_256C  = 17'sd628;
 
   // -------------------------------------------------------------------------
   // 1. Helpers: Soft-LLR Quantizer & Deinterleaver Index Mapping
@@ -125,53 +128,61 @@ module ofdm_demap_deint (
   // for output deinterleaved index k in [0..N_CBPS-1].
   function [8:0] deint_j;
     input [8:0] k;
-    input [2:0] nbpsc; // 1, 2, 4, 6
+    input [3:0] nbpsc; // 1, 2, 4, 6, 8
     reg [3:0] km16;
     reg [4:0] kd16;
     reg [8:0] i_val;
     reg [4:0] m3_a, m3_b;
+    reg [1:0] m4_adj;
     begin
       km16 = k[3:0];
       kd16 = k[8:4];
       case (nbpsc)
-        3'd1: begin
+        4'd1: begin
           deint_j = ({5'd0, km16} * 9'd3) + {4'd0, kd16};
         end
-        3'd2: begin
+        4'd2: begin
           deint_j = ({5'd0, km16} * 9'd6) + {4'd0, kd16};
         end
-        3'd4: begin
+        4'd4: begin
           i_val   = ({5'd0, km16} * 9'd12) + {4'd0, kd16};
           deint_j = {i_val[8:1], i_val[0] ^ km16[0]};
         end
-        default: begin // nbpsc == 6 (N_CBPS == 288)
+        4'd6: begin // nbpsc == 6 (N_CBPS == 288)
           i_val   = ({5'd0, km16} * 9'd18) + {4'd0, kd16};
           m3_a    = mod3_5b(kd16);
           m3_b    = mod3_6b({1'b0, kd16} + 6'd18 - {2'd0, km16});
           deint_j = i_val - {4'd0, m3_a} + {4'd0, m3_b};
         end
+        default: begin // nbpsc == 8 (N_CBPS == 384, s == 4)
+          i_val   = ({5'd0, km16} * 9'd24) + {4'd0, kd16};
+          m4_adj  = kd16[1:0] - km16[1:0];
+          deint_j = {i_val[8:2], m4_adj};
+        end
       endcase
     end
   endfunction
 
-  // Convert j in [0..287] into (subcarrier [0..47], bit_in_sc [0..5])
+  // Convert j in [0..383] into (subcarrier [0..47], bit_in_sc [0..7])
   function [8:0] j_to_sc_bit; // {sc[5:0], bit[2:0]}
     input [8:0] j;
-    input [2:0] nbpsc;
+    input [3:0] nbpsc;
     reg [7:0] jd2;
     reg [5:0] q3;
     reg [1:0] r3;
-    integer   s;
     begin
       case (nbpsc)
-        3'd1: j_to_sc_bit = {j[5:0], 3'd0};
-        3'd2: j_to_sc_bit = {j[6:1], 2'd0, j[0]};
-        3'd4: j_to_sc_bit = {j[7:2], 1'b0, j[1:0]};
-        default: begin // nbpsc == 6: sc = (j>>1)/3, bit = 2*((j>>1)%3) + j[0]
+        4'd1: j_to_sc_bit = {j[5:0], 3'd0};
+        4'd2: j_to_sc_bit = {j[6:1], 2'd0, j[0]};
+        4'd4: j_to_sc_bit = {j[7:2], 1'b0, j[1:0]};
+        4'd6: begin // nbpsc == 6: sc = (j>>1)/3, bit = 2*((j>>1)%3) + j[0]
           jd2 = j[8:1];
           q3  = jd2 / 8'd3;
           r3  = jd2 - (q3 * 8'd3);
           j_to_sc_bit = {q3, ({1'b0, r3} << 1) | {2'd0, j[0]}};
+        end
+        default: begin // nbpsc == 8: sc = j>>3, bit = j&7
+          j_to_sc_bit = j;
         end
       endcase
     end
@@ -191,21 +202,22 @@ module ofdm_demap_deint (
   reg [15:0] n_data_syms_r;
   reg [15:0] data_syms_sent;
 
-  reg [2:0]  cfg_nbpsc;
+  reg [3:0]  cfg_nbpsc;
   reg [1:0]  cfg_rmode;
-  reg [7:0]  cfg_nsteps;
+  reg [8:0]  cfg_nsteps;
 
   always @(*) begin
     case (rate_code_r)
-      4'hB: begin cfg_nbpsc = 3'd1; cfg_rmode = R_HALF; cfg_nsteps = 8'd24;  end // 6 Mbps
-      4'hF: begin cfg_nbpsc = 3'd1; cfg_rmode = R_34;   cfg_nsteps = 8'd36;  end // 9 Mbps
-      4'hA: begin cfg_nbpsc = 3'd2; cfg_rmode = R_HALF; cfg_nsteps = 8'd48;  end // 12 Mbps
-      4'hE: begin cfg_nbpsc = 3'd2; cfg_rmode = R_34;   cfg_nsteps = 8'd72;  end // 18 Mbps
-      4'h9: begin cfg_nbpsc = 3'd4; cfg_rmode = R_HALF; cfg_nsteps = 8'd96;  end // 24 Mbps
-      4'hD: begin cfg_nbpsc = 3'd4; cfg_rmode = R_34;   cfg_nsteps = 8'd144; end // 36 Mbps
-      4'h8: begin cfg_nbpsc = 3'd6; cfg_rmode = R_23;   cfg_nsteps = 8'd192; end // 48 Mbps
-      4'hC: begin cfg_nbpsc = 3'd6; cfg_rmode = R_34;   cfg_nsteps = 8'd216; end // 54 Mbps
-      default: begin cfg_nbpsc = 3'd1; cfg_rmode = R_HALF; cfg_nsteps = 8'd24; end
+      4'hB: begin cfg_nbpsc = 4'd1; cfg_rmode = R_HALF; cfg_nsteps = 9'd24;  end // 6 Mbps
+      4'hF: begin cfg_nbpsc = 4'd1; cfg_rmode = R_34;   cfg_nsteps = 9'd36;  end // 9 Mbps
+      4'hA: begin cfg_nbpsc = 4'd2; cfg_rmode = R_HALF; cfg_nsteps = 9'd48;  end // 12 Mbps
+      4'hE: begin cfg_nbpsc = 4'd2; cfg_rmode = R_34;   cfg_nsteps = 9'd72;  end // 18 Mbps
+      4'h9: begin cfg_nbpsc = 4'd4; cfg_rmode = R_HALF; cfg_nsteps = 9'd96;  end // 24 Mbps
+      4'hD: begin cfg_nbpsc = 4'd4; cfg_rmode = R_34;   cfg_nsteps = 9'd144; end // 36 Mbps
+      4'h8: begin cfg_nbpsc = 4'd6; cfg_rmode = R_23;   cfg_nsteps = 9'd192; end // 48 Mbps
+      4'hC: begin cfg_nbpsc = 4'd6; cfg_rmode = R_34;   cfg_nsteps = 9'd216; end // 54 Mbps
+      4'h5: begin cfg_nbpsc = 4'd8; cfg_rmode = R_34;   cfg_nsteps = 9'd288; end // 72 Mbps (256-QAM)
+      default: begin cfg_nbpsc = 4'd1; cfg_rmode = R_HALF; cfg_nsteps = 9'd24; end
     endcase
   end
 
@@ -217,7 +229,7 @@ module ofdm_demap_deint (
   wire [35:0] iq_wr_data  = {eq_csi, eq_i, eq_q};
 
   // -------------------------------------------------------------------------
-  // 3. Per-Symbol 6-Bank x 48 x 4-bit LLR RAM (Dual-Copy for 2 Reads/Clk)
+  // 3. Per-Symbol 8-Bank x 48 x 4-bit LLR RAM (Dual-Copy for 2 Reads/Clk)
   // -------------------------------------------------------------------------
   (* ram_style = "distributed" *) reg signed [3:0] llr_bank_a0 [0:47];
   (* ram_style = "distributed" *) reg signed [3:0] llr_bank_a1 [0:47];
@@ -225,6 +237,8 @@ module ofdm_demap_deint (
   (* ram_style = "distributed" *) reg signed [3:0] llr_bank_a3 [0:47];
   (* ram_style = "distributed" *) reg signed [3:0] llr_bank_a4 [0:47];
   (* ram_style = "distributed" *) reg signed [3:0] llr_bank_a5 [0:47];
+  (* ram_style = "distributed" *) reg signed [3:0] llr_bank_a6 [0:47];
+  (* ram_style = "distributed" *) reg signed [3:0] llr_bank_a7 [0:47];
 
   (* ram_style = "distributed" *) reg signed [3:0] llr_bank_b0 [0:47];
   (* ram_style = "distributed" *) reg signed [3:0] llr_bank_b1 [0:47];
@@ -232,15 +246,17 @@ module ofdm_demap_deint (
   (* ram_style = "distributed" *) reg signed [3:0] llr_bank_b3 [0:47];
   (* ram_style = "distributed" *) reg signed [3:0] llr_bank_b4 [0:47];
   (* ram_style = "distributed" *) reg signed [3:0] llr_bank_b5 [0:47];
+  (* ram_style = "distributed" *) reg signed [3:0] llr_bank_b6 [0:47];
+  (* ram_style = "distributed" *) reg signed [3:0] llr_bank_b7 [0:47];
 
   // -------------------------------------------------------------------------
-  // 4. Demap + Deinterleave + Depuncture Control & 2-Stage Output Pipeline
+  // 4. Demap + Deinterleave + Depuncture Control & Multi-Stage Output Pipeline
   // -------------------------------------------------------------------------
   reg [1:0]  state;
   reg        cur_is_lsig;
-  reg [2:0]  cur_nbpsc;
+  reg [3:0]  cur_nbpsc;
   reg [1:0]  cur_rmode;
-  reg [7:0]  cur_nsteps;
+  reg [8:0]  cur_nsteps;
 
   reg [5:0]  demap_sc;
   reg        demap_rd_v;
@@ -252,7 +268,7 @@ module ofdm_demap_deint (
   reg [5:0]  demap_sc_p1;
   reg [35:0] demap_iq_p1;
 
-  // Stage P2: register abs/TH1 differences before quant_llr
+  // Stage P2: register abs/TH1 differences
   reg               demap_v_p2;
   reg [5:0]         demap_sc_p2;
   reg [3:0]         dm_csi_p2;
@@ -260,13 +276,27 @@ module ofdm_demap_deint (
   reg signed [16:0] dm_d1_16i_p2, dm_d1_16q_p2;
   reg signed [16:0] dm_d1_64i_p2, dm_d1_64q_p2;
   reg signed [16:0] dm_abs_d1_64i_p2, dm_abs_d1_64q_p2;
+  reg signed [16:0] dm_d1_256i_p2, dm_d1_256q_p2;
+  reg signed [16:0] dm_abs_d1_256i_p2, dm_abs_d1_256q_p2;
 
-  // Stage P3: register quantized LLRs before CSI scaling + LUTRAM writeback
+  // Stage P3: register TH2 differences before d3 + quant_llr
   reg               demap_v_p3;
   reg [5:0]         demap_sc_p3;
   reg [3:0]         dm_csi_p3;
-  reg signed [3:0]  dm_llr0_p3, dm_llr1_p3, dm_llr2_p3;
-  reg signed [3:0]  dm_llr3_p3, dm_llr4_p3, dm_llr5_p3;
+  reg signed [16:0] dm_i_p3, dm_q_p3;
+  reg signed [16:0] dm_d1_16i_p3, dm_d1_16q_p3;
+  reg signed [16:0] dm_d1_64i_p3, dm_d1_64q_p3;
+  reg signed [16:0] dm_d2_64i_p3, dm_d2_64q_p3;
+  reg signed [16:0] dm_d1_256i_p3, dm_d1_256q_p3;
+  reg signed [16:0] dm_d2_256i_p3, dm_d2_256q_p3;
+  reg signed [16:0] dm_abs_d2_256i_p3, dm_abs_d2_256q_p3;
+
+  // Stage P4: register quantized LLRs before CSI scaling + LUTRAM writeback
+  reg               demap_v_p4;
+  reg [5:0]         demap_sc_p4;
+  reg [3:0]         dm_csi_p4;
+  reg signed [3:0]  dm_llr0_p4, dm_llr1_p4, dm_llr2_p4, dm_llr3_p4;
+  reg signed [3:0]  dm_llr4_p4, dm_llr5_p4, dm_llr6_p4, dm_llr7_p4;
 
   // Dedicated single-port write + single-port sync read for clean RAMB18E1 inference
   wire       iq_rd_en   = (state == ST_DEMAP) && (demap_sc <= 6'd47);
@@ -291,41 +321,63 @@ module ofdm_demap_deint (
   wire signed [16:0] dm_d1_64q = TH_64A - dm_abs_q;
   wire signed [16:0] dm_abs_d1_64i = dm_d1_64i[16] ? (~dm_d1_64i + 17'd1) : dm_d1_64i;
   wire signed [16:0] dm_abs_d1_64q = dm_d1_64q[16] ? (~dm_d1_64q + 17'd1) : dm_d1_64q;
+  wire signed [16:0] dm_d1_256i = TH_256A - dm_abs_i;
+  wire signed [16:0] dm_d1_256q = TH_256A - dm_abs_q;
+  wire signed [16:0] dm_abs_d1_256i = dm_d1_256i[16] ? (~dm_d1_256i + 17'd1) : dm_d1_256i;
+  wire signed [16:0] dm_abs_d1_256q = dm_d1_256q[16] ? (~dm_d1_256q + 17'd1) : dm_d1_256q;
 
-  wire signed [16:0] dm_d2_64i = TH_64B - dm_abs_d1_64i_p2;
-  wire signed [16:0] dm_d2_64q = TH_64B - dm_abs_d1_64q_p2;
+  wire signed [16:0] dm_d2_64i  = TH_64B - dm_abs_d1_64i_p2;
+  wire signed [16:0] dm_d2_64q  = TH_64B - dm_abs_d1_64q_p2;
+  wire signed [16:0] dm_d2_256i = TH_256B - dm_abs_d1_256i_p2;
+  wire signed [16:0] dm_d2_256q = TH_256B - dm_abs_d1_256q_p2;
+  wire signed [16:0] dm_abs_d2_256i = dm_d2_256i[16] ? (~dm_d2_256i + 17'd1) : dm_d2_256i;
+  wire signed [16:0] dm_abs_d2_256q = dm_d2_256q[16] ? (~dm_d2_256q + 17'd1) : dm_d2_256q;
 
-  reg signed [3:0] dm_llr0_w, dm_llr1_w, dm_llr2_w, dm_llr3_w, dm_llr4_w, dm_llr5_w;
+  wire signed [16:0] dm_d3_256i = TH_256C - dm_abs_d2_256i_p3;
+  wire signed [16:0] dm_d3_256q = TH_256C - dm_abs_d2_256q_p3;
+
+  reg signed [3:0] dm_llr0_w, dm_llr1_w, dm_llr2_w, dm_llr3_w;
+  reg signed [3:0] dm_llr4_w, dm_llr5_w, dm_llr6_w, dm_llr7_w;
   always @(*) begin
-    dm_llr0_w = 4'sd0; dm_llr1_w = 4'sd0; dm_llr2_w = 4'sd0;
-    dm_llr3_w = 4'sd0; dm_llr4_w = 4'sd0; dm_llr5_w = 4'sd0;
+    dm_llr0_w = 4'sd0; dm_llr1_w = 4'sd0; dm_llr2_w = 4'sd0; dm_llr3_w = 4'sd0;
+    dm_llr4_w = 4'sd0; dm_llr5_w = 4'sd0; dm_llr6_w = 4'sd0; dm_llr7_w = 4'sd0;
     case (cur_nbpsc)
-      3'd1: begin // BPSK
-        dm_llr0_w = quant_llr(dm_i_p2, 4'd9);
+      4'd1: begin // BPSK
+        dm_llr0_w = quant_llr(dm_i_p3, 4'd9);
       end
-      3'd2: begin // QPSK
-        dm_llr0_w = quant_llr(dm_i_p2, 4'd9);
-        dm_llr1_w = quant_llr(dm_q_p2, 4'd9);
+      4'd2: begin // QPSK
+        dm_llr0_w = quant_llr(dm_i_p3, 4'd9);
+        dm_llr1_w = quant_llr(dm_q_p3, 4'd9);
       end
-      3'd4: begin // 16-QAM: [I0, I1, Q0, Q1]
-        dm_llr0_w = quant_llr(dm_i_p2, 4'd8);
-        dm_llr1_w = quant_llr(dm_d1_16i_p2, 4'd8);
-        dm_llr2_w = quant_llr(dm_q_p2, 4'd8);
-        dm_llr3_w = quant_llr(dm_d1_16q_p2, 4'd8);
+      4'd4: begin // 16-QAM: [I0, I1, Q0, Q1]
+        dm_llr0_w = quant_llr(dm_i_p3, 4'd8);
+        dm_llr1_w = quant_llr(dm_d1_16i_p3, 4'd8);
+        dm_llr2_w = quant_llr(dm_q_p3, 4'd8);
+        dm_llr3_w = quant_llr(dm_d1_16q_p3, 4'd8);
       end
-      default: begin // 64-QAM: [I0, I1, I2, Q0, Q1, Q2]
-        dm_llr0_w = quant_llr(dm_i_p2, 4'd7);
-        dm_llr1_w = quant_llr(dm_d1_64i_p2, 4'd7);
-        dm_llr2_w = quant_llr(dm_d2_64i, 4'd7);
-        dm_llr3_w = quant_llr(dm_q_p2, 4'd7);
-        dm_llr4_w = quant_llr(dm_d1_64q_p2, 4'd7);
-        dm_llr5_w = quant_llr(dm_d2_64q, 4'd7);
+      4'd6: begin // 64-QAM: [I0, I1, I2, Q0, Q1, Q2]
+        dm_llr0_w = quant_llr(dm_i_p3, 4'd7);
+        dm_llr1_w = quant_llr(dm_d1_64i_p3, 4'd7);
+        dm_llr2_w = quant_llr(dm_d2_64i_p3, 4'd7);
+        dm_llr3_w = quant_llr(dm_q_p3, 4'd7);
+        dm_llr4_w = quant_llr(dm_d1_64q_p3, 4'd7);
+        dm_llr5_w = quant_llr(dm_d2_64q_p3, 4'd7);
+      end
+      default: begin // 256-QAM: [I0, I1, I2, I3, Q0, Q1, Q2, Q3]
+        dm_llr0_w = quant_llr(dm_i_p3, 4'd6);
+        dm_llr1_w = quant_llr(dm_d1_256i_p3, 4'd6);
+        dm_llr2_w = quant_llr(dm_d2_256i_p3, 4'd6);
+        dm_llr3_w = quant_llr(dm_d3_256i, 4'd6);
+        dm_llr4_w = quant_llr(dm_q_p3, 4'd6);
+        dm_llr5_w = quant_llr(dm_d1_256q_p3, 4'd6);
+        dm_llr6_w = quant_llr(dm_d2_256q_p3, 4'd6);
+        dm_llr7_w = quant_llr(dm_d3_256q, 4'd6);
       end
     endcase
   end
 
   // Stream / Deinterleave / Depuncture counters & pipeline
-  reg [7:0] step_cnt;
+  reg [8:0] step_cnt;
   reg [8:0] bit_k;
   reg [1:0] punc_phase;
 
@@ -351,7 +403,9 @@ module ofdm_demap_deint (
       3'd2: rd_val_a = llr_bank_a2[st_sc0_b];
       3'd3: rd_val_a = llr_bank_a3[st_sc0_b];
       3'd4: rd_val_a = llr_bank_a4[st_sc0_b];
-      default: rd_val_a = llr_bank_a5[st_sc0_b];
+      3'd5: rd_val_a = llr_bank_a5[st_sc0_b];
+      3'd6: rd_val_a = llr_bank_a6[st_sc0_b];
+      default: rd_val_a = llr_bank_a7[st_sc0_b];
     endcase
     case (st_b1_b)
       3'd0: rd_val_b = llr_bank_b0[st_sc1_b];
@@ -359,7 +413,9 @@ module ofdm_demap_deint (
       3'd2: rd_val_b = llr_bank_b2[st_sc1_b];
       3'd3: rd_val_b = llr_bank_b3[st_sc1_b];
       3'd4: rd_val_b = llr_bank_b4[st_sc1_b];
-      default: rd_val_b = llr_bank_b5[st_sc1_b];
+      3'd5: rd_val_b = llr_bank_b5[st_sc1_b];
+      3'd6: rd_val_b = llr_bank_b6[st_sc1_b];
+      default: rd_val_b = llr_bank_b7[st_sc1_b];
     endcase
   end
 
@@ -379,9 +435,9 @@ module ofdm_demap_deint (
       data_syms_sent <= 16'd0;
       state          <= ST_IDLE;
       cur_is_lsig    <= 1'b0;
-      cur_nbpsc      <= 3'd1;
+      cur_nbpsc      <= 4'd1;
       cur_rmode      <= R_HALF;
-      cur_nsteps     <= 8'd24;
+      cur_nsteps     <= 9'd24;
       demap_sc       <= 6'd0;
       demap_rd_v     <= 1'b0;
       demap_rd_sc    <= 6'd0;
@@ -395,12 +451,24 @@ module ofdm_demap_deint (
       dm_d1_16i_p2   <= 17'sd0; dm_d1_16q_p2   <= 17'sd0;
       dm_d1_64i_p2   <= 17'sd0; dm_d1_64q_p2   <= 17'sd0;
       dm_abs_d1_64i_p2 <= 17'sd0; dm_abs_d1_64q_p2 <= 17'sd0;
+      dm_d1_256i_p2  <= 17'sd0; dm_d1_256q_p2  <= 17'sd0;
+      dm_abs_d1_256i_p2 <= 17'sd0; dm_abs_d1_256q_p2 <= 17'sd0;
       demap_v_p3     <= 1'b0;
       demap_sc_p3    <= 6'd0;
       dm_csi_p3      <= 4'd8;
-      dm_llr0_p3     <= 4'sd0; dm_llr1_p3     <= 4'sd0; dm_llr2_p3     <= 4'sd0;
-      dm_llr3_p3     <= 4'sd0; dm_llr4_p3     <= 4'sd0; dm_llr5_p3     <= 4'sd0;
-      step_cnt       <= 8'd0;
+      dm_i_p3        <= 17'sd0; dm_q_p3        <= 17'sd0;
+      dm_d1_16i_p3   <= 17'sd0; dm_d1_16q_p3   <= 17'sd0;
+      dm_d1_64i_p3   <= 17'sd0; dm_d1_64q_p3   <= 17'sd0;
+      dm_d2_64i_p3   <= 17'sd0; dm_d2_64q_p3   <= 17'sd0;
+      dm_d1_256i_p3  <= 17'sd0; dm_d1_256q_p3  <= 17'sd0;
+      dm_d2_256i_p3  <= 17'sd0; dm_d2_256q_p3  <= 17'sd0;
+      dm_abs_d2_256i_p3 <= 17'sd0; dm_abs_d2_256q_p3 <= 17'sd0;
+      demap_v_p4     <= 1'b0;
+      demap_sc_p4    <= 6'd0;
+      dm_csi_p4      <= 4'd8;
+      dm_llr0_p4     <= 4'sd0; dm_llr1_p4     <= 4'sd0; dm_llr2_p4     <= 4'sd0; dm_llr3_p4 <= 4'sd0;
+      dm_llr4_p4     <= 4'sd0; dm_llr5_p4     <= 4'sd0; dm_llr6_p4     <= 4'sd0; dm_llr7_p4 <= 4'sd0;
+      step_cnt       <= 9'd0;
       bit_k          <= 9'd0;
       punc_phase     <= 2'd0;
       st_v_a         <= 1'b0; st_start_a <= 1'b0; st_last_a <= 1'b0; st_lsig_a <= 1'b0;
@@ -428,6 +496,7 @@ module ofdm_demap_deint (
       demap_v_p1     <= 1'b0;
       demap_v_p2     <= 1'b0;
       demap_v_p3     <= 1'b0;
+      demap_v_p4     <= 1'b0;
       st_v_a         <= 1'b0;
       st_v_b         <= 1'b0;
       vit_valid      <= 1'b0;
@@ -463,46 +532,74 @@ module ofdm_demap_deint (
       demap_rd_v <= 1'b0;
       st_v_a <= 1'b0;
 
-      // Demap pipeline P1 (BRAM reg) -> P2 (abs/TH1) -> LLR RAM writeback
+      // Demap pipeline P1 (BRAM reg) -> P2 (abs/TH1) -> P3 (TH2) -> P4 (quant) -> LLR RAM writeback
       demap_v_p1  <= demap_rd_v;
       demap_sc_p1 <= demap_rd_sc;
       demap_iq_p1 <= demap_iq_r;
 
-      demap_v_p2       <= demap_v_p1;
-      demap_sc_p2      <= demap_sc_p1;
-      dm_csi_p2        <= demap_iq_p1[35:32];
-      dm_i_p2          <= dm_i;
-      dm_q_p2          <= dm_q;
-      dm_d1_16i_p2     <= dm_d1_16i;
-      dm_d1_16q_p2     <= dm_d1_16q;
-      dm_d1_64i_p2     <= dm_d1_64i;
-      dm_d1_64q_p2     <= dm_d1_64q;
-      dm_abs_d1_64i_p2 <= dm_abs_d1_64i;
-      dm_abs_d1_64q_p2 <= dm_abs_d1_64q;
+      demap_v_p2        <= demap_v_p1;
+      demap_sc_p2       <= demap_sc_p1;
+      dm_csi_p2         <= demap_iq_p1[35:32];
+      dm_i_p2           <= dm_i;
+      dm_q_p2           <= dm_q;
+      dm_d1_16i_p2      <= dm_d1_16i;
+      dm_d1_16q_p2      <= dm_d1_16q;
+      dm_d1_64i_p2      <= dm_d1_64i;
+      dm_d1_64q_p2      <= dm_d1_64q;
+      dm_abs_d1_64i_p2  <= dm_abs_d1_64i;
+      dm_abs_d1_64q_p2  <= dm_abs_d1_64q;
+      dm_d1_256i_p2     <= dm_d1_256i;
+      dm_d1_256q_p2     <= dm_d1_256q;
+      dm_abs_d1_256i_p2 <= dm_abs_d1_256i;
+      dm_abs_d1_256q_p2 <= dm_abs_d1_256q;
 
-      demap_v_p3  <= demap_v_p2;
-      demap_sc_p3 <= demap_sc_p2;
-      dm_csi_p3   <= dm_csi_p2;
-      dm_llr0_p3  <= dm_llr0_w;
-      dm_llr1_p3  <= dm_llr1_w;
-      dm_llr2_p3  <= dm_llr2_w;
-      dm_llr3_p3  <= dm_llr3_w;
-      dm_llr4_p3  <= dm_llr4_w;
-      dm_llr5_p3  <= dm_llr5_w;
+      demap_v_p3        <= demap_v_p2;
+      demap_sc_p3       <= demap_sc_p2;
+      dm_csi_p3         <= dm_csi_p2;
+      dm_i_p3           <= dm_i_p2;
+      dm_q_p3           <= dm_q_p2;
+      dm_d1_16i_p3      <= dm_d1_16i_p2;
+      dm_d1_16q_p3      <= dm_d1_16q_p2;
+      dm_d1_64i_p3      <= dm_d1_64i_p2;
+      dm_d1_64q_p3      <= dm_d1_64q_p2;
+      dm_d2_64i_p3      <= dm_d2_64i;
+      dm_d2_64q_p3      <= dm_d2_64q;
+      dm_d1_256i_p3     <= dm_d1_256i_p2;
+      dm_d1_256q_p3     <= dm_d1_256q_p2;
+      dm_d2_256i_p3     <= dm_d2_256i;
+      dm_d2_256q_p3     <= dm_d2_256q;
+      dm_abs_d2_256i_p3 <= dm_abs_d2_256i;
+      dm_abs_d2_256q_p3 <= dm_abs_d2_256q;
 
-      if (demap_v_p3) begin
-        llr_bank_a0[demap_sc_p3] <= scale_llr(dm_llr0_p3, dm_csi_p3);
-        llr_bank_b0[demap_sc_p3] <= scale_llr(dm_llr0_p3, dm_csi_p3);
-        llr_bank_a1[demap_sc_p3] <= scale_llr(dm_llr1_p3, dm_csi_p3);
-        llr_bank_b1[demap_sc_p3] <= scale_llr(dm_llr1_p3, dm_csi_p3);
-        llr_bank_a2[demap_sc_p3] <= scale_llr(dm_llr2_p3, dm_csi_p3);
-        llr_bank_b2[demap_sc_p3] <= scale_llr(dm_llr2_p3, dm_csi_p3);
-        llr_bank_a3[demap_sc_p3] <= scale_llr(dm_llr3_p3, dm_csi_p3);
-        llr_bank_b3[demap_sc_p3] <= scale_llr(dm_llr3_p3, dm_csi_p3);
-        llr_bank_a4[demap_sc_p3] <= scale_llr(dm_llr4_p3, dm_csi_p3);
-        llr_bank_b4[demap_sc_p3] <= scale_llr(dm_llr4_p3, dm_csi_p3);
-        llr_bank_a5[demap_sc_p3] <= scale_llr(dm_llr5_p3, dm_csi_p3);
-        llr_bank_b5[demap_sc_p3] <= scale_llr(dm_llr5_p3, dm_csi_p3);
+      demap_v_p4  <= demap_v_p3;
+      demap_sc_p4 <= demap_sc_p3;
+      dm_csi_p4   <= dm_csi_p3;
+      dm_llr0_p4  <= dm_llr0_w;
+      dm_llr1_p4  <= dm_llr1_w;
+      dm_llr2_p4  <= dm_llr2_w;
+      dm_llr3_p4  <= dm_llr3_w;
+      dm_llr4_p4  <= dm_llr4_w;
+      dm_llr5_p4  <= dm_llr5_w;
+      dm_llr6_p4  <= dm_llr6_w;
+      dm_llr7_p4  <= dm_llr7_w;
+
+      if (demap_v_p4) begin
+        llr_bank_a0[demap_sc_p4] <= scale_llr(dm_llr0_p4, dm_csi_p4);
+        llr_bank_b0[demap_sc_p4] <= scale_llr(dm_llr0_p4, dm_csi_p4);
+        llr_bank_a1[demap_sc_p4] <= scale_llr(dm_llr1_p4, dm_csi_p4);
+        llr_bank_b1[demap_sc_p4] <= scale_llr(dm_llr1_p4, dm_csi_p4);
+        llr_bank_a2[demap_sc_p4] <= scale_llr(dm_llr2_p4, dm_csi_p4);
+        llr_bank_b2[demap_sc_p4] <= scale_llr(dm_llr2_p4, dm_csi_p4);
+        llr_bank_a3[demap_sc_p4] <= scale_llr(dm_llr3_p4, dm_csi_p4);
+        llr_bank_b3[demap_sc_p4] <= scale_llr(dm_llr3_p4, dm_csi_p4);
+        llr_bank_a4[demap_sc_p4] <= scale_llr(dm_llr4_p4, dm_csi_p4);
+        llr_bank_b4[demap_sc_p4] <= scale_llr(dm_llr4_p4, dm_csi_p4);
+        llr_bank_a5[demap_sc_p4] <= scale_llr(dm_llr5_p4, dm_csi_p4);
+        llr_bank_b5[demap_sc_p4] <= scale_llr(dm_llr5_p4, dm_csi_p4);
+        llr_bank_a6[demap_sc_p4] <= scale_llr(dm_llr6_p4, dm_csi_p4);
+        llr_bank_b6[demap_sc_p4] <= scale_llr(dm_llr6_p4, dm_csi_p4);
+        llr_bank_a7[demap_sc_p4] <= scale_llr(dm_llr7_p4, dm_csi_p4);
+        llr_bank_b7[demap_sc_p4] <= scale_llr(dm_llr7_p4, dm_csi_p4);
       end
 
       // Main processing FSM
@@ -511,9 +608,9 @@ module ofdm_demap_deint (
           if (fifo_cnt != 3'd0) begin
             if (slot_is_lsig[rd_slot]) begin
               cur_is_lsig <= 1'b1;
-              cur_nbpsc   <= 3'd1;
+              cur_nbpsc   <= 4'd1;
               cur_rmode   <= R_HALF;
-              cur_nsteps  <= 8'd24;
+              cur_nsteps  <= 9'd24;
               demap_sc    <= 6'd0;
               state       <= ST_DEMAP;
             end else if (rate_latched) begin
@@ -538,11 +635,11 @@ module ofdm_demap_deint (
             demap_rd_v  <= 1'b1;
             demap_rd_sc <= demap_sc;
             demap_sc    <= demap_sc + 6'd1;
-          end else if (!demap_rd_v && !demap_v_p1 && !demap_v_p2 && !demap_v_p3) begin
+          end else if (!demap_rd_v && !demap_v_p1 && !demap_v_p2 && !demap_v_p3 && !demap_v_p4) begin
             // Last demap writeback (sc=47) completed
             fifo_pop   = 1'b1;
             rd_slot    <= rd_slot + 2'd1;
-            step_cnt   <= 8'd0;
+            step_cnt   <= 9'd0;
             bit_k      <= 9'd0;
             punc_phase <= 2'd0;
             state      <= ST_STREAM;
@@ -552,8 +649,8 @@ module ofdm_demap_deint (
         ST_STREAM: begin
           st_v_a     <= 1'b1;
           st_lsig_a  <= cur_is_lsig;
-          st_start_a <= (step_cnt == 8'd0) && (cur_is_lsig || (data_syms_sent == 16'd0));
-          st_last_a  <= (step_cnt == (cur_nsteps - 8'd1)) &&
+          st_start_a <= (step_cnt == 9'd0) && (cur_is_lsig || (data_syms_sent == 16'd0));
+          st_last_a  <= (step_cnt == (cur_nsteps - 9'd1)) &&
                         (cur_is_lsig || ((data_syms_sent + 16'd1) >= n_data_syms_r));
 
           if (cur_rmode == R_HALF) begin
@@ -603,13 +700,13 @@ module ofdm_demap_deint (
             end
           end
 
-          if (step_cnt == (cur_nsteps - 8'd1)) begin
+          if (step_cnt == (cur_nsteps - 9'd1)) begin
             if (!cur_is_lsig) begin
               data_syms_sent <= data_syms_sent + 16'd1;
             end
             state <= ST_IDLE;
           end else begin
-            step_cnt <= step_cnt + 8'd1;
+            step_cnt <= step_cnt + 9'd1;
           end
         end
 

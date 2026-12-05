@@ -10,7 +10,11 @@
 //     64-tap LTF matched filter + twin-peak detector -> fine CORDIC ->
 //     1024-deep BRAM packet gate -> Dual-Clock Async FIFOs ->
 //     100 MHz FFT -> ChanEq -> Soft Demap/Deint -> K=7 Viterbi -> Descram/FCS.
-module user_slot_ofdm_phy (
+module user_slot_ofdm_phy #(
+  parameter [31:0] VERSION           = 32'h00040202,
+  parameter [0:0]  ENABLE_HW_TX      = 1'b0,
+  parameter [0:0]  DEFAULT_256QAM_EN = 1'b0
+) (
   // AXI4-Lite slave (sys_cpu_clk = 100 MHz)
   (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 s_axi_aclk CLK" *)
   (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axi, ASSOCIATED_RESET s_axi_aresetn" *)
@@ -122,6 +126,8 @@ module user_slot_ofdm_phy (
   wire [15:0] lclk_pwr_floor;
   wire [15:0] lclk_frame_samples;
   wire [9:0]  lclk_pre_ltf_samples;
+  wire        lclk_tx_phy_en;
+  wire [11:0] lclk_tx_inter_gap;
 
   // Live DFE telemetry in l_clk domain
   reg  [15:0] rx_peak_i_reg;
@@ -161,6 +167,7 @@ module user_slot_ofdm_phy (
   wire        axi_out_fft_en_w;
   wire [1:0]  axi_strm_mode_w;
   wire        axi_sfo_track_en_w;
+  wire        axi_256qam_en_w;
   wire        axi_dec_clear_pulse_w;
   wire        axi_pkt_pop_pulse_w;
   wire [31:0] axi_lsig_cnt_w;
@@ -172,13 +179,28 @@ module user_slot_ofdm_phy (
   wire [8:0]  axi_pkt_rd_word_addr_w;
   wire [31:0] axi_pkt_rd_word_data_w;
 
+  // Phase D1 HW OFDM TX control & telemetry (s_axi_aclk domain)
+  wire        axi_tx_start_pulse_w;
+  wire [3:0]  axi_tx_rate_code_w;
+  wire [6:0]  axi_tx_scram_seed_w;
+  wire [11:0] axi_tx_gain_q10_w;
+  wire [11:0] axi_tx_psdu_len_w;
+  wire [3:0]  axi_tx_bram_we_w;
+  wire [8:0]  axi_tx_bram_addr_w;
+  wire [31:0] axi_tx_bram_wdata_w;
+  wire [31:0] axi_tx_status_w;
+
   wire signed [11:0] dc_out_i0;
   wire signed [11:0] dc_out_q0;
   wire signed [11:0] dc_est_i0;
   wire signed [11:0] dc_est_q0;
 
   // Instance name MUST remain u_csr to match user_slot_cdc.xdc
-  ofdm_phy_csr u_csr (
+  ofdm_phy_csr #(
+    .VERSION           (VERSION),
+    .ENABLE_HW_TX      (ENABLE_HW_TX),
+    .DEFAULT_256QAM_EN (DEFAULT_256QAM_EN)
+  ) u_csr (
     .s_axi_aclk             (s_axi_aclk),
     .s_axi_aresetn          (s_axi_aresetn),
     .s_axi_awaddr           (s_axi_awaddr),
@@ -230,6 +252,8 @@ module user_slot_ofdm_phy (
     .lclk_pwr_floor         (lclk_pwr_floor),
     .lclk_frame_samples     (lclk_frame_samples),
     .lclk_pre_ltf_samples   (lclk_pre_ltf_samples),
+    .lclk_tx_phy_en         (lclk_tx_phy_en),
+    .lclk_tx_inter_gap      (lclk_tx_inter_gap),
     .lclk_rx_peak_i         (rx_peak_i_csr_r),
     .lclk_rx_peak_q         (rx_peak_q_csr_r),
     .lclk_rx_clip_cnt       (rx_clip_cnt_reg),
@@ -259,6 +283,7 @@ module user_slot_ofdm_phy (
     .axi_out_fft_en         (axi_out_fft_en_w),
     .axi_strm_mode          (axi_strm_mode_w),
     .axi_sfo_track_en       (axi_sfo_track_en_w),
+    .axi_256qam_en          (axi_256qam_en_w),
     .axi_dec_clear_pulse    (axi_dec_clear_pulse_w),
     .axi_pkt_pop_pulse      (axi_pkt_pop_pulse_w),
     .axi_lsig_cnt           (axi_lsig_cnt_w),
@@ -268,7 +293,16 @@ module user_slot_ofdm_phy (
     .axi_pkt_fifo_status    (axi_pkt_fifo_status_w),
     .axi_sfo_status         (axi_sfo_status_w),
     .axi_pkt_rd_word_addr   (axi_pkt_rd_word_addr_w),
-    .axi_pkt_rd_word_data   (axi_pkt_rd_word_data_w)
+    .axi_pkt_rd_word_data   (axi_pkt_rd_word_data_w),
+    .axi_tx_start_pulse     (axi_tx_start_pulse_w),
+    .axi_tx_rate_code       (axi_tx_rate_code_w),
+    .axi_tx_scram_seed      (axi_tx_scram_seed_w),
+    .axi_tx_gain_q10        (axi_tx_gain_q10_w),
+    .axi_tx_psdu_len        (axi_tx_psdu_len_w),
+    .axi_tx_bram_we         (axi_tx_bram_we_w),
+    .axi_tx_bram_addr       (axi_tx_bram_addr_w),
+    .axi_tx_bram_wdata      (axi_tx_bram_wdata_w),
+    .axi_tx_status          (axi_tx_status_w)
   );
 
   // -------------------------------------------------------------------------
@@ -772,6 +806,7 @@ module user_slot_ofdm_phy (
     .out_fft_en         (axi_out_fft_en_w),
     .strm_mode          (axi_strm_mode_w),
     .sfo_track_en       (axi_sfo_track_en_w),
+    .research_256qam_en (axi_256qam_en_w),
     .clear_all          (axi_dec_clear_pulse_w),
     .pkt_pop_pulse      (axi_pkt_pop_pulse_w),
     .in_fifo_rd_en      (in_fifo_rd_en_w),
@@ -840,6 +875,151 @@ module user_slot_ofdm_phy (
   );
 
   // -------------------------------------------------------------------------
+  // Phase D1 On-FPGA OFDM TX Modulator + Async FIFO (optional ENABLE_HW_TX)
+  // -------------------------------------------------------------------------
+  wire signed [15:0] tx_cfr_in_i_w;
+  wire signed [15:0] tx_cfr_in_q_w;
+
+  generate
+    if (ENABLE_HW_TX) begin : gen_hw_tx
+      wire        tx_mod_fifo_wr_en_w;
+      wire [24:0] tx_mod_fifo_wr_data_w;
+      wire        tx_mod_fifo_wr_full_w;
+      wire        tx_mod_busy_w;
+      wire        tx_mod_afull_w;
+      wire [15:0] tx_mod_done_cnt_w;
+
+      wire        tx_fifo_rd_en_w;
+      wire [35:0] tx_fifo_rd_data_w;
+      wire        tx_fifo_rd_valid_w;
+      wire        tx_fifo_rd_empty_w;
+
+      (* KEEP = "TRUE", DONT_TOUCH = "TRUE" *) reg lclk_tx_done_tog_reg;
+      reg         lclk_tx_phy_en_r;
+      reg [11:0]  lclk_tx_inter_gap_r;
+      reg [24:0]  tx_pref_q0, tx_pref_q1;
+      reg [1:0]   tx_pref_cnt;
+      reg         tx_fifo_rd_pend;
+      reg         lclk_tx_gap_active_r;
+      reg [11:0]  lclk_tx_gap_rem_r;
+
+      assign axi_tx_status_w = {tx_mod_done_cnt_w, 14'd0, tx_mod_afull_w, tx_mod_busy_w};
+
+      ofdm_tx_modulator u_tx_modulator (
+        .clk              (s_axi_aclk),
+        .rst              (~s_axi_aresetn || axi_fifo_rst_w),
+        .clear_cnt_pulse  (axi_dec_clear_pulse_w),
+        .bram_we          (axi_tx_bram_we_w),
+        .bram_waddr       (axi_tx_bram_addr_w),
+        .bram_wdata       (axi_tx_bram_wdata_w),
+        .tx_start_pulse   (axi_tx_start_pulse_w),
+        .tx_rate_code     (axi_tx_rate_code_w),
+        .tx_scram_seed    (axi_tx_scram_seed_w),
+        .tx_gain_q10      (axi_tx_gain_q10_w),
+        .tx_psdu_len      (axi_tx_psdu_len_w),
+        .tx_done_tog_lclk (lclk_tx_done_tog_reg),
+        .out_fifo_wr_en   (tx_mod_fifo_wr_en_w),
+        .out_fifo_wr_data (tx_mod_fifo_wr_data_w),
+        .out_fifo_wr_full (tx_mod_fifo_wr_full_w),
+        .tx_busy          (tx_mod_busy_w),
+        .tx_fifo_afull    (tx_mod_afull_w),
+        .tx_pkt_done_cnt  (tx_mod_done_cnt_w)
+      );
+
+      ofdm_async_fifo #(
+        .ADDR_W (10),
+        .DATA_W (36)
+      ) u_tx_to_dac_fifo (
+        .wr_clk   (s_axi_aclk),
+        .wr_rst   (axi_fifo_rst_w),
+        .wr_en    (tx_mod_fifo_wr_en_w),
+        .wr_data  ({11'd0, tx_mod_fifo_wr_data_w}),
+        .wr_full  (tx_mod_fifo_wr_full_w),
+        .rd_clk   (l_clk),
+        .rd_rst   (lclk_fifo_rst_w),
+        .rd_en    (tx_fifo_rd_en_w),
+        .rd_data  (tx_fifo_rd_data_w),
+        .rd_valid (tx_fifo_rd_valid_w),
+        .rd_empty (tx_fifo_rd_empty_w)
+      );
+
+      wire tx_dac_strobe_w = tx_valid_i0 || tx_valid_q0;
+      wire tx_consume_w    = lclk_tx_phy_en_r && tx_dac_strobe_w &&
+                             !lclk_tx_gap_active_r && (tx_pref_cnt != 2'd0);
+      wire [1:0] tx_next_res_w = tx_pref_cnt + {1'b0, tx_fifo_rd_pend} - {1'b0, tx_consume_w};
+      assign tx_fifo_rd_en_w   = !lclk_fifo_rst_w && !tx_fifo_rd_empty_w &&
+                                 !lclk_tx_gap_active_r && (tx_next_res_w < 2'd2);
+
+      wire [11:0] tx_eff_gap_w = (lclk_tx_inter_gap_r < 12'd64) ? 12'd64 : lclk_tx_inter_gap_r;
+
+      always @(posedge l_clk) begin
+        if (l_rst || lclk_fifo_rst_w) begin
+          lclk_tx_phy_en_r     <= 1'b0;
+          lclk_tx_inter_gap_r  <= 12'd512;
+          lclk_tx_done_tog_reg <= 1'b0;
+          tx_pref_q0           <= 25'd0;
+          tx_pref_q1           <= 25'd0;
+          tx_pref_cnt          <= 2'd0;
+          tx_fifo_rd_pend      <= 1'b0;
+          lclk_tx_gap_active_r <= 1'b0;
+          lclk_tx_gap_rem_r    <= 12'd0;
+        end else begin
+          lclk_tx_phy_en_r    <= lclk_tx_phy_en;
+          lclk_tx_inter_gap_r <= lclk_tx_inter_gap;
+          tx_fifo_rd_pend     <= tx_fifo_rd_en_w;
+
+          case ({tx_fifo_rd_valid_w, tx_consume_w})
+            2'b10: begin
+              if (tx_pref_cnt == 2'd0) tx_pref_q0 <= tx_fifo_rd_data_w[24:0];
+              else                     tx_pref_q1 <= tx_fifo_rd_data_w[24:0];
+              tx_pref_cnt <= tx_pref_cnt + 2'd1;
+            end
+            2'b01: begin
+              tx_pref_q0  <= tx_pref_q1;
+              tx_pref_cnt <= tx_pref_cnt - 2'd1;
+            end
+            2'b11: begin
+              if (tx_pref_cnt == 2'd1) begin
+                tx_pref_q0 <= tx_fifo_rd_data_w[24:0];
+              end else begin
+                tx_pref_q0 <= tx_pref_q1;
+                tx_pref_q1 <= tx_fifo_rd_data_w[24:0];
+              end
+            end
+            default: begin
+              tx_pref_cnt <= tx_pref_cnt;
+            end
+          endcase
+
+          if (tx_consume_w && tx_pref_q0[24]) begin
+            lclk_tx_gap_active_r <= 1'b1;
+            lclk_tx_gap_rem_r    <= tx_eff_gap_w;
+          end else if (lclk_tx_gap_active_r && lclk_tx_phy_en_r && tx_dac_strobe_w) begin
+            if (lclk_tx_gap_rem_r <= 12'd1) begin
+              lclk_tx_gap_active_r <= 1'b0;
+              lclk_tx_gap_rem_r    <= 12'd0;
+              lclk_tx_done_tog_reg <= ~lclk_tx_done_tog_reg;
+            end else begin
+              lclk_tx_gap_rem_r <= lclk_tx_gap_rem_r - 12'd1;
+            end
+          end
+        end
+      end
+
+      assign tx_cfr_in_i_w = lclk_tx_phy_en_r ?
+                             (tx_consume_w ? $signed({tx_pref_q0[23:12], 4'b0000}) : 16'sd0) :
+                             $signed(tx_in_data_i0);
+      assign tx_cfr_in_q_w = lclk_tx_phy_en_r ?
+                             (tx_consume_w ? $signed({tx_pref_q0[11:0],  4'b0000}) : 16'sd0) :
+                             $signed(tx_in_data_q0);
+    end else begin : gen_no_hw_tx
+      assign axi_tx_status_w = 32'd0;
+      assign tx_cfr_in_i_w   = $signed(tx_in_data_i0);
+      assign tx_cfr_in_q_w   = $signed(tx_in_data_q0);
+    end
+  endgenerate
+
+  // -------------------------------------------------------------------------
   // TX path: 17-stage pipelined rectangular/polar CFR + burst envelope ramp
   // -------------------------------------------------------------------------
   wire               tx_cfr_valid_w;
@@ -859,8 +1039,8 @@ module user_slot_ofdm_phy (
     .ramp_step    (lclk_tx_ramp_step),
     .valid_i      (tx_valid_i0),
     .valid_q      (tx_valid_q0),
-    .in_i         (tx_in_data_i0),
-    .in_q         (tx_in_data_q0),
+    .in_i         (tx_cfr_in_i_w),
+    .in_q         (tx_cfr_in_q_w),
     .out_valid    (tx_cfr_valid_w),
     .out_i        (tx_cfr_out_i_w),
     .out_q        (tx_cfr_out_q_w),

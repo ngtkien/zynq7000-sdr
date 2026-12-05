@@ -6,8 +6,10 @@
 // AXI read/write handshakes always complete on s_axi_aclk and never stall when
 // AD9361 l_clk is stopped at 0 Hz.
 module ofdm_phy_csr #(
-  parameter [31:0] MAGIC_ID = 32'h44464531, // "DFE1"
-  parameter [31:0] VERSION  = 32'h00040202  // v4.2, profile 0x02 (ofdm_phy)
+  parameter [31:0] MAGIC_ID          = 32'h44464531, // "DFE1"
+  parameter [31:0] VERSION           = 32'h00040202, // v4.2, profile 0x02 (ofdm_phy)
+  parameter [0:0]  ENABLE_HW_TX      = 1'b0,
+  parameter [0:0]  DEFAULT_256QAM_EN = 1'b0
 ) (
   // AXI4-Lite slave interface (100 MHz CPU clock domain)
   input  wire        s_axi_aclk,
@@ -69,6 +71,8 @@ module ofdm_phy_csr #(
   (* KEEP = "TRUE", DONT_TOUCH = "TRUE" *) output reg  [15:0] lclk_pwr_floor,
   (* KEEP = "TRUE", DONT_TOUCH = "TRUE" *) output reg  [15:0] lclk_frame_samples,
   (* KEEP = "TRUE", DONT_TOUCH = "TRUE" *) output reg  [9:0]  lclk_pre_ltf_samples,
+  (* KEEP = "TRUE", DONT_TOUCH = "TRUE" *) output reg         lclk_tx_phy_en,
+  (* KEEP = "TRUE", DONT_TOUCH = "TRUE" *) output reg  [11:0] lclk_tx_inter_gap,
 
   // Live telemetry inputs in l_clk domain (dfe_rf v2.0)
   input  wire [15:0] lclk_rx_peak_i,
@@ -106,6 +110,7 @@ module ofdm_phy_csr #(
   output wire        axi_out_fft_en,
   output wire [1:0]  axi_strm_mode,
   output wire        axi_sfo_track_en,
+  output wire        axi_256qam_en,
   output reg         axi_dec_clear_pulse,
   output reg         axi_pkt_pop_pulse,
   input  wire [31:0] axi_lsig_cnt,
@@ -115,7 +120,18 @@ module ofdm_phy_csr #(
   input  wire [31:0] axi_pkt_fifo_status,
   input  wire [31:0] axi_sfo_status,
   output reg  [8:0]  axi_pkt_rd_word_addr,
-  input  wire [31:0] axi_pkt_rd_word_data
+  input  wire [31:0] axi_pkt_rd_word_data,
+
+  // Phase D1 HW OFDM TX control & asymmetric 0x800 write port (s_axi_aclk domain)
+  output reg         axi_tx_start_pulse,
+  output wire [3:0]  axi_tx_rate_code,
+  output wire [6:0]  axi_tx_scram_seed,
+  output wire [11:0] axi_tx_gain_q10,
+  output wire [11:0] axi_tx_psdu_len,
+  output reg  [3:0]  axi_tx_bram_we,
+  output reg  [8:0]  axi_tx_bram_addr,
+  output reg  [31:0] axi_tx_bram_wdata,
+  input  wire [31:0] axi_tx_status
 );
 
   localparam [31:0] CTRL_DEFAULT           = 32'h00000083; // RX_BYPASS=1, TX_BYPASS=1, DC_SHIFT=8
@@ -125,9 +141,11 @@ module ofdm_phy_csr #(
   localparam [31:0] IQ_GAIN_Q_DEFAULT      = 32'h00004000; // gain_q=1.0 (+16384)
   localparam [31:0] TX_RAMP_STEP_DEFAULT   = 32'h00000100; // 256 -> 64-sample ramp
 
-  localparam [31:0] OFDM_CTRL_DEFAULT      = 32'h00000901; // mon_en=1, gate_en=0, dec_en=1, sfo_track_en=1
+  localparam [31:0] OFDM_CTRL_DEFAULT      = DEFAULT_256QAM_EN ? 32'h00001901 : 32'h00000901;
   localparam [31:0] OFDM_THRESH_DEFAULT    = 32'h0040100B; // pwr_floor=64, min_plateau=16, sc_thresh_num=11
   localparam [31:0] OFDM_FRAME_CFG_DEFAULT = 32'h00A00320; // pre_ltf_samples=160, frame_samples=800
+  localparam [31:0] TX_CTRL_DEFAULT        = ENABLE_HW_TX ? 32'h04005D24 : 32'h00000000;
+  localparam [31:0] TX_LEN_DEFAULT         = ENABLE_HW_TX ? 32'h02000040 : 32'h00000000;
 
   // -------------------------------------------------------------------------
   // s_axi_aclk domain registers
@@ -142,6 +160,8 @@ module ofdm_phy_csr #(
   reg [31:0] reg_ofdm_ctrl;
   reg [31:0] reg_ofdm_thresh;
   reg [31:0] reg_ofdm_frame_cfg;
+  reg [31:0] reg_ofdm_tx_ctrl;
+  reg [31:0] reg_ofdm_tx_len;
 
   // Quasi-static config holding registers for closed-loop CDC into l_clk
   reg        cfg_hold_rx_bypass;
@@ -174,6 +194,8 @@ module ofdm_phy_csr #(
   reg [15:0] cfg_hold_pwr_floor;
   reg [15:0] cfg_hold_frame_samples;
   reg [9:0]  cfg_hold_pre_ltf_samples;
+  reg        cfg_hold_tx_phy_en;
+  reg [11:0] cfg_hold_tx_inter_gap;
 
   reg        cfg_dirty_reg;
   reg        cfg_req_tog_reg;
@@ -271,6 +293,11 @@ module ofdm_phy_csr #(
   assign axi_out_fft_en   = reg_ofdm_ctrl[3];
   assign axi_strm_mode    = reg_ofdm_ctrl[10:9];
   assign axi_sfo_track_en = reg_ofdm_ctrl[11];
+  assign axi_256qam_en    = reg_ofdm_ctrl[12];
+  assign axi_tx_rate_code  = reg_ofdm_tx_ctrl[5:2];
+  assign axi_tx_scram_seed = reg_ofdm_tx_ctrl[14:8];
+  assign axi_tx_gain_q10   = reg_ofdm_tx_ctrl[27:16];
+  assign axi_tx_psdu_len   = reg_ofdm_tx_len[11:0];
 
   // Write channel + closed-loop config/clear CDC launcher + two-domain reset handshake
   always @(posedge s_axi_aclk) begin
@@ -307,6 +334,8 @@ module ofdm_phy_csr #(
       reg_ofdm_ctrl             <= OFDM_CTRL_DEFAULT;
       reg_ofdm_thresh           <= OFDM_THRESH_DEFAULT;
       reg_ofdm_frame_cfg        <= OFDM_FRAME_CFG_DEFAULT;
+      reg_ofdm_tx_ctrl          <= TX_CTRL_DEFAULT;
+      reg_ofdm_tx_len           <= TX_LEN_DEFAULT;
 
       cfg_hold_rx_bypass        <= CTRL_DEFAULT[0];
       cfg_hold_tx_bypass        <= CTRL_DEFAULT[1];
@@ -338,6 +367,8 @@ module ofdm_phy_csr #(
       cfg_hold_pwr_floor        <= OFDM_THRESH_DEFAULT[31:16];
       cfg_hold_frame_samples    <= OFDM_FRAME_CFG_DEFAULT[15:0];
       cfg_hold_pre_ltf_samples  <= OFDM_FRAME_CFG_DEFAULT[25:16];
+      cfg_hold_tx_phy_en        <= TX_CTRL_DEFAULT[0];
+      cfg_hold_tx_inter_gap     <= TX_LEN_DEFAULT[27:16];
 
       cfg_dirty_reg             <= 1'b0;
       cfg_req_tog_reg           <= 1'b0;
@@ -350,9 +381,15 @@ module ofdm_phy_csr #(
       clr_ack_sync2_reg         <= 1'b0;
       axi_dec_clear_pulse       <= 1'b0;
       axi_pkt_pop_pulse         <= 1'b0;
+      axi_tx_start_pulse        <= 1'b0;
+      axi_tx_bram_we            <= 4'd0;
+      axi_tx_bram_addr          <= 9'd0;
+      axi_tx_bram_wdata         <= 32'd0;
     end else begin
       axi_dec_clear_pulse       <= 1'b0;
       axi_pkt_pop_pulse         <= 1'b0;
+      axi_tx_start_pulse        <= 1'b0;
+      axi_tx_bram_we            <= 4'd0;
 
       // Closed-loop ack synchronizers from l_clk
       cfg_ack_sync1_reg      <= cfg_ack_tog_reg;
@@ -469,7 +506,7 @@ module ofdm_phy_csr #(
               cfg_dirty_reg    <= 1'b1;
             end
             6'h14: begin // 0x50 OFDM_CTRL
-              reg_ofdm_ctrl <= apply_wstrb(reg_ofdm_ctrl, wdata_latched, wstrb_latched) & 32'h00000FFF;
+              reg_ofdm_ctrl <= apply_wstrb(reg_ofdm_ctrl, wdata_latched, wstrb_latched) & 32'h00001FFF;
               cfg_dirty_reg <= 1'b1;
             end
             6'h15: begin // 0x54 OFDM_THRESH
@@ -485,10 +522,30 @@ module ofdm_phy_csr #(
                 axi_pkt_pop_pulse <= 1'b1;
               end
             end
+            6'h24: begin // 0x90 OFDM_TX_CTRL (bit[1] tx_start W1P, reads 0)
+              if (ENABLE_HW_TX) begin
+                reg_ofdm_tx_ctrl <= apply_wstrb(reg_ofdm_tx_ctrl, wdata_latched, wstrb_latched) & 32'h0FFF7F3D;
+                cfg_dirty_reg    <= 1'b1;
+                if (wstrb_latched[0] && wdata_latched[1]) begin
+                  axi_tx_start_pulse <= 1'b1;
+                end
+              end
+            end
+            6'h25: begin // 0x94 OFDM_TX_LEN
+              if (ENABLE_HW_TX) begin
+                reg_ofdm_tx_len <= apply_wstrb(reg_ofdm_tx_len, wdata_latched, wstrb_latched) & 32'h0FFF0FFF;
+                cfg_dirty_reg   <= 1'b1;
+              end
+            end
             default: begin
               // Ignore writes to RO or unmapped offsets cleanly
             end
           endcase
+        end else if (ENABLE_HW_TX && axi_awaddr_latched[11]) begin
+          // 0x800..0xFFC: Asymmetric TX PSDU Mailbox BRAM write port
+          axi_tx_bram_we    <= wstrb_latched;
+          axi_tx_bram_addr  <= axi_awaddr_latched[10:2];
+          axi_tx_bram_wdata <= wdata_latched;
         end
       end else begin
         if (pop_bvalid_wait) begin
@@ -536,6 +593,8 @@ module ofdm_phy_csr #(
           cfg_hold_pwr_floor         <= reg_ofdm_thresh[31:16];
           cfg_hold_frame_samples     <= reg_ofdm_frame_cfg[15:0];
           cfg_hold_pre_ltf_samples   <= reg_ofdm_frame_cfg[25:16];
+          cfg_hold_tx_phy_en         <= reg_ofdm_tx_ctrl[0];
+          cfg_hold_tx_inter_gap      <= reg_ofdm_tx_len[27:16];
 
           cfg_dirty_reg              <= 1'b0;
           cfg_req_tog_reg            <= ~cfg_req_tog_reg;
@@ -617,6 +676,9 @@ module ofdm_phy_csr #(
               6'h20:   s_axi_rdata <= axi_last_sig;
               6'h21:   s_axi_rdata <= axi_pkt_fifo_status;
               6'h22:   s_axi_rdata <= axi_sfo_status;
+              6'h24:   s_axi_rdata <= ENABLE_HW_TX ? reg_ofdm_tx_ctrl : 32'd0;
+              6'h25:   s_axi_rdata <= ENABLE_HW_TX ? reg_ofdm_tx_len  : 32'd0;
+              6'h26:   s_axi_rdata <= ENABLE_HW_TX ? axi_tx_status    : 32'd0;
               default: s_axi_rdata <= 32'd0;
             endcase
           end
@@ -702,6 +764,8 @@ module ofdm_phy_csr #(
       lclk_pwr_floor            <= OFDM_THRESH_DEFAULT[31:16];
       lclk_frame_samples        <= OFDM_FRAME_CFG_DEFAULT[15:0];
       lclk_pre_ltf_samples      <= OFDM_FRAME_CFG_DEFAULT[25:16];
+      lclk_tx_phy_en            <= TX_CTRL_DEFAULT[0];
+      lclk_tx_inter_gap         <= TX_LEN_DEFAULT[27:16];
 
       clr_tog_sync1_reg         <= 1'b0;
       clr_tog_sync2_reg         <= 1'b0;
@@ -767,6 +831,8 @@ module ofdm_phy_csr #(
         lclk_pwr_floor         <= cfg_hold_pwr_floor;
         lclk_frame_samples     <= cfg_hold_frame_samples;
         lclk_pre_ltf_samples   <= cfg_hold_pre_ltf_samples;
+        lclk_tx_phy_en         <= cfg_hold_tx_phy_en;
+        lclk_tx_inter_gap      <= cfg_hold_tx_inter_gap;
 
         cfg_ack_tog_reg        <= cfg_req_sync2_reg;
       end

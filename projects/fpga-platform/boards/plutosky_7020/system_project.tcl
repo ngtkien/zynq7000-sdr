@@ -23,7 +23,7 @@ set _fpga_proj_files [list \
 
 if {[info exists ::env(FPGA_PLATFORM_PROFILE)] && $::env(FPGA_PLATFORM_PROFILE) eq "dfe_rf"} {
   lappend _fpga_proj_files "$::env(FPGA_PLATFORM_DIR)/rtl/user_slot/user_slot_cdc.xdc"
-} elseif {[info exists ::env(FPGA_PLATFORM_PROFILE)] && $::env(FPGA_PLATFORM_PROFILE) eq "ofdm_phy"} {
+} elseif {[info exists ::env(FPGA_PLATFORM_PROFILE)] && ($::env(FPGA_PLATFORM_PROFILE) eq "ofdm_phy" || $::env(FPGA_PLATFORM_PROFILE) eq "ofdm_trx_siso")} {
   lappend _fpga_proj_files "$::env(FPGA_PLATFORM_DIR)/rtl/user_slot/user_slot_cdc.xdc"
 }
 

@@ -290,8 +290,8 @@ ad_connect  axi_ad9361/l_clk axi_ad9361/clk
 
 set fpga_profile [expr {[info exists ::env(FPGA_PLATFORM_PROFILE)] ? $::env(FPGA_PLATFORM_PROFILE) : "bypass"}]
 puts "INFO: fpga-platform profile = $fpga_profile"
-if {$fpga_profile ne "bypass" && $fpga_profile ne "dfe_rf" && $fpga_profile ne "ofdm_phy"} {
-  error "ERROR: unknown FPGA_PLATFORM_PROFILE '$fpga_profile' (expected bypass, dfe_rf, or ofdm_phy)"
+if {$fpga_profile ne "bypass" && $fpga_profile ne "dfe_rf" && $fpga_profile ne "ofdm_phy" && $fpga_profile ne "ofdm_trx_siso"} {
+  error "ERROR: unknown FPGA_PLATFORM_PROFILE '$fpga_profile' (expected bypass, dfe_rf, ofdm_phy, or ofdm_trx_siso)"
 }
 
 ad_connect axi_ad9361/l_clk rx_fir_decimator/aclk
@@ -325,10 +325,10 @@ if {$fpga_profile eq "dfe_rf"} {
   ad_connect user_slot_0/rx_out_valid_q0  rx_fir_decimator/valid_in_1
   ad_connect user_slot_0/rx_out_enable_q0 rx_fir_decimator/enable_in_1
   ad_connect user_slot_0/rx_out_data_q0   rx_fir_decimator/data_in_1
-} elseif {$fpga_profile eq "ofdm_phy"} {
+} elseif {$fpga_profile eq "ofdm_phy" || $fpga_profile eq "ofdm_trx_siso"} {
   set _slot_dir [file normalize [file join $::env(FPGA_PLATFORM_DIR) rtl user_slot]]
   set _ofdm_dir [file normalize [file join $::env(FPGA_PLATFORM_DIR) rtl ofdm_phy]]
-  add_files -norecurse [list \
+  set _ofdm_rtl [list \
     [file join $_slot_dir dfe_dc_blocker.v] \
     [file join $_slot_dir dfe_iq_comp.v] \
     [file join $_slot_dir dfe_tx_cfr_ramp.v] \
@@ -346,10 +346,23 @@ if {$fpga_profile eq "dfe_rf"} {
     [file join $_ofdm_dir ofdm_frame_gate.v] \
     [file join $_ofdm_dir ofdm_phy_csr.v] \
     [file join $_ofdm_dir user_slot_ofdm_phy.v]]
+  if {$fpga_profile eq "ofdm_trx_siso"} {
+    lappend _ofdm_rtl \
+      [file join $_ofdm_dir ofdm_tx_modulator.v] \
+      [file join $_ofdm_dir user_slot_ofdm_trx_siso.v]
+  }
+  add_files -norecurse $_ofdm_rtl
   add_files -fileset constrs_1 -norecurse [file join $_ofdm_dir ofdm_phy_cdc.xdc]
+  if {$fpga_profile eq "ofdm_trx_siso"} {
+    add_files -fileset constrs_1 -norecurse [file join $_ofdm_dir ofdm_trx_siso_cdc.xdc]
+  }
   update_compile_order -fileset sources_1
 
-  create_bd_cell -type module -reference user_slot_ofdm_phy user_slot_0
+  if {$fpga_profile eq "ofdm_trx_siso"} {
+    create_bd_cell -type module -reference user_slot_ofdm_trx_siso user_slot_0
+  } else {
+    create_bd_cell -type module -reference user_slot_ofdm_phy user_slot_0
+  }
   ad_connect axi_ad9361/l_clk user_slot_0/l_clk
   ad_connect axi_ad9361/rst   user_slot_0/l_rst
 
@@ -379,8 +392,8 @@ if {$fpga_profile eq "dfe_rf"} {
 ad_connect axi_ad9361/l_clk cpack/clk
 ad_connect axi_ad9361/rst cpack/reset
 
-if {$fpga_profile eq "ofdm_phy"} {
-  # Enforce single-channel (ch0) RX capture in ofdm_phy so ofdm_gate_en=1
+if {$fpga_profile eq "ofdm_phy" || $fpga_profile eq "ofdm_trx_siso"} {
+  # Enforce single-channel (ch0) RX capture in ofdm_phy / ofdm_trx_siso so ofdm_gate_en=1
   # cannot pack unbuffered/misaligned ch1 samples alongside gated ch0.
   ad_connect GND cpack/enable_2
   ad_connect axi_ad9361/adc_data_i1 cpack/fifo_wr_data_2
@@ -420,7 +433,7 @@ if {$fpga_profile eq "dfe_rf"} {
   ad_connect axi_ad9361/dac_valid_q0  user_slot_0/tx_valid_q0
   ad_connect tx_fir_interpolator/data_out_1 user_slot_0/tx_in_data_q0
   ad_connect user_slot_0/tx_out_data_q0 axi_ad9361/dac_data_q0
-} elseif {$fpga_profile eq "ofdm_phy"} {
+} elseif {$fpga_profile eq "ofdm_phy" || $fpga_profile eq "ofdm_trx_siso"} {
   # TX ch0 splice: tx_fir_interpolator -> user_slot_0 -> axi_ad9361
   ad_connect axi_ad9361/dac_enable_i0 tx_fir_interpolator/dac_enable_0
   ad_connect axi_ad9361/dac_valid_i0  tx_fir_interpolator/dac_valid_0
@@ -517,7 +530,7 @@ ad_cpu_interconnect 0x7C430000 axi_spi
 ad_cpu_interconnect 0x7C440000 axi_tdd_0
 if {$fpga_profile eq "dfe_rf"} {
   ad_cpu_interconnect 0x43C00000 user_slot_0 s_axi
-} elseif {$fpga_profile eq "ofdm_phy"} {
+} elseif {$fpga_profile eq "ofdm_phy" || $fpga_profile eq "ofdm_trx_siso"} {
   ad_cpu_interconnect 0x43C00000 user_slot_0 s_axi
 }
 
