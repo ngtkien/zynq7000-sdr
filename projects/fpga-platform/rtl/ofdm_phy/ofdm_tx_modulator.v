@@ -244,18 +244,20 @@ module ofdm_tx_modulator (
   function [8:0] j_to_sc_bit; // {sc[5:0], bit[2:0]}
     input [8:0] j;
     input [3:0] nbpsc;
-    reg [7:0] jd2;
-    reg [5:0] q3;
-    reg [1:0] r3;
+    reg [7:0]  jd2;
+    reg [14:0] mul171;
+    reg [5:0]  q3;
+    reg [1:0]  r3;
     begin
       case (nbpsc)
         4'd1: j_to_sc_bit = {j[5:0], 3'd0};
         4'd2: j_to_sc_bit = {j[6:1], 2'd0, j[0]};
         4'd4: j_to_sc_bit = {j[7:2], 1'b0, j[1:0]};
         4'd6: begin
-          jd2 = j[8:1];
-          q3  = jd2 / 8'd3;
-          r3  = jd2 - (q3 * 8'd3);
+          jd2    = j[8:1];
+          mul171 = {7'd0, jd2} * 15'd171;
+          q3     = mul171[14:9];
+          r3     = jd2 - ({2'd0, q3} * 8'd3);
           j_to_sc_bit = {q3, ({1'b0, r3} << 1) | {2'd0, j[0]}};
         end
         default: j_to_sc_bit = j;
@@ -493,6 +495,15 @@ module ofdm_tx_modulator (
   reg         saved_b1_bit;
   reg  [8:0]  saved_b1_k;
 
+  reg        p0_en_r;
+  reg        p0_bank_r;
+  reg  [3:0] p0_nbpsc_r;
+  reg  [8:0] p0_j_r;
+  reg        p0_bit_r;
+  reg        p0_commit_r;
+  reg        p0_lsig_r;
+  reg        p0_last_r;
+
   reg        wr_pipe_en_r;
   reg        wr_pipe_bank_r;
   reg  [5:0] wr_pipe_sc_r;
@@ -507,7 +518,7 @@ module ofdm_tx_modulator (
   wire [8:0] wr_k_w        = enc_pending_b1 ? saved_b1_k   : k0_w;
   wire       wr_bit_w      = enc_pending_b1 ? saved_b1_bit : w0_bit_w;
   wire [8:0] wr_j_w        = interleave_j(wr_k_w, enc_nbpsc_w);
-  wire [8:0] wr_sb_w       = j_to_sc_bit(wr_j_w, enc_nbpsc_w);
+  wire [8:0] wr_sb_w       = j_to_sc_bit(p0_j_r, p0_nbpsc_r);
   wire [5:0] wr_sc_w       = wr_sb_w[8:3];
   wire [2:0] wr_b_w        = wr_sb_w[2:0];
   wire [6:0] wr_ram_addr_w = {wr_pipe_bank_r, wr_pipe_sc_r};
@@ -556,16 +567,19 @@ module ofdm_tx_modulator (
   );
 
   // Ping-pong 2 x 64 x 32-bit IFFT time-domain output buffer for CP prepend
-  (* ram_style = "distributed" *) reg [31:0] cp_buf [0:127];
+  (* ram_style = "block" *) reg [31:0] cp_buf [0:127];
   reg        cp_wr_bank;
   reg        cp_rd_bank;
   reg        cp_bank_full [0:1];
   reg        cp_bank_last [0:1];
   reg        cp_rd_active;
   reg  [6:0] cp_rd_cnt;
+  reg [31:0] cp_rd_word_r;
+  reg        cp_rd_v_r;
+  reg        cp_rd_last_r;
+  initial cp_rd_word_r = 32'd0;
 
-  wire [5:0] cp_rd_idx_w  = (cp_rd_cnt < 7'd16) ? (cp_rd_cnt[3:0] + 6'd48) : (cp_rd_cnt[5:0] - 6'd16);
-  wire [31:0] cp_rd_word_w = cp_buf[{cp_rd_bank, cp_rd_idx_w}];
+  wire [5:0] cp_rd_idx_w   = (cp_rd_cnt < 7'd16) ? (cp_rd_cnt[3:0] + 6'd48) : (cp_rd_cnt[5:0] - 6'd16);
 
   // Subcarrier mapping for bin_cnt (0..63)
   reg        bin_is_data_w;
@@ -628,6 +642,7 @@ module ofdm_tx_modulator (
   reg  [5:0]  skid_rd_ptr;
   reg  [6:0]  skid_count;
 
+  wire        cp_rd_issue_w = cp_rd_active && (skid_count < 7'd54);
   assign tx_fifo_afull = (skid_count >= 7'd40) || out_fifo_wr_full;
 
   reg                gain_in_v;
@@ -677,6 +692,9 @@ module ofdm_tx_modulator (
     if (fft_out_valid_w) begin
       cp_buf[{cp_wr_bank, fft_out_bin_idx_w}] <= {fft_out_i_w, -fft_out_q_w}; // conj(FFT(conj(X)))
     end
+    if (cp_rd_issue_w) begin
+      cp_rd_word_r <= cp_buf[{cp_rd_bank, cp_rd_idx_w}];
+    end
     if (skid_wr_fire_w) begin
       skid_mem[skid_wr_ptr] <= {g2_last, g2_i12, g2_q12};
     end
@@ -709,6 +727,14 @@ module ofdm_tx_modulator (
       enc_pending_b1      <= 1'b0;
       saved_b1_bit        <= 1'b0;
       saved_b1_k          <= 9'd0;
+      p0_en_r             <= 1'b0;
+      p0_bank_r           <= 1'b0;
+      p0_nbpsc_r          <= 4'd1;
+      p0_j_r              <= 9'd0;
+      p0_bit_r            <= 1'b0;
+      p0_commit_r         <= 1'b0;
+      p0_lsig_r           <= 1'b0;
+      p0_last_r           <= 1'b0;
       wr_pipe_en_r        <= 1'b0;
       wr_pipe_bank_r      <= 1'b0;
       wr_pipe_sc_r        <= 6'd0;
@@ -757,6 +783,8 @@ module ofdm_tx_modulator (
       cp_bank_last[1]     <= 1'b0;
       cp_rd_active        <= 1'b0;
       cp_rd_cnt           <= 7'd0;
+      cp_rd_v_r           <= 1'b0;
+      cp_rd_last_r        <= 1'b0;
 
       gain_in_v           <= 1'b0;
       gain_in_last        <= 1'b0;
@@ -851,6 +879,10 @@ module ofdm_tx_modulator (
         enc_bank            <= 1'b0;
         ifft_bank           <= 1'b0;
         enc_pending_b1      <= 1'b0;
+        p0_en_r             <= 1'b0;
+        p0_commit_r         <= 1'b0;
+        p0_lsig_r           <= 1'b0;
+        p0_last_r           <= 1'b0;
         wr_pipe_en_r        <= 1'b0;
         wr_pipe_commit_r    <= 1'b0;
         wr_pipe_lsig_r      <= 1'b0;
@@ -876,16 +908,27 @@ module ofdm_tx_modulator (
         cp_bank_full[0]     <= 1'b0;
         cp_bank_full[1]     <= 1'b0;
         cp_rd_active        <= 1'b0;
+        cp_rd_v_r           <= 1'b0;
+        cp_rd_last_r        <= 1'b0;
       end else begin
         // -----------------------------------------------------------------
-        // Encoder / Interleaver Pipeline Stage & FSM
+        // Encoder / Interleaver 2-Stage Pipeline & FSM
         // -----------------------------------------------------------------
-        wr_pipe_en_r     <= wr_en_w;
-        wr_pipe_bank_r   <= enc_bank;
+        p0_en_r     <= wr_en_w;
+        p0_bank_r   <= enc_bank;
+        p0_nbpsc_r  <= enc_nbpsc_w;
+        p0_j_r      <= wr_j_w;
+        p0_bit_r    <= wr_bit_w;
+        p0_commit_r <= 1'b0;
+
+        wr_pipe_en_r     <= p0_en_r;
+        wr_pipe_bank_r   <= p0_bank_r;
         wr_pipe_sc_r     <= wr_sc_w;
         wr_pipe_b_r      <= wr_b_w;
-        wr_pipe_bit_r    <= wr_bit_w;
-        wr_pipe_commit_r <= 1'b0;
+        wr_pipe_bit_r    <= p0_bit_r;
+        wr_pipe_commit_r <= p0_commit_r;
+        wr_pipe_lsig_r   <= p0_lsig_r;
+        wr_pipe_last_r   <= p0_last_r;
 
         if (wr_pipe_commit_r) begin
           bank_full[wr_pipe_bank_r]    <= 1'b1;
@@ -903,18 +946,18 @@ module ofdm_tx_modulator (
               enc_pending_b1 <= 1'b0;
               conv_sr        <= conv_reg7_w[6:1];
               if (enc_u_idx == 16'd23) begin
-                wr_pipe_commit_r <= 1'b1;
-                wr_pipe_lsig_r   <= 1'b1;
-                wr_pipe_last_r   <= 1'b0;
-                enc_bank         <= ~enc_bank;
-                enc_u_idx        <= 16'd0;
-                sym_u_cnt        <= 9'd0;
-                sym_bit_k        <= 9'd0;
-                conv_sr          <= 6'd0;
-                punc_ph          <= 2'd0;
-                scram_sr         <= lat_seed;
-                cur_psdu_word    <= psdu_rd_word;
-                enc_state        <= ENC_DATA;
+                p0_commit_r   <= 1'b1;
+                p0_lsig_r     <= 1'b1;
+                p0_last_r     <= 1'b0;
+                enc_bank      <= ~enc_bank;
+                enc_u_idx     <= 16'd0;
+                sym_u_cnt     <= 9'd0;
+                sym_bit_k     <= 9'd0;
+                conv_sr       <= 6'd0;
+                punc_ph       <= 2'd0;
+                scram_sr      <= lat_seed;
+                cur_psdu_word <= psdu_rd_word;
+                enc_state     <= ENC_DATA;
               end else begin
                 enc_u_idx <= enc_u_idx + 16'd1;
                 sym_bit_k <= next_bit_k_w;
@@ -923,7 +966,9 @@ module ofdm_tx_modulator (
           end
 
           ENC_WAIT_BANK: begin
-            if (!bank_full[enc_bank] && !(wr_pipe_commit_r && (wr_pipe_bank_r == enc_bank))) begin
+            if (!bank_full[enc_bank] &&
+                !(p0_commit_r && (p0_bank_r == enc_bank)) &&
+                !(wr_pipe_commit_r && (wr_pipe_bank_r == enc_bank))) begin
               enc_state <= ENC_DATA;
             end
           end
@@ -949,15 +994,17 @@ module ofdm_tx_modulator (
 
               enc_u_idx <= enc_u_idx + 16'd1;
               if (sym_u_cnt == (lat_ndbps - 9'd1)) begin
-                wr_pipe_commit_r <= 1'b1;
-                wr_pipe_lsig_r   <= 1'b0;
-                wr_pipe_last_r   <= ((enc_u_idx + 16'd1) >= lat_total_info_bits);
-                enc_bank         <= ~enc_bank;
-                sym_u_cnt        <= 9'd0;
-                sym_bit_k        <= 9'd0;
+                p0_commit_r <= 1'b1;
+                p0_lsig_r   <= 1'b0;
+                p0_last_r   <= ((enc_u_idx + 16'd1) >= lat_total_info_bits);
+                enc_bank    <= ~enc_bank;
+                sym_u_cnt   <= 9'd0;
+                sym_bit_k   <= 9'd0;
                 if ((enc_u_idx + 16'd1) >= lat_total_info_bits) begin
                   enc_state <= ENC_IDLE;
-                end else if (bank_full[~enc_bank] || (wr_pipe_commit_r && (wr_pipe_bank_r == ~enc_bank))) begin
+                end else if (bank_full[~enc_bank] ||
+                             (p0_commit_r && (p0_bank_r == ~enc_bank)) ||
+                             (wr_pipe_commit_r && (wr_pipe_bank_r == ~enc_bank))) begin
                   enc_state <= ENC_WAIT_BANK;
                 end
               end else begin
@@ -1035,14 +1082,21 @@ module ofdm_tx_modulator (
           cp_wr_bank               <= ~cp_wr_bank;
         end
 
+        cp_rd_v_r    <= 1'b0;
+        cp_rd_last_r <= 1'b0;
+        if (cp_rd_v_r) begin
+          gain_in_v    <= 1'b1;
+          gain_in_i    <= $signed(cp_rd_word_r[31:16]);
+          gain_in_q    <= $signed(cp_rd_word_r[15:0]);
+          gain_in_last <= cp_rd_last_r;
+        end
+
         if (!cp_rd_active && cp_bank_full[cp_rd_bank]) begin
           cp_rd_active <= 1'b1;
           cp_rd_cnt    <= 7'd0;
-        end else if (cp_rd_active && (skid_count < 7'd56)) begin
-          gain_in_v    <= 1'b1;
-          gain_in_i    <= $signed(cp_rd_word_w[31:16]);
-          gain_in_q    <= $signed(cp_rd_word_w[15:0]);
-          gain_in_last <= (cp_rd_cnt == 7'd79) && cp_bank_last[cp_rd_bank];
+        end else if (cp_rd_issue_w) begin
+          cp_rd_v_r    <= 1'b1;
+          cp_rd_last_r <= (cp_rd_cnt == 7'd79) && cp_bank_last[cp_rd_bank];
           if (cp_rd_cnt == 7'd79) begin
             cp_rd_active             <= 1'b0;
             cp_bank_full[cp_rd_bank] <= 1'b0;
@@ -1054,7 +1108,7 @@ module ofdm_tx_modulator (
 
         // Track in-flight IFFT/CP symbols (+1 on bin 0 feed, -1 on CP drain end)
         case ({(txf_state == TXF_IFFT_FEED) && (bin_cnt == 6'd0),
-               cp_rd_active && (cp_rd_cnt == 7'd79)})
+               cp_rd_issue_w && (cp_rd_cnt == 7'd79)})
           2'b10:   fft_sym_in_flight <= fft_sym_in_flight + 2'd1;
           2'b01:   fft_sym_in_flight <= fft_sym_in_flight - 2'd1;
           default: fft_sym_in_flight <= fft_sym_in_flight;

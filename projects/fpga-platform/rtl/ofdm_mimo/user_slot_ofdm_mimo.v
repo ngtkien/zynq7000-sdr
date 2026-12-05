@@ -1390,10 +1390,11 @@ module ofdm_mimo_alamouti_ltf (
   end
 
   // Stage 9: 80-sample circular delay RAM for {X, E, fine_re, fine_im}
-  (* ram_style = "distributed" *) reg [95:0] lag80_ram [0:127];
+  (* ram_style = "block" *) reg [95:0] lag80_ram [0:127];
   reg [6:0]  lag_wr_ptr;
-  wire [6:0] lag_rd_ptr = lag_wr_ptr - 7'd80;
-  wire [95:0] lag_prev_w = lag80_ram[lag_rd_ptr];
+  reg [95:0] lag_prev_r;
+  initial lag_prev_r = 96'd0;
+  wire [6:0] lag_rd_pre_ptr = v_s9 ? (lag_wr_ptr - 7'd79) : (lag_wr_ptr - 7'd80);
 
   reg        v_s10, pair_ok_s10;
   reg [24:0] pair_num_s10;
@@ -1401,16 +1402,19 @@ module ofdm_mimo_alamouti_ltf (
   reg signed [27:0] pair_fre_s10, pair_fim_s10;
   reg [9:0]  t1_id_s10;
 
-  wire [24:0] pair_num_w = {1'b0, x_mag2_s9} + {1'b0, lag_prev_w[95:72]};
-  wire [16:0] pair_den_w = {1'b0, e64_acc_s8} + {1'b0, lag_prev_w[71:56]};
+  wire [24:0] pair_num_w = {1'b0, x_mag2_s9} + {1'b0, lag_prev_r[95:72]};
+  wire [16:0] pair_den_w = {1'b0, e64_acc_s8} + {1'b0, lag_prev_r[71:56]};
 
   always @(posedge clk) begin
+    if (v_s8) begin
+      lag_prev_r <= lag80_ram[lag_rd_pre_ptr];
+    end
     if (v_s9) begin
       lag80_ram[lag_wr_ptr] <= {x_mag2_s9, e64_acc_s8, fine_re_s9, fine_im_s9};
       pair_num_s10 <= pair_num_w;
       pair_den_s10 <= pair_den_w;
-      pair_fre_s10 <= fine_re_s9 + $signed(lag_prev_w[55:28]);
-      pair_fim_s10 <= fine_im_s9 + $signed(lag_prev_w[27:0]);
+      pair_fre_s10 <= fine_re_s9 + $signed(lag_prev_r[55:28]);
+      pair_fim_s10 <= fine_im_s9 + $signed(lag_prev_r[27:0]);
       t1_id_s10    <= t1_id_pipe[8];
       pair_ok_s10  <= rdy_pipe[8] && (pair_den_w > 17'd64) && ({3'd0, pair_num_w} >= {6'd0, pair_den_w, 5'd0});
     end

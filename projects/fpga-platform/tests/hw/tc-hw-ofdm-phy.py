@@ -30,7 +30,7 @@ from board_ssh import bsh, cleanup_askpass, ensure_askpass
 
 BASE = 0x43C00000
 EXPECTED_MAGIC = 0x44464531
-EXPECTED_VERSION = 0x00040202
+KNOWN_VERSIONS = (0x00040202, 0x00050002, 0x00050103)
 
 # IEEE 802.11a 20 MHz PHY constants
 SUBCARRIERS = list(range(-26, 0)) + list(range(1, 27))
@@ -454,18 +454,20 @@ def capture_rx(ip, num_samples=32768):
     return np.frombuffer(raw, dtype='<i2').reshape(-1, 2)
 
 
-def run_test(ip, user, password, sample_rate, freq_hz):
+def run_test(ip, user, password, sample_rate, freq_hz, expected_version=None):
     """Execute live hardware verification on PlutoSky ofdm_phy."""
     env, tmp_ask = ensure_askpass(password, ip, user)
     phy_dev = None
     adc_dev = None
     orig_rate = None
     tb = None
+    version = None
     try:
         magic = devmem_r(ip, user, env, 0x00)
         version = devmem_r(ip, user, env, 0x04)
         status = devmem_r(ip, user, env, 0x1C)
-        if magic != EXPECTED_MAGIC or version != EXPECTED_VERSION or (status & 1) != 1:
+        valid_versions = (expected_version,) if expected_version is not None else KNOWN_VERSIONS
+        if magic != EXPECTED_MAGIC or version not in valid_versions or (status & 1) != 1:
             raise RuntimeError(
                 f'Unexpected CSR identity/status: MAGIC=0x{magic:08X} VER=0x{version:08X} STATUS=0x{status:08X}'
             )
@@ -628,7 +630,7 @@ def run_test(ip, user, password, sample_rate, freq_hz):
 
         passed = (
             magic == EXPECTED_MAGIC
-            and version == EXPECTED_VERSION
+            and version in valid_versions
             and idle_rx_cnt > 500_000
             and idle_stf_cnt == 0
             and idle_lts_cnt == 0
@@ -704,7 +706,11 @@ def run_test(ip, user, password, sample_rate, freq_hz):
         stop_cyclic_tx(tb)
         try:
             devmem_w(ip, user, env, 0x0C, 0x00000083)
-            devmem_w(ip, user, env, 0x50, 0x00000901)
+            if version == 0x00050002:
+                devmem_w(ip, user, env, 0x50, 0x00001901)
+                devmem_w(ip, user, env, 0x90, 0x04005D24)
+            else:
+                devmem_w(ip, user, env, 0x50, 0x00000901)
             devmem_w(ip, user, env, 0x58, 0x00A00320)
         except Exception:
             pass
@@ -728,10 +734,11 @@ def main():
     ap.add_argument('--password', default=os.environ.get('BOARD_PASS', 'analog'))
     ap.add_argument('--sample-rate', type=int, default=20_000_000)
     ap.add_argument('--freq', type=float, default=2.45e9)
+    ap.add_argument('--expected-version', type=lambda s: int(s, 0), default=None)
     ap.add_argument('--output', default=None)
     args = ap.parse_args()
 
-    res = run_test(args.board_ip, args.user, args.password, args.sample_rate, args.freq)
+    res = run_test(args.board_ip, args.user, args.password, args.sample_rate, args.freq, args.expected_version)
     text = json.dumps(res, indent=2) + '\n'
     if args.output:
         out_p = Path(args.output)

@@ -607,6 +607,13 @@ module ofdm_lts_corr (
   reg [18:0]        best_score_r;
   reg signed [27:0] best_fre_r, best_fim_r;
   reg [9:0]         best_t1_id_r;
+  (* DONT_TOUCH = "TRUE" *) reg take_meta_a_r;
+  (* DONT_TOUCH = "TRUE" *) reg take_meta_b_r;
+  reg signed [27:0] fine_re_s22, fine_im_s22;
+  reg [9:0]         t1_id_s22;
+
+  wire take_best_w = (det_state == ST_IDLE) ? (v_s21 && pair_ok_s21) :
+                     ((det_state == ST_TRACK) && v_s21 && pair_ok_s21 && (pair_sum_s21 > best_score_r));
 
   reg               lts_det_pulse_r;
   reg [15:0]        lts_peak_score_r;
@@ -643,6 +650,11 @@ module ofdm_lts_corr (
       best_fre_r       <= 28'sd0;
       best_fim_r       <= 28'sd0;
       best_t1_id_r     <= 10'd0;
+      take_meta_a_r    <= 1'b0;
+      take_meta_b_r    <= 1'b0;
+      fine_re_s22      <= 28'sd0;
+      fine_im_s22      <= 28'sd0;
+      t1_id_s22        <= 10'd0;
       lts_det_pulse_r  <= 1'b0;
       lts_peak_score_r <= 16'd0;
       fine_corr_re_r   <= 28'sd0;
@@ -668,8 +680,10 @@ module ofdm_lts_corr (
         pair_ok_s21  <= 1'b0;
         det_state    <= ST_IDLE;
         win_cnt      <= 3'd0;
-        cool_cnt     <= 8'd0;
-        best_score_r <= 19'd0;
+        cool_cnt      <= 8'd0;
+        best_score_r  <= 19'd0;
+        take_meta_a_r <= 1'b0;
+        take_meta_b_r <= 1'b0;
       end else begin
         v_s21 <= v_s20;
         if (v_s20) begin
@@ -682,15 +696,25 @@ module ofdm_lts_corr (
           end
         end
 
+        take_meta_a_r <= take_best_w;
+        take_meta_b_r <= take_best_w;
+        fine_re_s22   <= fine_re_s21;
+        fine_im_s22   <= fine_im_s21;
+        t1_id_s22     <= t1_id_s21;
+        if (take_meta_a_r) begin
+          best_fre_r   <= fine_re_s22;
+          best_t1_id_r <= t1_id_s22;
+        end
+        if (take_meta_b_r) begin
+          best_fim_r   <= fine_im_s22;
+        end
+
         case (det_state)
           ST_IDLE: begin
             if (v_s21 && pair_ok_s21) begin
               det_state    <= ST_TRACK;
               win_cnt      <= 3'd1;
               best_score_r <= pair_sum_s21;
-              best_fre_r   <= fine_re_s21;
-              best_fim_r   <= fine_im_s21;
-              best_t1_id_r <= t1_id_s21;
             end
           end
 
@@ -698,9 +722,6 @@ module ofdm_lts_corr (
             if (v_s21) begin
               if (pair_ok_s21 && (pair_sum_s21 > best_score_r)) begin
                 best_score_r <= pair_sum_s21;
-                best_fre_r   <= fine_re_s21;
-                best_fim_r   <= fine_im_s21;
-                best_t1_id_r <= t1_id_s21;
               end
               if (win_cnt == 3'd7) begin
                 det_state <= ST_EMIT;
@@ -713,9 +734,9 @@ module ofdm_lts_corr (
           ST_EMIT: begin
             lts_det_pulse_r  <= 1'b1;
             lts_peak_score_r <= best_score_r[18:3];
-            fine_corr_re_r   <= best_fre_r;
-            fine_corr_im_r   <= best_fim_r;
-            lts_lookback_r   <= in_smp_cnt_next - best_t1_id_r;
+            fine_corr_re_r   <= take_meta_a_r ? fine_re_s22 : best_fre_r;
+            fine_corr_im_r   <= take_meta_b_r ? fine_im_s22 : best_fim_r;
+            lts_lookback_r   <= in_smp_cnt_next - (take_meta_a_r ? t1_id_s22 : best_t1_id_r);
             cool_cnt         <= 8'd0;
             det_state        <= ST_COOL;
           end

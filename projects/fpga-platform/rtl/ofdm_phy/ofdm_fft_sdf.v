@@ -21,8 +21,8 @@ module ofdm_fft_sdf #(
   output reg                      out_valid,
   output reg                      out_sym_first,
   output reg         [LOG2_N-1:0] out_bin_idx,
-  output reg  signed [WIDTH-1:0]  out_i,
-  output reg  signed [WIDTH-1:0]  out_q
+  output wire signed [WIDTH-1:0]  out_i,
+  output wire signed [WIDTH-1:0]  out_q
 );
 
   localparam integer N          = (1 << LOG2_N);
@@ -324,13 +324,15 @@ module ofdm_fft_sdf #(
     end
   endfunction
 
-  (* ram_style = "distributed" *) reg [2*WIDTH-1:0] reord_ram [0:(2*N)-1];
+  (* ram_style = "block" *) reg [2*WIDTH-1:0] reord_ram [0:(2*N)-1];
 
   reg               wr_bank;
   reg [LOG2_N-1:0]  wr_idx;
   reg               rd_active;
   reg               rd_bank;
   reg [LOG2_N-1:0]  rd_idx;
+  reg [2*WIDTH-1:0] reord_rd_word_r;
+  initial reord_rd_word_r = {(2*WIDTH){1'b0}};
 
   wire [LOG2_N-1:0] wr_idx_eff = sdf_out_first ? {LOG2_N{1'b0}} : wr_idx;
   wire              wr_fire    = sdf_step && sdf_out_tok;
@@ -346,8 +348,9 @@ module ofdm_fft_sdf #(
   reg signed [WIDTH-1:0]  sc_i_r;
   reg signed [WIDTH-1:0]  sc_q_r;
 
-  wire [LOG2_N:0]   rd_addr    = {rd_bank, rd_idx};
-  wire [2*WIDTH-1:0] rd_word   = reord_ram[rd_addr];
+  wire [LOG2_N:0]   rd_addr = {rd_bank, rd_idx};
+  assign out_i = reord_rd_word_r[2*WIDTH-1:WIDTH];
+  assign out_q = reord_rd_word_r[WIDTH-1:0];
 
   always @(posedge clk) begin
     if (wr_fire) begin
@@ -358,6 +361,9 @@ module ofdm_fft_sdf #(
     end
     if (sc_wr_fire_r) begin
       reord_ram[sc_wr_addr_r] <= {sc_i_r, sc_q_r};
+    end
+    if (rd_active) begin
+      reord_rd_word_r <= reord_ram[rd_addr];
     end
   end
 
@@ -373,8 +379,6 @@ module ofdm_fft_sdf #(
       out_valid     <= 1'b0;
       out_sym_first <= 1'b0;
       out_bin_idx   <= {LOG2_N{1'b0}};
-      out_i         <= {WIDTH{1'b0}};
-      out_q         <= {WIDTH{1'b0}};
     end else begin
       sc_wr_fire_r <= wr_fire;
       sc_wr_done_r <= wr_done;
@@ -404,10 +408,6 @@ module ofdm_fft_sdf #(
       out_valid     <= rd_active;
       out_sym_first <= rd_active && (rd_idx == {LOG2_N{1'b0}});
       out_bin_idx   <= rd_idx;
-      if (rd_active) begin
-        out_i <= rd_word[2*WIDTH-1:WIDTH];
-        out_q <= rd_word[WIDTH-1:0];
-      end
     end
   end
 

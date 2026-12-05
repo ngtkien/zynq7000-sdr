@@ -28,7 +28,7 @@ module ofdm_rx_decoder (
 
   // Output async FIFO write port (u_dec_to_rx_fifo, clk -> l_clk)
   output reg         out_fifo_wr_en,
-  output reg  [35:0] out_fifo_wr_data,
+  output wire [35:0] out_fifo_wr_data,
   input  wire        out_fifo_wr_full,
 
   // Burst/stream completion toggles (clk -> l_clk via 2-FF sync in frame_gate)
@@ -284,13 +284,15 @@ module ofdm_rx_decoder (
   // -------------------------------------------------------------------------
   // 3. 256-entry output skid FIFO (protects u_dec_to_rx_fifo against full)
   // -------------------------------------------------------------------------
-  (* ram_style = "distributed" *) reg [31:0] skid_mem [0:255];
+  (* ram_style = "block" *) reg [31:0] skid_mem [0:255];
   reg  [7:0]  skid_wr_ptr;
   reg  [7:0]  skid_rd_ptr;
   reg  [8:0]  skid_count;
 
   reg         skid_wr_en_r;
   reg  [31:0] skid_wr_data_r;
+  reg  [31:0] skid_rd_word_r;
+  initial skid_rd_word_r = 32'd0;
 
   wire        skid_full_w        = (skid_count == 9'd256);
   wire        skid_almost_full_w = (skid_count >= 9'd64);
@@ -298,9 +300,14 @@ module ofdm_rx_decoder (
   wire        skid_wr_fire_w     = skid_wr_en_r && !skid_full_w;
   wire        skid_pop_fire_w    = !skid_empty_w && !out_fifo_wr_full;
 
+  assign out_fifo_wr_data = {4'd0, skid_rd_word_r};
+
   always @(posedge clk) begin
     if (skid_wr_fire_w) begin
       skid_mem[skid_wr_ptr] <= skid_wr_data_r;
+    end
+    if (skid_pop_fire_w) begin
+      skid_rd_word_r <= skid_mem[skid_rd_ptr];
     end
   end
 
@@ -310,7 +317,6 @@ module ofdm_rx_decoder (
       skid_rd_ptr      <= 8'd0;
       skid_count       <= 9'd0;
       out_fifo_wr_en   <= 1'b0;
-      out_fifo_wr_data <= 36'd0;
     end else begin
       if (skid_wr_fire_w)  skid_wr_ptr <= skid_wr_ptr + 8'd1;
       if (skid_pop_fire_w) skid_rd_ptr <= skid_rd_ptr + 8'd1;
@@ -321,9 +327,6 @@ module ofdm_rx_decoder (
       endcase
 
       out_fifo_wr_en <= skid_pop_fire_w;
-      if (skid_pop_fire_w) begin
-        out_fifo_wr_data <= {4'd0, skid_mem[skid_rd_ptr]};
-      end
     end
   end
 

@@ -14,24 +14,13 @@ proc fpga_platform_impl_tune {} {
     return
   }
   set run_obj [get_runs impl_1]
-  set _prof [expr {[info exists ::env(FPGA_PLATFORM_PROFILE)] ? $::env(FPGA_PLATFORM_PROFILE) : "bypass"}]
-  if {$_prof eq "ofdm_trx_siso" || $_prof eq "ofdm_rx_mimo"} {
-    catch {set_property STEPS.OPT_DESIGN.ARGS.DIRECTIVE ExploreWithRemap $run_obj}
-    catch {set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE Default $run_obj}
-    catch {set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true $run_obj}
-    catch {set_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore $run_obj}
-    catch {set_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE AggressiveExplore $run_obj}
-    catch {set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true $run_obj}
-    catch {set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore $run_obj}
-  } else {
-    catch {set_property STEPS.OPT_DESIGN.ARGS.DIRECTIVE ExploreWithRemap $run_obj}
-    catch {set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE Explore $run_obj}
-    catch {set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true $run_obj}
-    catch {set_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore $run_obj}
-    catch {set_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE AggressiveExplore $run_obj}
-    catch {set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true $run_obj}
-    catch {set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore $run_obj}
-  }
+  catch {set_property STEPS.OPT_DESIGN.ARGS.DIRECTIVE ExploreWithRemap $run_obj}
+  catch {set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE Explore $run_obj}
+  catch {set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true $run_obj}
+  catch {set_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore $run_obj}
+  catch {set_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE AggressiveExplore $run_obj}
+  catch {set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true $run_obj}
+  catch {set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore $run_obj}
   puts "INFO: fpga-platform impl_1 directives: opt=[get_property STEPS.OPT_DESIGN.ARGS.DIRECTIVE $run_obj] place=[get_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE $run_obj] phys_opt=[get_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED $run_obj]/[get_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE $run_obj] route=[get_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE $run_obj] post_route=[get_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED $run_obj]/[get_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE $run_obj]"
 }
 
