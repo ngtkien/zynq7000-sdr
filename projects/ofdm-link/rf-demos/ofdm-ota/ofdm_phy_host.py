@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-side IEEE 802.11a/g OFDM PHY (all 8 rates: 6..54 Mbps).
+"""Host-side IEEE 802.11a/g OFDM PHY (6..54 Mbps + research 72 Mbps 256-QAM).
 
 Combines vectorized NumPy OFDM modulation/demodulation (LTF channel estimation
 and 4-pilot CPE + linear phase-slope tracking) with the zero-dependency C99
@@ -30,8 +30,14 @@ RATE_PARAMETERS = {
     36: (4, 192, 144),
     48: (6, 288, 192),
     54: (6, 288, 216),
+    72: (8, 384, 288),
 }
 ALL_RATES = tuple(RATE_PARAMETERS.keys())
+RATE_CODE_TO_MBPS = {
+    0xB: 6, 0xF: 9, 0xA: 12, 0xE: 18,
+    0x9: 24, 0xD: 36, 0x8: 48, 0xC: 54,
+    0x5: 72,
+}
 
 SUBCARRIERS = list(range(-26, 0)) + list(range(1, 27))
 FFT_MAPPING = {c: (c if c > 0 else 64 + c) for c in SUBCARRIERS}
@@ -262,7 +268,7 @@ def build_frame(
     pad_samples: int = 0,
     peak_lsb: float = 1400.0,
 ):
-    """Synthesize an IEEE 802.11a baseband waveform for any rate (6..54 Mbps).
+    """Synthesize an IEEE 802.11a baseband waveform for any rate (6..54 or 72 Mbps).
 
     Returns (wf_complex64, tx_i16_interleaved, n_data_syms, psdu_len).
     """
@@ -509,7 +515,7 @@ def find_lts_packets(iq: np.ndarray, stride: int = 2):
 
 def _self_test():
     rng = np.random.default_rng(20261204)
-    print('Testing all 8 IEEE 802.11a rates (1200B payload, CFO + timing slope + multipath + AWGN):')
+    print('Testing all 9 rates (6..54 + 72 Mbps, 1200B payload, CFO + timing slope + multipath + AWGN):')
     payload = rng.integers(0, 256, 1196, dtype=np.uint8).tobytes()
     for rate in ALL_RATES:
         wf, tx_i16, n_sym, psdu_len = build_frame(payload, rate=rate, with_fcs=True, pad_samples=64)
@@ -519,7 +525,7 @@ def _self_test():
         cfo_rad = 2.0 * np.pi * 25000.0 / 20_000_000.0
         n = np.arange(len(rx), dtype=np.float32)
         rx = rx * np.exp(-1j * cfo_rad * n).astype(np.complex64)
-        snr_db = 24.0 if rate >= 48 else 18.0
+        snr_db = 32.0 if rate >= 72 else (24.0 if rate >= 48 else 18.0)
         sig_rms = float(np.sqrt(np.mean(np.abs(rx) ** 2)))
         noise_std = sig_rms * (10.0 ** (-snr_db / 20.0)) / math.sqrt(2.0)
         rx = rx + (noise_std * (rng.standard_normal(len(rx)) + 1j * rng.standard_normal(len(rx)))).astype(np.complex64)
@@ -536,7 +542,7 @@ def _self_test():
             f'  {rate:2d} Mbps: n_sym={n_sym:3d} psdu={psdu_len}B fcs_ok=True '
             f'evm={res["evm_pct"]:4.2f}% ({res["evm_db"]:5.1f} dB) decode={avg_ms:.3f} ms'
         )
-    print('ALL 8 RATES PASSED')
+    print('ALL 9 RATES PASSED')
 
 
 if __name__ == '__main__':

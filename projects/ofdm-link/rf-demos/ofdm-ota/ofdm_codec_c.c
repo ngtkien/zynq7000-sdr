@@ -2,12 +2,12 @@
  * ofdm_codec_c.c — Zero-dependency C99 IEEE 802.11a/g PHY inner codec.
  *
  * Implements fast TX/RX baseband bit-processing for all 8 IEEE 802.11a rates
- * (6, 9, 12, 18, 24, 36, 48, 54 Mbps):
+ * (6, 9, 12, 18, 24, 36, 48, 54 Mbps) plus research 72 Mbps (256-QAM, R=3/4):
  *   - Scrambler / self-synchronizing descrambler (x^7 + x^4 + 1)
  *   - K=7 convolutional encoder (G0=0155, G1=0117, LSB-newest convention)
  *   - Puncturer & depuncturer (R=1/2, 2/3, 3/4)
- *   - Block interleaver & deinterleaver (N_CBPS = 48, 96, 192, 288)
- *   - Gray QAM mapper & CSI-weighted max-log soft-LLR demapper (BPSK..64-QAM)
+ *   - Block interleaver & deinterleaver (N_CBPS = 48, 96, 192, 288, 384)
+ *   - Gray QAM mapper & CSI-weighted max-log soft-LLR demapper (BPSK..256-QAM)
  *   - 64-state soft-decision Viterbi decoder (terminated & argmax modes)
  *   - Reflected IEEE 802.3 / 802.11 CRC-32 FCS
  */
@@ -40,9 +40,9 @@ static uint8_t g_dec_pair0[64];
 static int16_t g_bf_g0[32];
 static int16_t g_bf_g1[32];
 
-/* Interleave / deinterleave tables for mod_idx 0..3 (n_bpsc = 1,2,4,6) */
-static uint16_t g_int_map[4][288];
-static uint16_t g_deint_map[4][288];
+/* Interleave / deinterleave tables for mod_idx 0..4 (n_bpsc = 1,2,4,6,8) */
+static uint16_t g_int_map[5][384];
+static uint16_t g_deint_map[5][384];
 
 /* IEEE 802.3 reflected CRC-32 table (poly 0xEDB88320) */
 static uint32_t g_crc32_tab[256];
@@ -120,8 +120,8 @@ static void init_tables_impl(void) {
         g_bf_g1[h] = parity7(reg_e & 0117u) ? (int16_t)1 : (int16_t)-1;
     }
 
-    const int bpsc_list[4] = {1, 2, 4, 6};
-    for (int m = 0; m < 4; ++m) {
+    const int bpsc_list[5] = {1, 2, 4, 6, 8};
+    for (int m = 0; m < 5; ++m) {
         int n_bpsc = bpsc_list[m];
         int n_cbps = 48 * n_bpsc;
         int s = (n_bpsc >= 2) ? (n_bpsc / 2) : 1;
@@ -201,6 +201,7 @@ static int rate_to_params(int rate_mbps, int *n_bpsc, int *n_cbps, int *n_dbps, 
         case 36: *n_bpsc = 4; *n_cbps = 192; *n_dbps = 144; *code_rate = 2; *mod_idx = 2; return 0;
         case 48: *n_bpsc = 6; *n_cbps = 288; *n_dbps = 192; *code_rate = 1; *mod_idx = 3; return 0;
         case 54: *n_bpsc = 6; *n_cbps = 288; *n_dbps = 216; *code_rate = 2; *mod_idx = 3; return 0;
+        case 72: *n_bpsc = 8; *n_cbps = 384; *n_dbps = 288; *code_rate = 2; *mod_idx = 4; return 0;
         default: return -1;
     }
 }
@@ -221,6 +222,7 @@ int ofdm_encode_lsig(int rate_mbps, int psdu_len, float *out_re) {
         case 36: r4 = 0xB; break; /* 1011 */
         case 48: r4 = 0x1; break; /* 0001 */
         case 54: r4 = 0x3; break; /* 0011 */
+        case 72: r4 = 0xA; break; /* 1010 (research 256-QAM MCS8) */
         default: return -1;
     }
     if (psdu_len < 1 || psdu_len > 4095) {
@@ -371,11 +373,16 @@ int ofdm_encode_psdu(
     /* Interleave + Gray QAM map per OFDM symbol */
     static const float qam16_tbl[4] = {-3.0f, -1.0f, 3.0f, 1.0f}; /* (00,01,10,11) */
     static const float qam64_tbl[8] = {-7.0f, -5.0f, -1.0f, -3.0f, 7.0f, 5.0f, 1.0f, 3.0f};
+    static const float qam256_tbl[16] = {
+        -15.0f, -13.0f, -9.0f, -11.0f, -1.0f, -3.0f, -7.0f, -5.0f,
+         15.0f,  13.0f,  9.0f,  11.0f,  1.0f,  3.0f,  7.0f,  5.0f
+    };
     const float inv_s2 = 0.7071067811865475f;
     const float inv_s10 = 0.31622776601683794f;
     const float inv_s42 = 0.1543033499620919f;
+    const float inv_s170 = 0.07669649888473704f;
 
-    uint8_t sym_bits[288];
+    uint8_t sym_bits[384];
     for (int s = 0; s < n_sym; ++s) {
         const uint8_t *src = coded + s * n_cbps;
         for (int k = 0; k < n_cbps; ++k) {
@@ -401,12 +408,21 @@ int ofdm_encode_psdu(
                 dst_re[c] = qam16_tbl[idx_i] * inv_s10;
                 dst_im[c] = qam16_tbl[idx_q] * inv_s10;
             }
-        } else {
+        } else if (n_bpsc == 6) {
             for (int c = 0; c < 48; ++c) {
                 int idx_i = (sym_bits[6 * c] << 2) | (sym_bits[6 * c + 1] << 1) | sym_bits[6 * c + 2];
                 int idx_q = (sym_bits[6 * c + 3] << 2) | (sym_bits[6 * c + 4] << 1) | sym_bits[6 * c + 5];
                 dst_re[c] = qam64_tbl[idx_i] * inv_s42;
                 dst_im[c] = qam64_tbl[idx_q] * inv_s42;
+            }
+        } else {
+            for (int c = 0; c < 48; ++c) {
+                int idx_i = (sym_bits[8 * c] << 3) | (sym_bits[8 * c + 1] << 2) |
+                            (sym_bits[8 * c + 2] << 1) | sym_bits[8 * c + 3];
+                int idx_q = (sym_bits[8 * c + 4] << 3) | (sym_bits[8 * c + 5] << 2) |
+                            (sym_bits[8 * c + 6] << 1) | sym_bits[8 * c + 7];
+                dst_re[c] = qam256_tbl[idx_i] * inv_s170;
+                dst_im[c] = qam256_tbl[idx_q] * inv_s170;
             }
         }
     }
@@ -589,7 +605,7 @@ static void demap_deint_symbol(
     int mod_idx,
     int8_t *out_deint_llr
 ) {
-    int8_t tmp[288];
+    int8_t tmp[384];
     const uint16_t *map = g_deint_map[mod_idx];
 
     if (mod_idx == 0) {
@@ -634,7 +650,7 @@ static void demap_deint_symbol(
         for (int j = 0; j < 192; ++j) {
             out_deint_llr[map[j]] = tmp[j];
         }
-    } else {
+    } else if (mod_idx == 3) {
         /* 64-QAM: u = val * sqrt(42) */
         const float s42 = 6.4807407f;
         const float scale = 8.0f;
@@ -667,6 +683,55 @@ static void demap_deint_symbol(
         for (int j = 0; j < 288; ++j) {
             out_deint_llr[map[j]] = tmp[j];
         }
+    } else {
+        /* 256-QAM: u = val * sqrt(170), exact max-log 16-PAM LLRs */
+        const float s170 = 13.038404810405298f;
+        const float scale = 8.0f;
+        for (int c = 0; c < 48; ++c) {
+            float w = csi_w ? (scale * csi_w[c]) : scale;
+            float axes[2] = { eq_re[c] * s170, eq_im[c] * s170 };
+            for (int a = 0; a < 2; ++a) {
+                float u = axes[a];
+                float au = fabsf(u);
+                float sg = (u >= 0.0f) ? 1.0f : -1.0f;
+
+                int k0 = (int)(au * 0.5f);
+                if (k0 > 7) k0 = 7;
+                float l0 = (float)(k0 + 1) * (u - (float)k0 * sg);
+
+                float l1;
+                if (au <= 2.0f)       l1 = 4.0f * (5.0f - au);
+                else if (au <= 4.0f)  l1 = 3.0f * (6.0f - au);
+                else if (au <= 6.0f)  l1 = 2.0f * (7.0f - au);
+                else if (au <= 10.0f) l1 = 8.0f - au;
+                else if (au <= 12.0f) l1 = 2.0f * (9.0f - au);
+                else if (au <= 14.0f) l1 = 3.0f * (10.0f - au);
+                else                  l1 = 4.0f * (11.0f - au);
+
+                float l2;
+                if (au <= 2.0f)       l2 = 2.0f * (au - 3.0f);
+                else if (au <= 6.0f)  l2 = au - 4.0f;
+                else if (au <= 8.0f)  l2 = 2.0f * (au - 5.0f);
+                else if (au <= 10.0f) l2 = 2.0f * (11.0f - au);
+                else if (au <= 14.0f) l2 = 12.0f - au;
+                else                  l2 = 2.0f * (13.0f - au);
+
+                float l3;
+                if (au <= 4.0f)       l3 = au - 2.0f;
+                else if (au <= 8.0f)  l3 = 6.0f - au;
+                else if (au <= 12.0f) l3 = au - 10.0f;
+                else                  l3 = 14.0f - au;
+
+                int base = 8 * c + 4 * a;
+                tmp[base]     = clamp_llr(l0 * w);
+                tmp[base + 1] = clamp_llr(l1 * w);
+                tmp[base + 2] = clamp_llr(l2 * w);
+                tmp[base + 3] = clamp_llr(l3 * w);
+            }
+        }
+        for (int j = 0; j < 384; ++j) {
+            out_deint_llr[map[j]] = tmp[j];
+        }
     }
 }
 
@@ -685,7 +750,7 @@ int ofdm_decode_lsig(
     init_tables();
     static const int rate_lut[16] = {
         0, 48, 0, 54, 0, 12, 0, 18,
-        0, 24, 0, 36, 0,  6, 0,  9
+        0, 24, 72, 36, 0,  6, 0,  9
     };
 
     int8_t llr[48];
@@ -897,7 +962,7 @@ float ofdm_compute_evm(const float *eq_re, const float *eq_im, int n_sym, int ra
             err_sum += (double)(dr * dr + di * di);
             ref_sum += (double)(xr * xr + xi * xi);
         }
-    } else {
+    } else if (mod_idx == 3) {
         const float s42 = 6.4807407f;
         const float inv_s42 = 0.15430335f;
         for (int i = 0; i < n; ++i) {
@@ -909,6 +974,27 @@ float ofdm_compute_evm(const float *eq_re, const float *eq_im, int n_sym, int ra
             float li = (aui < 2.0f) ? 1.0f : ((aui < 4.0f) ? 3.0f : ((aui < 6.0f) ? 5.0f : 7.0f));
             float xr = ((ur >= 0.0f) ? lr : -lr) * inv_s42;
             float xi = ((ui >= 0.0f) ? li : -li) * inv_s42;
+            float dr = eq_re[i] - xr;
+            float di = eq_im[i] - xi;
+            err_sum += (double)(dr * dr + di * di);
+            ref_sum += (double)(xr * xr + xi * xi);
+        }
+    } else {
+        const float s170 = 13.038404810405298f;
+        const float inv_s170 = 0.07669649888473704f;
+        for (int i = 0; i < n; ++i) {
+            float ur = eq_re[i] * s170;
+            float ui = eq_im[i] * s170;
+            float aur = fabsf(ur);
+            float aui = fabsf(ui);
+            int kr = (int)(aur * 0.5f);
+            if (kr > 7) kr = 7;
+            int ki = (int)(aui * 0.5f);
+            if (ki > 7) ki = 7;
+            float lr = (float)(2 * kr + 1);
+            float li = (float)(2 * ki + 1);
+            float xr = ((ur >= 0.0f) ? lr : -lr) * inv_s170;
+            float xi = ((ui >= 0.0f) ? li : -li) * inv_s170;
             float dr = eq_re[i] - xr;
             float di = eq_im[i] - xi;
             err_sum += (double)(dr * dr + di * di);

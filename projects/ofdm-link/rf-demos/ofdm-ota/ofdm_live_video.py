@@ -17,6 +17,7 @@ import os
 import queue
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -46,7 +47,7 @@ def _compute_spec_512(z_c64: np.ndarray) -> np.ndarray:
 
 
 def _ideal_constellation_pts(rate_mbps: int) -> tuple[str, np.ndarray]:
-    """Return (modulation_label, complex64_points) matching IEEE 802.11a normalization."""
+    """Return (modulation_label, complex64_points) matching IEEE 802.11a / 256-QAM normalization."""
     if rate_mbps in (6, 9):
         return 'BPSK', np.array([-1.0 + 0j, 1.0 + 0j], dtype=np.complex64)
     if rate_mbps in (12, 18):
@@ -57,9 +58,19 @@ def _ideal_constellation_pts(rate_mbps: int) -> tuple[str, np.ndarray]:
         lv = np.array([-3.0, -1.0, 1.0, 3.0], dtype=np.float32) / math.sqrt(10.0)
         re, im = np.meshgrid(lv, lv)
         return '16-QAM', (re.ravel() + 1j * im.ravel()).astype(np.complex64)
-    lv = np.array([-7.0, -5.0, -3.0, -1.0, 1.0, 3.0, 5.0, 7.0], dtype=np.float32) / math.sqrt(42.0)
-    re, im = np.meshgrid(lv, lv)
-    return '64-QAM', (re.ravel() + 1j * im.ravel()).astype(np.complex64)
+    if rate_mbps in (48, 54):
+        lv = np.array([-7.0, -5.0, -3.0, -1.0, 1.0, 3.0, 5.0, 7.0], dtype=np.float32) / math.sqrt(42.0)
+        re, im = np.meshgrid(lv, lv)
+        return '64-QAM', (re.ravel() + 1j * im.ravel()).astype(np.complex64)
+    if rate_mbps == 72:
+        lv = np.array(
+            [-15.0, -13.0, -11.0, -9.0, -7.0, -5.0, -3.0, -1.0,
+              1.0,   3.0,   5.0,  7.0,  9.0, 11.0, 13.0, 15.0],
+            dtype=np.float32,
+        ) / math.sqrt(170.0)
+        re, im = np.meshgrid(lv, lv)
+        return '256-QAM', (re.ravel() + 1j * im.ravel()).astype(np.complex64)
+    raise ValueError(f'Unsupported rate_mbps: {rate_mbps}')
 
 import iio_burst_link as link
 import ofdm_phy_host as phy
@@ -358,6 +369,7 @@ class OfdmVideoEngine:
         jpeg_quality: int = 80,
         use_fec: bool = True,
         fec_ratio: float = DEFAULT_FEC_RATIO,
+        udp_rx_port: int | None = None,
         on_frame_cb=None,
     ):
         self.role = role
@@ -374,6 +386,7 @@ class OfdmVideoEngine:
         self.jpeg_quality = int(jpeg_quality)
         self.use_fec = bool(use_fec)
         self.fec_ratio = float(fec_ratio)
+        self.udp_rx_port = int(udp_rx_port) if udp_rx_port is not None else None
         self.on_frame_cb = on_frame_cb
 
         self.pre_ltf = 160
@@ -382,6 +395,8 @@ class OfdmVideoEngine:
 
         self.tx = None
         self.rx = None
+        self.udp_sock = None
+        self.udp_bind_port = None
         self.source = None
         self.reasm = VideoFrameAssembler()
         self.stop_ev = threading.Event()
@@ -454,21 +469,36 @@ class OfdmVideoEngine:
 
         try:
             if self.role in ('rx', 'both'):
-                self.rx = link.OfdmBurstRx(
-                    board_ip=self.rx_ip,
-                    sample_rate=self.sample_rate,
-                    freq_hz=self.freq_hz,
-                    rx_gain_db=self.rx_gain_db,
-                    gain_mode=self.gain_mode,
-                    pre_ltf_samples=self.pre_ltf,
-                    frame_samples=self.frame_samples,
-                    rx_buf_samples=self.rx_buf_samples,
-                )
-                t_rx_io = threading.Thread(target=self._rx_io_loop, name='rx-io', daemon=True)
-                t_rx_dec = threading.Thread(target=self._rx_decode_loop, name='rx-dec', daemon=True)
-                self._threads.extend([t_rx_io, t_rx_dec])
-                t_rx_io.start()
-                t_rx_dec.start()
+                if self.udp_rx_port is not None:
+                    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    try:
+                        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024 * 1024)
+                    except OSError:
+                        pass
+                    sock.settimeout(0.1)
+                    sock.bind(('0.0.0.0', self.udp_rx_port))
+                    self.udp_sock = sock
+                    self.udp_bind_port = int(sock.getsockname()[1])
+                    t_udp = threading.Thread(target=self._udp_rx_loop, name='rx-udp', daemon=True)
+                    self._threads.append(t_udp)
+                    t_udp.start()
+                else:
+                    self.rx = link.OfdmBurstRx(
+                        board_ip=self.rx_ip,
+                        sample_rate=self.sample_rate,
+                        freq_hz=self.freq_hz,
+                        rx_gain_db=self.rx_gain_db,
+                        gain_mode=self.gain_mode,
+                        pre_ltf_samples=self.pre_ltf,
+                        frame_samples=self.frame_samples,
+                        rx_buf_samples=self.rx_buf_samples,
+                    )
+                    t_rx_io = threading.Thread(target=self._rx_io_loop, name='rx-io', daemon=True)
+                    t_rx_dec = threading.Thread(target=self._rx_decode_loop, name='rx-dec', daemon=True)
+                    self._threads.extend([t_rx_io, t_rx_dec])
+                    t_rx_io.start()
+                    t_rx_dec.start()
 
             if self.role in ('tx', 'both'):
                 self.tx = link.OfdmBurstTx(
@@ -600,6 +630,47 @@ class OfdmVideoEngine:
                     except queue.Full:
                         pass
 
+    def _feed_reasm_locked(self, payload: bytes):
+        """Feed one OVID payload to VideoFrameAssembler (caller must hold self._lock)."""
+        done = self.reasm.feed(payload)
+        if done is None:
+            return None
+        fseq, jpeg = done
+        self.rx_bytes += len(jpeg)
+        self.last_rx_jpeg = jpeg
+        self.last_rx_seq = fseq
+        self.rx_frame_times.append(time.monotonic())
+        if self.on_frame_cb is not None:
+            return self.on_frame_cb, (fseq, jpeg)
+        return None
+
+    @staticmethod
+    def _dispatch_frame_cb(cb_info, tag: str = 'RX'):
+        """Invoke frame callback outside self._lock."""
+        if cb_info is None:
+            return
+        cb, cb_args = cb_info
+        try:
+            cb(*cb_args)
+        except Exception as exc:
+            print(f'[{tag}] on_frame_cb error: {exc}', file=sys.stderr, flush=True)
+
+    @staticmethod
+    def _parse_udp_psdu(pkt: bytes):
+        """Classify a UDP datagram as ('beacon', None), ('ovid', payload), ('bad_fcs', None), or ('ignore', None)."""
+        beacon = b'OFDM_FLUSH_BEACON'
+        if pkt == beacon or (len(pkt) == len(beacon) + 4 and pkt[:-4] == beacon):
+            return 'beacon', None
+        if len(pkt) == FIXED_VIDEO_PAYLOAD and pkt[:4] == OVID_MAGIC:
+            return 'ovid', pkt
+        if len(pkt) >= FIXED_VIDEO_PAYLOAD + 4 and pkt[:4] == OVID_MAGIC:
+            calc_crc = zlib.crc32(pkt[:-4]) & 0xFFFFFFFF
+            rx_crc = int.from_bytes(pkt[-4:], 'little')
+            if calc_crc != rx_crc:
+                return 'bad_fcs', None
+            return 'ovid', pkt[:-4]
+        return 'ignore', None
+
     def _rx_decode_loop(self):
         while not self.stop_ev.is_set() or not self._rx_pkt_q.empty():
             try:
@@ -635,8 +706,7 @@ class OfdmVideoEngine:
                 eq_rate = int(res.get('rate', self.rate_mbps))
                 self._last_rx_snap_ts = now
 
-            cb = None
-            cb_args = None
+            cb_info = None
             with self._lock:
                 self.cfos.append(tag['cfo_hz'])
                 if res.get('fcs_ok'):
@@ -653,23 +723,42 @@ class OfdmVideoEngine:
                         self.last_rx_ch_db = snap_ch
                         self.last_rx_wave = snap_wave
                         self.last_rx_spec_db = snap_spec
-                    done = self.reasm.feed(pl)
-                    if done is not None:
-                        fseq, jpeg = done
-                        self.rx_bytes += len(jpeg)
-                        self.last_rx_jpeg = jpeg
-                        self.last_rx_seq = fseq
-                        self.rx_frame_times.append(time.monotonic())
-                        if self.on_frame_cb is not None:
-                            cb = self.on_frame_cb
-                            cb_args = (fseq, jpeg)
+                    cb_info = self._feed_reasm_locked(pl)
                 else:
                     self.rx_bad_fcs += 1
-            if cb is not None:
-                try:
-                    cb(*cb_args)
-                except Exception as exc:
-                    print(f'[RX] on_frame_cb error: {exc}', file=sys.stderr, flush=True)
+            self._dispatch_frame_cb(cb_info, 'RX')
+
+    def _udp_rx_loop(self):
+        """Receive raw 1196 B OVID payloads or 1200 B OVID+FCS PSDUs over UDP."""
+        sock = self.udp_sock
+        if sock is None:
+            return
+        while not self.stop_ev.is_set():
+            try:
+                pkt, _addr = sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+            if not pkt:
+                continue
+            kind, payload = self._parse_udp_psdu(pkt)
+            if kind == 'beacon':
+                with self._lock:
+                    self.rx_beacons += 1
+                continue
+            if kind == 'bad_fcs':
+                with self._lock:
+                    self.rx_bad_fcs += 1
+                continue
+            if kind != 'ovid':
+                continue
+
+            with self._lock:
+                self.rx_packets_ok += 1
+                cb_info = self._feed_reasm_locked(payload)
+            self._dispatch_frame_cb(cb_info, 'UDP RX')
 
     def get_stats(self, include_dsp: bool = True) -> dict:
         now = time.monotonic()
@@ -727,6 +816,12 @@ class OfdmVideoEngine:
 
     def stop(self):
         self.stop_ev.set()
+        if self.udp_sock is not None:
+            try:
+                self.udp_sock.close()
+            except OSError:
+                pass
+            self.udp_sock = None
         for t in self._threads:
             if t.name not in ('rx-io', 'rx-dec'):
                 t.join(timeout=2.0)
@@ -774,6 +869,7 @@ def run_headless(args):
         target_fps=args.fps,
         jpeg_quality=args.quality,
         fec_ratio=args.fec_ratio,
+        udp_rx_port=getattr(args, 'udp_rx_port', None),
     )
     stopping = False
 
@@ -919,11 +1015,12 @@ def create_ofdm_window(args, shared_engine=None):
 
             mod_name, ref_pts = _ideal_constellation_pts(self.rate_mbps)
             p.setPen(QtGui.QPen(QtGui.QColor('#f59e0b'), 1.3))
+            arm = 2 if len(ref_pts) >= 256 else 4
             for z in ref_pts:
                 rx = int(cx + float(z.real) * sc)
                 ry = int(cy - float(z.imag) * sc)
-                p.drawLine(rx - 4, ry, rx + 4, ry)
-                p.drawLine(rx, ry - 4, rx, ry + 4)
+                p.drawLine(rx - arm, ry, rx + arm, ry)
+                p.drawLine(rx, ry - arm, rx, ry + arm)
 
             if self.pts is not None and len(self.pts) > 0:
                 p.setPen(QtGui.QPen(QtGui.QColor('#38bdf8'), 2.2))
@@ -1448,6 +1545,7 @@ def create_ofdm_window(args, shared_engine=None):
                     target_fps=args.fps,
                     jpeg_quality=qual,
                     fec_ratio=args.fec_ratio,
+                    udp_rx_port=getattr(args, 'udp_rx_port', None),
                 )
                 self._link_state = 'starting'
                 self._op_seq += 1
@@ -1562,7 +1660,8 @@ def create_ofdm_window(args, shared_engine=None):
             ver_val = int(snap['version'], 16)
             ver_tag = 'v4.0 HW DEC' if ver_val >= link.V4_DEC_MIN_VERSION else 'v3.2'
             sig_state = 'FCS_OK' if snap['last_sig_fcs_ok'] else 'FCS_BAD'
-            sig_rate = f"{snap['last_sig_rate_mbps']}M" if snap['last_sig_rate_mbps'] else f"c=0x{snap['last_sig_rate_code']:X}"
+            rate_mbps = snap['last_sig_rate_mbps'] or phy.RATE_CODE_TO_MBPS.get(snap['last_sig_rate_code'], 0)
+            sig_rate = f"{rate_mbps}M" if rate_mbps else f"c=0x{snap['last_sig_rate_code']:X}"
             self.csr_lbl.setText(
                 f"MAGIC / VERSION : {snap['magic']} / {snap['version']} ({ver_tag})\n"
                 f"CTRL / OFDM_CTRL: {snap['ctrl']} / {snap['ofdm_ctrl']}\n"
@@ -1700,8 +1799,11 @@ def main():
     ap.add_argument('--headless', action='store_true')
     ap.add_argument('--no-autostart', action='store_true')
     ap.add_argument('--gui-smoke-seconds', type=float, default=0.0)
+    ap.add_argument('--udp-rx-port', type=int, default=None,
+                    help='Bind UDP port for OVID PSDUs from pluto_ofdm_rx_daemon (no host RX libiio buffer)')
     ap.add_argument('--metrics-json', default='projects/ofdm-link/results/ofdm-ota/live-video-720p-metrics.json')
-    ap.add_argument('--save-png', default='projects/ofdm-link/results/ofdm-ota/live-video-720p-frame.png')
+    ap.add_argument('--save-png', '--save-frame', dest='save_png',
+                    default='projects/ofdm-link/results/ofdm-ota/live-video-720p-frame.png')
     args = ap.parse_args()
 
     if args.headless:

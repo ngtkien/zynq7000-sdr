@@ -5,6 +5,7 @@ import io
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -397,12 +398,182 @@ class TestLiveVideoFixes(unittest.TestCase):
                 finally:
                     win.close()
 
+    def test_constellation_256qam_and_rate_selection(self):
+        label, pts = vid._ideal_constellation_pts(72)
+        self.assertEqual(label, '256-QAM')
+        self.assertEqual(len(pts), 256)
+        self.assertEqual(pts.dtype, np.complex64)
+        self.assertAlmostEqual(float(np.mean(np.abs(pts) ** 2)), 1.0, places=5)
+        expected_axis = np.array([-15, -13, -11, -9, -7, -5, -3, -1, 1, 3, 5, 7, 9, 11, 13, 15], dtype=np.float32) / np.sqrt(170.0)
+        self.assertTrue(np.allclose(np.unique(np.round(pts.real, 6)), np.round(expected_axis, 6), atol=1e-5))
+        self.assertIn(72, phy.ALL_RATES)
+        self.assertEqual(phy.RATE_PARAMETERS[72], (8, 384, 288))
+        self.assertEqual(phy.RATE_CODE_TO_MBPS[0x5], 72)
+
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from types import SimpleNamespace
+        from PyQt5 import QtWidgets
+        _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        args = SimpleNamespace(
+            role='rx', tx_ip='192.168.5.201', rx_ip='192.168.5.200',
+            sample_rate=20_000_000, freq=2.495e9, rate=72, tx_atten=10.0,
+            rx_gain=35.0, gain_mode='manual', video_file='', fps=10.0,
+            quality=80, fec_ratio=0.16, no_autostart=True, gui_smoke_seconds=0.0,
+        )
+        with mock.patch.object(link, 'BoardCSR', return_value=mock.MagicMock()):
+            win, _ = vid.create_ofdm_window(args)
+            try:
+                rates_in_cb = [win.rate_cb.itemData(i) for i in range(win.rate_cb.count())]
+                self.assertIn(72, rates_in_cb)
+                self.assertEqual(win.rate_cb.currentData(), 72)
+                self.assertIn('256-QAM', win.rate_cb.currentText())
+            finally:
+                win.close()
+
+    def test_udp_rx_port_reassembles_1200b_and_1196b_without_libiio(self):
+        # Build deterministic JPEG frame split into OVID packets (1196 B payload, 1200 B with CRC-32 FCS)
+        rng = np.random.default_rng(72256)
+        arr = rng.integers(0, 256, (180, 320, 3), dtype=np.uint8)
+        im = Image.fromarray(arr, mode='RGB')
+        jpeg_bytes = vid.encode_capped_jpeg(im, target_quality=75)
+        framed = vid.encode_jpeg_frame_payload(jpeg_bytes)
+        pkts_f0 = vid.packetize_jpeg(framed, session_id=0x4242, frame_seq=0, use_fec=True)
+        pkts_f1 = vid.packetize_jpeg(framed, session_id=0x4242, frame_seq=1, use_fec=False)
+        self.assertTrue(all(len(p) == vid.FIXED_VIDEO_PAYLOAD for p in pkts_f0))
+
+        got = []
+        ev_f0 = threading.Event()
+        ev_f1 = threading.Event()
+
+        def on_frame(seq, jpg):
+            got.append((seq, jpg))
+            if seq == 0:
+                ev_f0.set()
+            elif seq == 1:
+                ev_f1.set()
+
+        with mock.patch.object(link, 'OfdmBurstRx', side_effect=AssertionError('libiio RX must not be opened')):
+            eng = vid.OfdmVideoEngine(role='rx', rate_mbps=72, udp_rx_port=0, on_frame_cb=on_frame)
+            eng.start()
+            try:
+                port = eng.udp_bind_port
+                self.assertIsNotNone(port)
+                self.assertGreater(port, 0)
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as tx_sock:
+                    # Send beacon + one intentionally corrupted 1200 B FCS packet + valid 1200 B OVID+FCS datagrams
+                    beacon = b'OFDM_FLUSH_BEACON'
+                    tx_sock.sendto(beacon + (zlib.crc32(beacon) & 0xFFFFFFFF).to_bytes(4, 'little'), ('127.0.0.1', port))
+                    bad_psdu = bytearray(pkts_f0[0] + (zlib.crc32(pkts_f0[0]) & 0xFFFFFFFF).to_bytes(4, 'little'))
+                    bad_psdu[-1] ^= 0xFF
+                    tx_sock.sendto(bytes(bad_psdu), ('127.0.0.1', port))
+                    for p in pkts_f0:
+                        fcs = (zlib.crc32(p) & 0xFFFFFFFF).to_bytes(4, 'little')
+                        psdu = p + fcs
+                        self.assertEqual(len(psdu), 1200)
+                        tx_sock.sendto(psdu, ('127.0.0.1', port))
+                    self.assertTrue(ev_f0.wait(timeout=3.0), 'Timed out waiting for 1200B OVID+FCS frame')
+
+                    # Also verify raw 1196 B OVID payloads (without FCS) work on the same UDP receiver
+                    for p in pkts_f1:
+                        self.assertEqual(len(p), 1196)
+                        tx_sock.sendto(p, ('127.0.0.1', port))
+                    self.assertTrue(ev_f1.wait(timeout=3.0), 'Timed out waiting for 1196B raw OVID frame')
+            finally:
+                eng.stop()
+
+        self.assertEqual([seq for seq, _ in got], [0, 1])
+        self.assertEqual(got[0][1], jpeg_bytes)
+        self.assertEqual(got[1][1], jpeg_bytes)
+        st = eng.get_stats(include_dsp=False)
+        self.assertEqual(st['rx_frames_ok'], 2)
+        self.assertEqual(st['rx_bad_fcs'], 1)
+        self.assertEqual(eng.rx_beacons, 1)
+
+    def test_udp_rx_port_headless_cli_saves_frame_and_metrics(self):
+        rng = np.random.default_rng(9001)
+        im = Image.fromarray(rng.integers(0, 256, (120, 160, 3), dtype=np.uint8), mode='RGB')
+        jpeg_bytes = vid.encode_capped_jpeg(im, target_quality=75)
+        pkts = vid.packetize_jpeg(vid.encode_jpeg_frame_payload(jpeg_bytes), session_id=7, frame_seq=0, use_fec=False)
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            td = Path(tmpdir)
+            metrics_path = td / 'metrics.json'
+            frame_path = td / 'frame.png'
+            fake_bin = td / 'nobin'
+            fake_bin.mkdir()
+            env = {
+                'PATH': f'{fake_bin}:/bin:/usr/bin',
+                'HOME': tmpdir,
+                'XDG_CACHE_HOME': tmpdir,
+            }
+            cmd = [
+                sys.executable, str(OTA_DIR / 'ofdm_live_video.py'),
+                '--role', 'rx', '--udp-rx-port', str(port),
+                '--rate', '72', '--headless', '--duration', '1.4',
+                '--metrics-json', str(metrics_path),
+                '--save-frame', str(frame_path),
+            ]
+            proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                time.sleep(0.35)
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as tx_sock:
+                    for p in pkts:
+                        psdu = p + (zlib.crc32(p) & 0xFFFFFFFF).to_bytes(4, 'little')
+                        tx_sock.sendto(psdu, ('127.0.0.1', port))
+                out, err = proc.communicate(timeout=10.0)
+                self.assertEqual(proc.returncode, 0, f'headless UDP RX failed: stdout={out}\nstderr={err}')
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+
+            self.assertTrue(metrics_path.is_file())
+            self.assertTrue(frame_path.is_file())
+            metrics = __import__('json').loads(metrics_path.read_text())
+            self.assertEqual(metrics['rx_frames_ok'], 1)
+            self.assertEqual(metrics['rate_mbps'], 72)
+            with Image.open(frame_path) as saved:
+                self.assertEqual(saved.size, (160, 120))
+
 
 class TestPhyCrossCheck(unittest.TestCase):
+    @staticmethod
+    def _apply_sfo_and_awgn(wf: np.ndarray, ppm: float, snr_db: float, resid_cfo_hz: float, rng) -> np.ndarray:
+        c_wf_pad = np.concatenate([wf, np.zeros(256, dtype=np.complex64)])
+        n_in = np.arange(len(c_wf_pad), dtype=np.float64)
+        t_rx = n_in * (1.0 + ppm)
+        try:
+            from scipy.interpolate import CubicSpline
+            cs_r = CubicSpline(n_in, c_wf_pad.real, extrapolate=False)
+            cs_i = CubicSpline(n_in, c_wf_pad.imag, extrapolate=False)
+            wf_sfo = np.nan_to_num(cs_r(t_rx), 0.0) + 1j * np.nan_to_num(cs_i(t_rx), 0.0)
+        except ImportError:
+            half = 8
+            taps = np.arange(-half + 1, half + 1, dtype=np.float64)
+            win = np.hanning(2 * half + 1)[1:]
+            idx0 = np.floor(t_rx).astype(np.int64)
+            frac = t_rx - idx0
+            wf_sfo = np.zeros(len(t_rx), dtype=np.complex128)
+            for ti, k_off in enumerate(taps):
+                src_idx = idx0 + int(k_off)
+                valid = (src_idx >= 0) & (src_idx < len(c_wf_pad))
+                w = np.sinc(frac - k_off) * win[ti]
+                wf_sfo[valid] += c_wf_pad[src_idx[valid]] * w[valid]
+        if resid_cfo_hz != 0.0:
+            wf_sfo = wf_sfo * np.exp(1j * 2.0 * np.pi * (resid_cfo_hz / 20e6) * n_in)
+        sig_rms = float(np.sqrt(np.mean(np.abs(wf_sfo[:len(wf)]) ** 2)))
+        noise_std = sig_rms * (10.0 ** (-snr_db / 20.0)) / np.sqrt(2.0)
+        noise = noise_std * (rng.standard_normal(len(wf_sfo)) + 1j * rng.standard_normal(len(wf_sfo)))
+        return (wf_sfo + noise).astype(np.complex64)
+
     def test_c_tx_decoded_by_refdec_all_rates_and_seeds(self):
         rng = np.random.default_rng(20261205)
         seeds = (0b1011101, 0b0000001, 0b1111111, 0b0101010)
-        for rate in phy.ALL_RATES:
+        for rate in (r for r in phy.ALL_RATES if r != 72):
             for seed in seeds:
                 payload = rng.integers(0, 256, 100, dtype=np.uint8).tobytes()
                 wf, _, _, _ = phy.build_frame(payload, rate=rate, scrambler_seed=seed, with_fcs=True, pad_samples=32)
@@ -484,6 +655,115 @@ class TestPhyCrossCheck(unittest.TestCase):
 
                 oct_rx_psdu = (td / f'oct_rx_{rate}.bin').read_bytes()
                 self.assertEqual(oct_rx_psdu, expected[rate])
+
+    def test_72mbps_qam256_octave_crosscheck_awgn_and_sfo(self):
+        """Bidirectional cross-check of 72 Mbps (256-QAM, R=3/4) vs Octave qam256_research.m."""
+        if shutil.which('flatpak') is None:
+            self.skipTest('flatpak/Octave not available')
+        probe = subprocess.run(
+            ['flatpak', 'info', 'org.octave.Octave'],
+            capture_output=True,
+            text=True,
+        )
+        if probe.returncode != 0:
+            self.skipTest('org.octave.Octave flatpak not installed')
+
+        rng = np.random.default_rng(722026)
+        cache_root = OTA_DIR / '.cache'
+        cache_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=str(cache_root)) as tmpdir:
+            td = Path(tmpdir)
+            msg = rng.integers(0, 256, 1196, dtype=np.uint8)
+            fcs = (zlib.crc32(msg.tobytes()) & 0xFFFFFFFF).to_bytes(4, 'little')
+            expected_psdu = msg.tobytes() + fcs
+            psdu_u8 = np.frombuffer(expected_psdu, dtype=np.uint8)
+            psdu_vec = ' '.join(str(int(b)) for b in psdu_u8)
+
+            seed_int = 0b1011101
+            seed_vec = '[1 0 1 1 1 0 1]'
+
+            # Build C99 TX waveform (plus padded + SFO/AWGN impaired capture for Octave RX)
+            c_wf, _, n_sym, psdu_len = phy.build_frame(
+                msg.tobytes(), rate=72, scrambler_seed=seed_int, with_fcs=True, pad_samples=0
+            )
+            self.assertEqual(psdu_len, 1200)
+            self.assertEqual(n_sym, 34)
+
+            c_wf_sfo = self._apply_sfo_and_awgn(
+                np.concatenate([np.zeros(32, dtype=np.complex64), c_wf]),
+                ppm=+40e-6, snr_db=31.0, resid_cfo_hz=+18000.0, rng=rng,
+            )
+            c_sfo_path = td / 'c_tx_72_sfo.bin'
+            c_ri = np.empty(len(c_wf_sfo) * 2, dtype=np.float32)
+            c_ri[0::2] = c_wf_sfo.real
+            c_ri[1::2] = c_wf_sfo.imag
+            c_ri.tofile(c_sfo_path)
+
+            oct_tx_path = td / 'oct_tx_72.bin'
+            oct_rx_path = td / 'oct_rx_72.bin'
+            m_script = td / 'crosscheck_72.m'
+            m_script.write_text('\n'.join([
+                f"addpath('{OCTAVE_DIR}');",
+                'more off;',
+                f'[wf, info_tx] = qam256_research("tx", uint8([{psdu_vec}]), {seed_vec});',
+                'assert(info_tx.mbps == 72 && info_tx.ncbps == 384 && info_tx.ndbps == 288);',
+                f'fid = fopen(\'{oct_tx_path}\', \'wb\'); fwrite(fid, [real(wf); imag(wf)], \'float32\'); fclose(fid);',
+                f'fid = fopen(\'{c_sfo_path}\', \'rb\'); raw = fread(fid, Inf, \'float32\'); fclose(fid);',
+                'cw = raw(1:2:end).\' + 1j * raw(2:2:end).\';',
+                'opts = struct("sfo_track_en", true, "soft_decode", true);',
+                '[rx_bytes, info_rx] = qam256_research("rx", cw, opts);',
+                'assert(info_rx.ok && info_rx.service_ok && info_rx.fcs_ok && info_rx.mbps == 72, ...',
+                '  sprintf("qam256_research rx failed: ok=%d svc=%d fcs=%d mbps=%d", info_rx.ok, info_rx.service_ok, info_rx.fcs_ok, info_rx.mbps));',
+                f'fid = fopen(\'{oct_rx_path}\', \'wb\'); fwrite(fid, uint8(rx_bytes), \'uint8\'); fclose(fid);',
+            ]) + '\n')
+
+            subprocess.check_call(
+                ['flatpak', 'run', 'org.octave.Octave', '--no-gui', '--quiet', str(m_script)],
+                timeout=60,
+            )
+
+            # 1. Verify bit-for-bit waveform match between Octave qam256_research TX and C99+NumPy TX
+            raw_oct = np.fromfile(oct_tx_path, dtype='<f4')
+            oct_wf = (raw_oct[0::2] + 1j * raw_oct[1::2]).astype(np.complex64)
+            self.assertEqual(len(oct_wf), len(c_wf))
+            self.assertLess(float(np.max(np.abs(oct_wf - c_wf))), 1e-5)
+
+            # 2. Verify Octave TX -> C99 RX under AWGN + SFO + residual CFO
+            oct_wf_sfo = self._apply_sfo_and_awgn(
+                oct_wf,
+                ppm=-40e-6, snr_db=31.0, resid_cfo_hz=-18000.0, rng=rng,
+            )
+            res = phy.decode_gated_frame(oct_wf_sfo, pre_ltf_samples=192, cfo_comp_done=False)
+            self.assertIsNotNone(res, 'C99 decode failed on Octave 72 Mbps TX under AWGN+SFO')
+            self.assertEqual(res['rate'], 72)
+            self.assertTrue(res['service_ok'])
+            self.assertTrue(res['fcs_ok'])
+            self.assertEqual(res['psdu'], expected_psdu)
+
+            # 3. Verify C99 TX -> Octave RX under AWGN + SFO + residual CFO
+            oct_rx_psdu = oct_rx_path.read_bytes()
+            self.assertEqual(oct_rx_psdu, expected_psdu)
+
+    def test_72mbps_c_codec_sfo_and_multipath(self):
+        """Verify C99 72 Mbps (256-QAM) across +-50ppm SFO + 2-tap multipath + AWGN + multi-seed."""
+        rng = np.random.default_rng(720054)
+        h_ch = np.array([0.94 + 0.04j, 0.22 - 0.10j], dtype=np.complex64)
+        for nbytes, ppm, resid_cfo_hz, seed in (
+            (1196, +50e-6, +25000.0, 0b1011101),
+            (1196, -50e-6, -25000.0, 0b0101010),
+            (1496, +45e-6, +15000.0, 0b1111111),
+        ):
+            msg = rng.integers(0, 256, nbytes, dtype=np.uint8).tobytes()
+            fcs = (zlib.crc32(msg) & 0xFFFFFFFF).to_bytes(4, 'little')
+            c_wf, _, _, _ = phy.build_frame(msg, rate=72, scrambler_seed=seed, with_fcs=True, pad_samples=32)
+            wf_ch = np.convolve(c_wf, h_ch)[:len(c_wf)]
+            rx = self._apply_sfo_and_awgn(wf_ch, ppm=ppm, snr_db=32.0, resid_cfo_hz=resid_cfo_hz, rng=rng)
+            res = phy.decode_gated_frame(rx, pre_ltf_samples=192, cfo_comp_done=False)
+            self.assertIsNotNone(res, f'72 Mbps decode returned None ppm={ppm*1e6:+.0f}')
+            self.assertEqual(res['rate'], 72)
+            self.assertTrue(res['service_ok'])
+            self.assertTrue(res['fcs_ok'])
+            self.assertEqual(res['psdu'], msg + fcs)
 
     def test_c_codec_sfo_long_frames(self):
         """Verify C99 Type-II SFO + CP slip across 1500B 54Mbps +-50ppm and 800B 6Mbps +-150ppm."""
