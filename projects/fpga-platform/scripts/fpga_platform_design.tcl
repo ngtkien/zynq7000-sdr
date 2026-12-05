@@ -19,7 +19,7 @@ proc fpga_platform_impl_tune {} {
     catch {set_property STEPS.OPT_DESIGN.ARGS.DIRECTIVE ExploreWithRemap $run_obj}
     catch {set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE Default $run_obj}
     catch {set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true $run_obj}
-    catch {set_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE Explore $run_obj}
+    catch {set_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore $run_obj}
     catch {set_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE AggressiveExplore $run_obj}
     catch {set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true $run_obj}
     catch {set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore $run_obj}

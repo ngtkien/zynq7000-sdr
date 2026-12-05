@@ -493,6 +493,15 @@ module ofdm_tx_modulator (
   reg         saved_b1_bit;
   reg  [8:0]  saved_b1_k;
 
+  reg        wr_pipe_en_r;
+  reg        wr_pipe_bank_r;
+  reg  [5:0] wr_pipe_sc_r;
+  reg  [2:0] wr_pipe_b_r;
+  reg        wr_pipe_bit_r;
+  reg        wr_pipe_commit_r;
+  reg        wr_pipe_lsig_r;
+  reg        wr_pipe_last_r;
+
   wire [3:0] enc_nbpsc_w   = (enc_state == ENC_LSIG) ? 4'd1 : lat_nbpsc;
   wire       wr_en_w       = (enc_state == ENC_LSIG) || (enc_state == ENC_DATA);
   wire [8:0] wr_k_w        = enc_pending_b1 ? saved_b1_k   : k0_w;
@@ -501,7 +510,7 @@ module ofdm_tx_modulator (
   wire [8:0] wr_sb_w       = j_to_sc_bit(wr_j_w, enc_nbpsc_w);
   wire [5:0] wr_sc_w       = wr_sb_w[8:3];
   wire [2:0] wr_b_w        = wr_sb_w[2:0];
-  wire [6:0] wr_ram_addr_w = {enc_bank, wr_sc_w};
+  wire [6:0] wr_ram_addr_w = {wr_pipe_bank_r, wr_pipe_sc_r};
 
   // -------------------------------------------------------------------------
   // 5. Preamble + IFFT Feeder + 64-pt Inverse SDF FFT + Ping-Pong CP Buffer
@@ -653,16 +662,16 @@ module ofdm_tx_modulator (
   assign out_fifo_wr_data = skid_rd_data_w;
 
   always @(posedge clk) begin
-    if (wr_en_w) begin
-      case (wr_b_w)
-        3'd0: sym_ram_b0[wr_ram_addr_w] <= wr_bit_w;
-        3'd1: sym_ram_b1[wr_ram_addr_w] <= wr_bit_w;
-        3'd2: sym_ram_b2[wr_ram_addr_w] <= wr_bit_w;
-        3'd3: sym_ram_b3[wr_ram_addr_w] <= wr_bit_w;
-        3'd4: sym_ram_b4[wr_ram_addr_w] <= wr_bit_w;
-        3'd5: sym_ram_b5[wr_ram_addr_w] <= wr_bit_w;
-        3'd6: sym_ram_b6[wr_ram_addr_w] <= wr_bit_w;
-        3'd7: sym_ram_b7[wr_ram_addr_w] <= wr_bit_w;
+    if (wr_pipe_en_r) begin
+      case (wr_pipe_b_r)
+        3'd0: sym_ram_b0[wr_ram_addr_w] <= wr_pipe_bit_r;
+        3'd1: sym_ram_b1[wr_ram_addr_w] <= wr_pipe_bit_r;
+        3'd2: sym_ram_b2[wr_ram_addr_w] <= wr_pipe_bit_r;
+        3'd3: sym_ram_b3[wr_ram_addr_w] <= wr_pipe_bit_r;
+        3'd4: sym_ram_b4[wr_ram_addr_w] <= wr_pipe_bit_r;
+        3'd5: sym_ram_b5[wr_ram_addr_w] <= wr_pipe_bit_r;
+        3'd6: sym_ram_b6[wr_ram_addr_w] <= wr_pipe_bit_r;
+        3'd7: sym_ram_b7[wr_ram_addr_w] <= wr_pipe_bit_r;
       endcase
     end
     if (fft_out_valid_w) begin
@@ -700,6 +709,14 @@ module ofdm_tx_modulator (
       enc_pending_b1      <= 1'b0;
       saved_b1_bit        <= 1'b0;
       saved_b1_k          <= 9'd0;
+      wr_pipe_en_r        <= 1'b0;
+      wr_pipe_bank_r      <= 1'b0;
+      wr_pipe_sc_r        <= 6'd0;
+      wr_pipe_b_r         <= 3'd0;
+      wr_pipe_bit_r       <= 1'b0;
+      wr_pipe_commit_r    <= 1'b0;
+      wr_pipe_lsig_r      <= 1'b0;
+      wr_pipe_last_r      <= 1'b0;
 
       enc_state           <= ENC_IDLE;
       enc_u_idx           <= 16'd0;
@@ -834,6 +851,10 @@ module ofdm_tx_modulator (
         enc_bank            <= 1'b0;
         ifft_bank           <= 1'b0;
         enc_pending_b1      <= 1'b0;
+        wr_pipe_en_r        <= 1'b0;
+        wr_pipe_commit_r    <= 1'b0;
+        wr_pipe_lsig_r      <= 1'b0;
+        wr_pipe_last_r      <= 1'b0;
         enc_state           <= ENC_LSIG;
         enc_u_idx           <= 16'd0;
         sym_u_cnt           <= 9'd0;
@@ -857,8 +878,21 @@ module ofdm_tx_modulator (
         cp_rd_active        <= 1'b0;
       end else begin
         // -----------------------------------------------------------------
-        // Encoder / Interleaver FSM
+        // Encoder / Interleaver Pipeline Stage & FSM
         // -----------------------------------------------------------------
+        wr_pipe_en_r     <= wr_en_w;
+        wr_pipe_bank_r   <= enc_bank;
+        wr_pipe_sc_r     <= wr_sc_w;
+        wr_pipe_b_r      <= wr_b_w;
+        wr_pipe_bit_r    <= wr_bit_w;
+        wr_pipe_commit_r <= 1'b0;
+
+        if (wr_pipe_commit_r) begin
+          bank_full[wr_pipe_bank_r]    <= 1'b1;
+          bank_is_lsig[wr_pipe_bank_r] <= wr_pipe_lsig_r;
+          bank_is_last[wr_pipe_bank_r] <= wr_pipe_last_r;
+        end
+
         case (enc_state)
           ENC_LSIG: begin
             if (!enc_pending_b1 && w1_en_w) begin
@@ -869,18 +903,18 @@ module ofdm_tx_modulator (
               enc_pending_b1 <= 1'b0;
               conv_sr        <= conv_reg7_w[6:1];
               if (enc_u_idx == 16'd23) begin
-                bank_full[enc_bank]    <= 1'b1;
-                bank_is_lsig[enc_bank] <= 1'b1;
-                bank_is_last[enc_bank] <= 1'b0;
-                enc_bank               <= ~enc_bank;
-                enc_u_idx              <= 16'd0;
-                sym_u_cnt              <= 9'd0;
-                sym_bit_k              <= 9'd0;
-                conv_sr                <= 6'd0;
-                punc_ph                <= 2'd0;
-                scram_sr               <= lat_seed;
-                cur_psdu_word          <= psdu_rd_word;
-                enc_state              <= ENC_DATA;
+                wr_pipe_commit_r <= 1'b1;
+                wr_pipe_lsig_r   <= 1'b1;
+                wr_pipe_last_r   <= 1'b0;
+                enc_bank         <= ~enc_bank;
+                enc_u_idx        <= 16'd0;
+                sym_u_cnt        <= 9'd0;
+                sym_bit_k        <= 9'd0;
+                conv_sr          <= 6'd0;
+                punc_ph          <= 2'd0;
+                scram_sr         <= lat_seed;
+                cur_psdu_word    <= psdu_rd_word;
+                enc_state        <= ENC_DATA;
               end else begin
                 enc_u_idx <= enc_u_idx + 16'd1;
                 sym_bit_k <= next_bit_k_w;
@@ -889,7 +923,7 @@ module ofdm_tx_modulator (
           end
 
           ENC_WAIT_BANK: begin
-            if (!bank_full[enc_bank]) begin
+            if (!bank_full[enc_bank] && !(wr_pipe_commit_r && (wr_pipe_bank_r == enc_bank))) begin
               enc_state <= ENC_DATA;
             end
           end
@@ -915,15 +949,15 @@ module ofdm_tx_modulator (
 
               enc_u_idx <= enc_u_idx + 16'd1;
               if (sym_u_cnt == (lat_ndbps - 9'd1)) begin
-                bank_full[enc_bank]    <= 1'b1;
-                bank_is_lsig[enc_bank] <= 1'b0;
-                bank_is_last[enc_bank] <= ((enc_u_idx + 16'd1) >= lat_total_info_bits);
-                enc_bank               <= ~enc_bank;
-                sym_u_cnt              <= 9'd0;
-                sym_bit_k              <= 9'd0;
+                wr_pipe_commit_r <= 1'b1;
+                wr_pipe_lsig_r   <= 1'b0;
+                wr_pipe_last_r   <= ((enc_u_idx + 16'd1) >= lat_total_info_bits);
+                enc_bank         <= ~enc_bank;
+                sym_u_cnt        <= 9'd0;
+                sym_bit_k        <= 9'd0;
                 if ((enc_u_idx + 16'd1) >= lat_total_info_bits) begin
                   enc_state <= ENC_IDLE;
-                end else if (bank_full[~enc_bank]) begin
+                end else if (bank_full[~enc_bank] || (wr_pipe_commit_r && (wr_pipe_bank_r == ~enc_bank))) begin
                   enc_state <= ENC_WAIT_BANK;
                 end
               end else begin

@@ -1072,6 +1072,12 @@ module user_slot_ofdm_phy #(
   reg [15:0] tx_mag_i_d1, tx_mag_q_d1;
   reg [15:0] tx_mag_i_d2, tx_mag_q_d2;
 
+  reg        peak_phase_r;
+  reg [15:0] rx_pair_a_i_r, rx_pair_a_q_r, tx_pair_a_i_r, tx_pair_a_q_r;
+  reg [15:0] rx_pair_max_i_r, rx_pair_max_q_r, tx_pair_max_i_r, tx_pair_max_q_r;
+  reg        rx_peak_cmp_i_r, rx_peak_cmp_q_r, tx_peak_cmp_i_r, tx_peak_cmp_q_r;
+  reg [15:0] rx_peak_val_i_r, rx_peak_val_q_r, tx_peak_val_i_r, tx_peak_val_q_r;
+
   always @(posedge l_clk) begin
     tx_mag_i_d1     <= tx_cfr_mag_i_w;
     tx_mag_q_d1     <= tx_cfr_mag_q_w;
@@ -1093,6 +1099,23 @@ module user_slot_ofdm_phy #(
       tx_clip_d1        <= 1'b0;
       tx_mon_vld_d2     <= 1'b0;
       tx_clip_d2        <= 1'b0;
+      peak_phase_r      <= 1'b0;
+      rx_pair_a_i_r     <= 16'd0;
+      rx_pair_a_q_r     <= 16'd0;
+      tx_pair_a_i_r     <= 16'd0;
+      tx_pair_a_q_r     <= 16'd0;
+      rx_pair_max_i_r   <= 16'd0;
+      rx_pair_max_q_r   <= 16'd0;
+      tx_pair_max_i_r   <= 16'd0;
+      tx_pair_max_q_r   <= 16'd0;
+      rx_peak_cmp_i_r   <= 1'b0;
+      rx_peak_cmp_q_r   <= 1'b0;
+      tx_peak_cmp_i_r   <= 1'b0;
+      tx_peak_cmp_q_r   <= 1'b0;
+      rx_peak_val_i_r   <= 16'd0;
+      rx_peak_val_q_r   <= 16'd0;
+      tx_peak_val_i_r   <= 16'd0;
+      tx_peak_val_q_r   <= 16'd0;
       rx_peak_i_reg     <= 16'd0;
       rx_peak_q_reg     <= 16'd0;
       rx_clip_cnt_reg   <= 32'd0;
@@ -1111,6 +1134,23 @@ module user_slot_ofdm_phy #(
       if (tx_cfr_valid_w)  tx_sample_cnt_reg <= tx_sample_cnt_reg + 32'd1;
 
       if (clr_mon_d1) begin
+        peak_phase_r    <= 1'b0;
+        rx_pair_a_i_r   <= 16'd0;
+        rx_pair_a_q_r   <= 16'd0;
+        tx_pair_a_i_r   <= 16'd0;
+        tx_pair_a_q_r   <= 16'd0;
+        rx_pair_max_i_r <= 16'd0;
+        rx_pair_max_q_r <= 16'd0;
+        tx_pair_max_i_r <= 16'd0;
+        tx_pair_max_q_r <= 16'd0;
+        rx_peak_cmp_i_r <= 1'b0;
+        rx_peak_cmp_q_r <= 1'b0;
+        tx_peak_cmp_i_r <= 1'b0;
+        tx_peak_cmp_q_r <= 1'b0;
+        rx_peak_val_i_r <= 16'd0;
+        rx_peak_val_q_r <= 16'd0;
+        tx_peak_val_i_r <= 16'd0;
+        tx_peak_val_q_r <= 16'd0;
         rx_peak_i_reg   <= 16'd0;
         rx_peak_q_reg   <= 16'd0;
         rx_clip_cnt_reg <= 32'd0;
@@ -1118,20 +1158,33 @@ module user_slot_ofdm_phy #(
         tx_peak_q_reg   <= 16'd0;
         tx_clip_cnt_reg <= 32'd0;
       end else begin
-        if (rx_mon_vld_i_d2 && ({3'd0, rx_abs_i_d2} > rx_peak_i_reg)) begin
-          rx_peak_i_reg <= {3'd0, rx_abs_i_d2};
-        end
-        if (rx_mon_vld_q_d2 && ({3'd0, rx_abs_q_d2} > rx_peak_q_reg)) begin
-          rx_peak_q_reg <= {3'd0, rx_abs_q_d2};
+        // Lossless 2-cycle pairwise peak tracker (breaks 16-bit cmp->CE loop for 250 MHz)
+        peak_phase_r <= ~peak_phase_r;
+        if (!peak_phase_r) begin
+          rx_pair_a_i_r   <= rx_mon_vld_i_d2 ? {3'd0, rx_abs_i_d2} : 16'd0;
+          rx_pair_a_q_r   <= rx_mon_vld_q_d2 ? {3'd0, rx_abs_q_d2} : 16'd0;
+          tx_pair_a_i_r   <= tx_mon_vld_d2   ? tx_mag_i_d2          : 16'd0;
+          tx_pair_a_q_r   <= tx_mon_vld_d2   ? tx_mag_q_d2          : 16'd0;
+          rx_peak_cmp_i_r <= (rx_pair_max_i_r > rx_peak_i_reg);
+          rx_peak_val_i_r <= rx_pair_max_i_r;
+          rx_peak_cmp_q_r <= (rx_pair_max_q_r > rx_peak_q_reg);
+          rx_peak_val_q_r <= rx_pair_max_q_r;
+          tx_peak_cmp_i_r <= (tx_pair_max_i_r > tx_peak_i_reg);
+          tx_peak_val_i_r <= tx_pair_max_i_r;
+          tx_peak_cmp_q_r <= (tx_pair_max_q_r > tx_peak_q_reg);
+          tx_peak_val_q_r <= tx_pair_max_q_r;
+        end else begin
+          rx_pair_max_i_r <= (rx_mon_vld_i_d2 && ({3'd0, rx_abs_i_d2} > rx_pair_a_i_r)) ? {3'd0, rx_abs_i_d2} : rx_pair_a_i_r;
+          rx_pair_max_q_r <= (rx_mon_vld_q_d2 && ({3'd0, rx_abs_q_d2} > rx_pair_a_q_r)) ? {3'd0, rx_abs_q_d2} : rx_pair_a_q_r;
+          tx_pair_max_i_r <= (tx_mon_vld_d2   && (tx_mag_i_d2          > tx_pair_a_i_r)) ? tx_mag_i_d2          : tx_pair_a_i_r;
+          tx_pair_max_q_r <= (tx_mon_vld_d2   && (tx_mag_q_d2          > tx_pair_a_q_r)) ? tx_mag_q_d2          : tx_pair_a_q_r;
+          if (rx_peak_cmp_i_r) rx_peak_i_reg <= rx_peak_val_i_r;
+          if (rx_peak_cmp_q_r) rx_peak_q_reg <= rx_peak_val_q_r;
+          if (tx_peak_cmp_i_r) tx_peak_i_reg <= tx_peak_val_i_r;
+          if (tx_peak_cmp_q_r) tx_peak_q_reg <= tx_peak_val_q_r;
         end
         if (rx_clip_hit_d2 && (rx_clip_cnt_reg != 32'hFFFFFFFF)) begin
           rx_clip_cnt_reg <= rx_clip_cnt_reg + 32'd1;
-        end
-        if (tx_mon_vld_d2 && (tx_mag_i_d2 > tx_peak_i_reg)) begin
-          tx_peak_i_reg <= tx_mag_i_d2;
-        end
-        if (tx_mon_vld_d2 && (tx_mag_q_d2 > tx_peak_q_reg)) begin
-          tx_peak_q_reg <= tx_mag_q_d2;
         end
         if (tx_clip_d2 && (tx_clip_cnt_reg != 32'hFFFFFFFF)) begin
           tx_clip_cnt_reg <= tx_clip_cnt_reg + 32'd1;
