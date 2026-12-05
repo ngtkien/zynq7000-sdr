@@ -66,9 +66,6 @@ module ofdm_mimo_rx_decoder (
   reg                dec_pipe_rst_r;
   wire               pipe_rst_w = rst || dec_pipe_rst_r;
 
-  // Pass-through attribute reserved for Contract A integration on ofdm_demap_deint/ofdm_descram_fcs
-  wire               unused_256qam_w = research_256qam_en;
-
   reg                pkt_start_r;
   reg  [1:0]         pkt_mimo_mode_r;
   reg  [1:0]         eq_mimo_mode_r;
@@ -227,10 +224,11 @@ module ofdm_mimo_rx_decoder (
   wire        service_ok_w;
 
   ofdm_descram_fcs u_dec_fcs (
-    .clk            (clk),
-    .rst            (pipe_rst_fcs_r),
-    .pkt_start      (pkt_start_r),
-    .in_valid       (vit_out_valid_w),
+    .clk                (clk),
+    .rst                (pipe_rst_fcs_r),
+    .pkt_start          (pkt_start_r),
+    .research_256qam_en (research_256qam_en),
+    .in_valid           (vit_out_valid_w),
     .in_blk_start   (vit_out_blk_start_w),
     .in_blk_last    (vit_out_blk_last_w),
     .in_is_lsig     (vit_out_is_lsig_w),

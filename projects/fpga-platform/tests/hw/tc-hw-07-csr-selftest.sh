@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # TC-HW-07: user_slot AXI4-Lite CSR selftest against live board (@0x43C00000).
 # Usage:
-#   BOARD_IP=192.168.5.200 ./tc-hw-07-csr-selftest.sh [--profile auto|dfe_rf|ofdm_phy|ofdm_trx_siso] [--expected-version 0xHEX]
+#   BOARD_IP=192.168.5.200 ./tc-hw-07-csr-selftest.sh [--profile auto|dfe_rf|ofdm_phy|ofdm_trx_siso|ofdm_rx_mimo] [--expected-version 0xHEX]
 #   PROFILE=ofdm_phy BOARD_IP=192.168.5.200 ./tc-hw-07-csr-selftest.sh
 set -euo pipefail
 
@@ -45,6 +45,7 @@ version_for_profile() {
     dfe_rf)        echo "0X00020101" ;;
     ofdm_phy)      echo "0X00040202" ;;
     ofdm_trx_siso) echo "0X00050002" ;;
+    ofdm_rx_mimo)  echo "0X00050103" ;;
     *)             return 1 ;;
   esac
 }
@@ -54,6 +55,7 @@ profile_for_version() {
     0X00020101) echo "dfe_rf" ;;
     0X00040202) echo "ofdm_phy" ;;
     0X00050002) echo "ofdm_trx_siso" ;;
+    0X00050103) echo "ofdm_rx_mimo" ;;
     *)          return 1 ;;
   esac
 }
@@ -67,7 +69,7 @@ if [[ -n "$EXPECTED_VERSION" ]]; then
   expected_ver=${EXPECTED_VERSION^^}
 elif [[ "$PROFILE" != "auto" ]]; then
   expected_ver=$(version_for_profile "$PROFILE") || {
-    echo "unknown profile '$PROFILE' (expected auto, dfe_rf, ofdm_phy, or ofdm_trx_siso)" >&2
+    echo "unknown profile '$PROFILE' (expected auto, dfe_rf, ofdm_phy, ofdm_trx_siso, or ofdm_rx_mimo)" >&2
     exit 2
   }
 else
@@ -105,8 +107,8 @@ else
     expected_ver=${ver^^}
     pass "VERSION == $ver (detected profile=$detected_profile)"
   else
-    expected_ver="0X00020101_OR_0X00040202_OR_0X00050002"
-    fail "VERSION matches known profile (dfe_rf=0x00020101, ofdm_phy=0x00040202, ofdm_trx_siso=0x00050002; got $ver)"
+    expected_ver="0X00020101_OR_0X00040202_OR_0X00050002_OR_0X00050103"
+    fail "VERSION matches known profile (dfe_rf=0x00020101, ofdm_phy=0x00040202, ofdm_trx_siso=0x00050002, ofdm_rx_mimo=0x00050103; got $ver)"
   fi
 fi
 
@@ -169,7 +171,7 @@ rx_pwr=$(rd32 0x3C)
 tx_pwr=$(rd32 0x40)
 echo "info: RX_PWR_AVG=$rx_pwr TX_PWR_AVG=$tx_pwr"
 
-if [[ "$detected_profile" == "ofdm_phy" || "$detected_profile" == "ofdm_trx_siso" ]]; then
+if [[ "$detected_profile" == "ofdm_phy" || "$detected_profile" == "ofdm_trx_siso" || "$detected_profile" == "ofdm_rx_mimo" ]]; then
   ofdm_ctrl=$(rd32 0x50)
   ofdm_status=$(rd32 0x5C)
   ofdm_fifo=$(rd32 0x84)
@@ -180,6 +182,13 @@ if [[ "$detected_profile" == "ofdm_phy" || "$detected_profile" == "ofdm_trx_siso
     ofdm_tx_len=$(rd32 0x94)
     ofdm_tx_status=$(rd32 0x98)
     echo "info: OFDM_TX_CTRL=$ofdm_tx_ctrl OFDM_TX_LEN=$ofdm_tx_len OFDM_TX_STATUS=$ofdm_tx_status"
+  elif [[ "$detected_profile" == "ofdm_rx_mimo" ]]; then
+    mimo_ctrl=$(rd32 0xA0)
+    rx1_pwr=$(rd32 0xA4)
+    mimo_snr=$(rd32 0xA8)
+    rx1_iq=$(rd32 0xAC)
+    rx1_iq_q=$(rd32 0xB0)
+    echo "info: OFDM_MIMO_CTRL=$mimo_ctrl OFDM_RX1_PWR_AVG=$rx1_pwr OFDM_MIMO_SNR_STATUS=$mimo_snr RX1_IQ_GAIN_PHS=$rx1_iq RX1_IQ_GAIN_Q=$rx1_iq_q"
   fi
 fi
 
