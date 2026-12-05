@@ -227,10 +227,10 @@ module ofdm_mimo_chan_eq (
 
   (* ram_style = "distributed" *) reg [31:0] t1_ram_0  [0:63];
   (* ram_style = "distributed" *) reg [31:0] t1_ram_1  [0:63];
-  (* ram_style = "distributed" *) reg [31:0] h00_ram   [0:63];
-  (* ram_style = "distributed" *) reg [31:0] h01_ram   [0:63];
-  (* ram_style = "distributed" *) reg [31:0] h10_ram   [0:63];
-  (* ram_style = "distributed" *) reg [31:0] h11_ram   [0:63];
+  (* ram_style = "block" *)       reg [31:0] h00_ram   [0:63];
+  (* ram_style = "block" *)       reg [31:0] h01_ram   [0:63];
+  (* ram_style = "block" *)       reg [31:0] h10_ram   [0:63];
+  (* ram_style = "block" *)       reg [31:0] h11_ram   [0:63];
   (* ram_style = "distributed" *) reg [31:0] h00_ram_p [0:63];
   (* ram_style = "distributed" *) reg [31:0] h01_ram_p [0:63];
   (* ram_style = "distributed" *) reg [31:0] h10_ram_p [0:63];
@@ -240,10 +240,10 @@ module ofdm_mimo_chan_eq (
   (* ram_style = "distributed" *) reg [9:0]  h2_ram    [0:63];
   (* ram_style = "block" *)       reg [31:0] y0_ram    [0:255];
   (* ram_style = "block" *)       reg [31:0] y1_ram    [0:255];
-  (* ram_style = "distributed" *) reg [31:0] yd0_a_ram [0:47];
-  (* ram_style = "distributed" *) reg [31:0] yd1_a_ram [0:47];
-  (* ram_style = "distributed" *) reg [31:0] yd0_b_ram [0:47];
-  (* ram_style = "distributed" *) reg [31:0] yd1_b_ram [0:47];
+  (* ram_style = "block" *)       reg [31:0] yd0_a_ram [0:63];
+  (* ram_style = "block" *)       reg [31:0] yd1_a_ram [0:63];
+  (* ram_style = "block" *)       reg [31:0] yd0_b_ram [0:63];
+  (* ram_style = "block" *)       reg [31:0] yd1_b_ram [0:63];
 
   wire [31:0] t1_rd0_w = t1_ram_0[fft_bin_idx];
   wire [31:0] t1_rd1_w = t1_ram_1[fft_bin_idx];
@@ -1128,10 +1128,6 @@ module ofdm_mimo_chan_eq (
   wire signed [17:0] rot_nxt_im18_w = rot_nxt_im_w >>> 15;
 
   wire [5:0]  stream_bin_w  = data_sc_to_bin(stream_sc);
-  wire [31:0] eq_h00_word_w = h00_ram[stream_bin_w];
-  wire [31:0] eq_h01_word_w = h01_ram[stream_bin_w];
-  wire [31:0] eq_h10_word_w = h10_ram[stream_bin_w];
-  wire [31:0] eq_h11_word_w = h11_ram[stream_bin_w];
   wire [21:0] eq_inv_word_w = inv_ram[stream_bin_w];
   wire [9:0]  eq_h2_word_w  = h2_ram[stream_bin_w];
 
@@ -1147,10 +1143,19 @@ module ofdm_mimo_chan_eq (
     end
   end
 
-  // Distributed RAM reads for Alamouti derotated slot A & slot B (aligned with S1)
+  // Synchronous BRAM reads for channel matrices H00..H11 & Alamouti derotated slots (aligned with S1)
+  reg [31:0] h00_rd_s1, h01_rd_s1, h10_rd_s1, h11_rd_s1;
   reg [31:0] ya0_rd_s1, ya1_rd_s1, yb0_rd_s1, yb1_rd_s1;
+  initial begin
+    h00_rd_s1 = 32'd0; h01_rd_s1 = 32'd0; h10_rd_s1 = 32'd0; h11_rd_s1 = 32'd0;
+    ya0_rd_s1 = 32'd0; ya1_rd_s1 = 32'd0; yb0_rd_s1 = 32'd0; yb1_rd_s1 = 32'd0;
+  end
   always @(posedge clk) begin
     if (stream_active_w) begin
+      h00_rd_s1 <= h00_ram[stream_bin_w];
+      h01_rd_s1 <= h01_ram[stream_bin_w];
+      h10_rd_s1 <= h10_ram[stream_bin_w];
+      h11_rd_s1 <= h11_ram[stream_bin_w];
       ya0_rd_s1 <= yd0_a_ram[stream_sc];
       ya1_rd_s1 <= yd1_a_ram[stream_sc];
       yb0_rd_s1 <= yd0_b_ram[stream_sc];
@@ -1158,12 +1163,18 @@ module ofdm_mimo_chan_eq (
     end
   end
 
-  // Stage S1: aligned with y0/y1 BRAM and ya/yb LUTRAM outputs
+  // Stage S1: aligned with y0/y1, H00..H11, and ya/yb BRAM outputs
   reg               eq_v_s1, eq_lsig_s1;
   reg [2:0]         eq_mode_s1;
   reg [5:0]         eq_sc_s1;
-  reg signed [15:0] eq_h00i_s1, eq_h00q_s1, eq_h01i_s1, eq_h01q_s1;
-  reg signed [15:0] eq_h10i_s1, eq_h10q_s1, eq_h11i_s1, eq_h11q_s1;
+  wire signed [15:0] eq_h00i_s1 = $signed(h00_rd_s1[31:16]);
+  wire signed [15:0] eq_h00q_s1 = $signed(h00_rd_s1[15:0]);
+  wire signed [15:0] eq_h01i_s1 = $signed(h01_rd_s1[31:16]);
+  wire signed [15:0] eq_h01q_s1 = $signed(h01_rd_s1[15:0]);
+  wire signed [15:0] eq_h10i_s1 = $signed(h10_rd_s1[31:16]);
+  wire signed [15:0] eq_h10q_s1 = $signed(h10_rd_s1[15:0]);
+  wire signed [15:0] eq_h11i_s1 = $signed(h11_rd_s1[31:16]);
+  wire signed [15:0] eq_h11q_s1 = $signed(h11_rd_s1[15:0]);
   reg [5:0]         eq_sh_s1;
   reg [15:0]        eq_mant_s1;
   reg               csi_zero_s1;
@@ -1335,8 +1346,6 @@ module ofdm_mimo_chan_eq (
       stream_pending <= 1'b0; stream_mode_r <= STRM_NONE; stream_sc <= 6'd0;
       stream_bank_r <= 2'd0; stream_lsig_r <= 1'b0; stream_sfo_en_r <= 1'b0;
       eq_v_s1 <= 1'b0; eq_lsig_s1 <= 1'b0; eq_mode_s1 <= STRM_NONE; eq_sc_s1 <= 6'd0;
-      eq_h00i_s1 <= 16'sd0; eq_h00q_s1 <= 16'sd0; eq_h01i_s1 <= 16'sd0; eq_h01q_s1 <= 16'sd0;
-      eq_h10i_s1 <= 16'sd0; eq_h10q_s1 <= 16'sd0; eq_h11i_s1 <= 16'sd0; eq_h11q_s1 <= 16'sd0;
       eq_sh_s1 <= 6'd0; eq_mant_s1 <= 16'd0; csi_zero_s1 <= 1'b0; csi_clz_s1 <= 5'd0; csi_m_s1 <= 4'd8;
       eq_v_s2 <= 1'b0; eq_lsig_s2 <= 1'b0; eq_mode_s2 <= STRM_NONE; eq_sc_s2 <= 6'd0;
       eq_h00i_s2 <= 16'sd0; eq_h00q_s2 <= 16'sd0; eq_h01i_s2 <= 16'sd0; eq_h01q_s2 <= 16'sd0;
@@ -1555,10 +1564,6 @@ module ofdm_mimo_chan_eq (
       eq_lsig_s1  <= stream_lsig_r;
       eq_mode_s1  <= stream_mode_r;
       eq_sc_s1    <= stream_sc;
-      eq_h00i_s1  <= eq_h00_word_w[31:16]; eq_h00q_s1 <= eq_h00_word_w[15:0];
-      eq_h01i_s1  <= eq_h01_word_w[31:16]; eq_h01q_s1 <= eq_h01_word_w[15:0];
-      eq_h10i_s1  <= eq_h10_word_w[31:16]; eq_h10q_s1 <= eq_h10_word_w[15:0];
-      eq_h11i_s1  <= eq_h11_word_w[31:16]; eq_h11q_s1 <= eq_h11_word_w[15:0];
       eq_sh_s1    <= eq_inv_word_w[21:16];
       eq_mant_s1  <= eq_inv_word_w[15:0];
       csi_zero_s1 <= eq_h2_word_w[9];

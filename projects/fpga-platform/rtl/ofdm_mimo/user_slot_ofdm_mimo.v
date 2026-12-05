@@ -147,7 +147,8 @@ module user_slot_ofdm_mimo (
   wire        pre_ltf_ovf_w, pre1_ltf_ovf_w;
   wire        he_rlsig_flag_w;
   reg  [15:0] last_lts_score_reg;
-  wire [31:0] ofdm_stf_cnt_w, ofdm_lts_cnt_w, ala_lts_cnt_w, ofdm_he_cnt_w;
+  wire [31:0] ofdm_stf_cnt_w, ofdm_lts_cnt_w, ofdm_he_cnt_w;
+  wire [31:0] ala_lts_cnt_w = (lclk_mimo_mode == MODE_ALAMOUTI) ? ofdm_lts_cnt_w : 32'd0;
   reg  signed [19:0] last_cfo_reg;
   wire [31:0] ofdm_out_smp_cnt_w;
 
@@ -164,8 +165,6 @@ module user_slot_ofdm_mimo (
 
   wire signed [11:0] dc_out_i0, dc_out_q0, dc_est_i0, dc_est_q0;
   wire signed [11:0] dc_out_i1, dc_out_q1, dc_est_i1, dc_est_q1;
-
-  wire [31:0] lts_cnt_mux_w = (lclk_mimo_mode == MODE_ALAMOUTI) ? ala_lts_cnt_w : ofdm_lts_cnt_w;
 
   // Instance name MUST remain u_csr to match user_slot_cdc.xdc
   ofdm_mimo_csr u_csr (
@@ -246,7 +245,7 @@ module user_slot_ofdm_mimo (
     .lclk_pre_ltf_ovf       (pre_ltf_ovf_w || pre1_ltf_ovf_w),
     .lclk_last_lts_score    (last_lts_score_reg),
     .lclk_ofdm_stf_cnt      (ofdm_stf_cnt_w),
-    .lclk_ofdm_lts_cnt      (lts_cnt_mux_w),
+    .lclk_ofdm_lts_cnt      (ofdm_lts_cnt_w),
     .lclk_ofdm_he_cnt       (ofdm_he_cnt_w),
     .lclk_last_cfo_bam20    (last_cfo_reg),
     .lclk_ofdm_out_smp_cnt  (ofdm_out_smp_cnt_w),
@@ -488,13 +487,10 @@ module user_slot_ofdm_mimo (
 
   wire               stf_det_pulse_w, he_rlsig_pulse_w;
   wire signed [27:0] stf_corr_re_w, stf_corr_im_w;
-  wire               lts_det_pulse_w, ala_lts_det_pulse_w;
-  wire        [15:0] lts_peak_score_w, ala_lts_peak_score_w;
-  wire signed [27:0] fine_corr_re_w, fine_corr_im_w;
-  wire signed [27:0] ala_fine_corr_re_w, ala_fine_corr_im_w;
-  wire        [9:0]  lts_lookback_to_t1_w, ala_lookback_to_t1_w;
-
-  wire lts_pulse_any_w = (mimo_mode_r == MODE_ALAMOUTI) ? ala_lts_det_pulse_w : lts_det_pulse_w;
+  wire               lts_pulse_any_w;
+  wire        [15:0] lts_score_any_w;
+  wire signed [27:0] fine_vec_x_w, fine_vec_y_w;
+  wire        [9:0]  lts_lookback_any_w;
 
   ofdm_stf_sync #(.LAG_STF(16), .LAG_RLSIG(80)) u_stf_sync (
     .clk              (l_clk),
@@ -613,48 +609,30 @@ module user_slot_ofdm_mimo (
   wire signed [11:0] raw1_aligned_i_w    = raw1_dly_i[COARSE_ROT_LAT-1];
   wire signed [11:0] raw1_aligned_q_w    = raw1_dly_q[COARSE_ROT_LAT-1];
 
-  // Standard 64-lag LTS twin-peak correlator (active for SISO / 1x2 MRC)
-  ofdm_lts_corr u_lts_corr (
-    .clk                (l_clk),
-    .rst                (l_rst_lts_r),
-    .stat_clear         (stat_clr_ofdm_r),
-    .en                 (ofdm_mon_en_r && (mimo_mode_r != MODE_ALAMOUTI)),
-    .in_valid           (sync_rot_out_valid_w),
-    .in_i               (sync_rot_out_i_w),
-    .in_q               (sync_rot_out_q_w),
-    .lts_det_pulse      (lts_det_pulse_w),
-    .lts_peak_score     (lts_peak_score_w),
-    .fine_corr_re       (fine_corr_re_w),
-    .fine_corr_im       (fine_corr_im_w),
-    .lts_lookback_to_t1 (lts_lookback_to_t1_w),
-    .lts_det_cnt        (ofdm_lts_cnt_w)
-  );
-
-  // Compact 80-lag joint ch0+ch1 Alamouti [L,L; L,-L] LTF sync (active for mimo_mode==2'b10)
+  // Unified mode-aware LTF sync + fine CFO correlator (SISO 64-lag, 1x2 MRC 64-lag, 2x2 Alamouti 80-lag)
   ofdm_mimo_alamouti_ltf u_alamouti_ltf (
     .clk                (l_clk),
     .rst                (l_rst_lts_r),
     .stat_clear         (stat_clr_ofdm_r),
-    .en                 (ofdm_mon_en_r && (mimo_mode_r == MODE_ALAMOUTI)),
+    .en                 (ofdm_mon_en_r),
+    .mimo_mode          (mimo_mode_r),
     .stf_active         (stf_active_w),
     .in_valid           (sync_rot_out_valid_w),
-    .in0_i              (ch0_rot_i_w),
-    .in0_q              (ch0_rot_q_w),
-    .in1_i              (ch1_rot_i_w),
-    .in1_q              (ch1_rot_q_w),
-    .lts_det_pulse      (ala_lts_det_pulse_w),
-    .lts_peak_score     (ala_lts_peak_score_w),
-    .fine_corr_re       (ala_fine_corr_re_w),
-    .fine_corr_im       (ala_fine_corr_im_w),
-    .lts_lookback_to_t1 (ala_lookback_to_t1_w),
-    .lts_det_cnt        (ala_lts_cnt_w)
+    .in0_i              ((mimo_mode_r == MODE_SISO) ? sync_rot_out_i_w : ch0_rot_i_w),
+    .in0_q              ((mimo_mode_r == MODE_SISO) ? sync_rot_out_q_w : ch0_rot_q_w),
+    .in1_i              ((mimo_mode_r == MODE_SISO) ? 12'sd0           : ch1_rot_i_w),
+    .in1_q              ((mimo_mode_r == MODE_SISO) ? 12'sd0           : ch1_rot_q_w),
+    .lts_det_pulse      (lts_pulse_any_w),
+    .lts_peak_score     (lts_score_any_w),
+    .fine_corr_re       (fine_vec_x_w),
+    .fine_corr_im       (fine_vec_y_w),
+    .lts_lookback_to_t1 (lts_lookback_any_w),
+    .lts_det_cnt        (ofdm_lts_cnt_w)
   );
 
   // Fine CORDIC: 30-cycle iterative vectoring
   wire               fine_vec_out_valid_w;
   wire signed [19:0] fine_ang_bam20_w;
-  wire signed [27:0] fine_vec_x_w = (mimo_mode_r == MODE_ALAMOUTI) ? ala_fine_corr_re_w : fine_corr_re_w;
-  wire signed [27:0] fine_vec_y_w = (mimo_mode_r == MODE_ALAMOUTI) ? ala_fine_corr_im_w : fine_corr_im_w;
 
   ofdm_cordic20 #(.VEC_ITERATIVE(1)) u_fine_cordic (
     .clk             (l_clk),
@@ -683,8 +661,6 @@ module user_slot_ofdm_mimo (
   reg        [9:0]  lookback_adj_reg;
   reg        [1:0]  mimo_mode_latched_r;
 
-  wire [15:0] lts_score_any_w    = (mimo_mode_r == MODE_ALAMOUTI) ? ala_lts_peak_score_w : lts_peak_score_w;
-  wire [9:0]  lts_lookback_any_w = (mimo_mode_r == MODE_ALAMOUTI) ? ala_lookback_to_t1_w : lts_lookback_to_t1_w;
 
   always @(posedge l_clk) begin
     if (l_rst_top_r) begin
@@ -977,9 +953,13 @@ module user_slot_ofdm_mimo (
     .pwr_avg(tx_pwr_avg_w)
   );
 
-  // Telemetry accumulators
+  // Telemetry accumulators (lossless 2-cycle pairwise peak tracker for 250 MHz rx_clk closure)
   reg        clr_mon_d1, tx_mon_vld_d1, tx_clip_d1, tx_mon_vld_d2, tx_clip_d2;
   reg [15:0] tx_mag_i_d1, tx_mag_q_d1, tx_mag_i_d2, tx_mag_q_d2;
+  reg        peak_phase_r;
+  reg [15:0] rx_pair_a_i_r, rx_pair_a_q_r, tx_pair_a_i_r, tx_pair_a_q_r;
+  reg [15:0] rx_pair_max_i_r, rx_pair_max_q_r, tx_pair_max_i_r, tx_pair_max_q_r;
+  reg        rx_peak_cmp_i_r, rx_peak_cmp_q_r, tx_peak_cmp_i_r, tx_peak_cmp_q_r;
 
   always @(posedge l_clk) begin
     tx_mag_i_d1 <= tx_cfr_mag_i_w; tx_mag_q_d1 <= tx_cfr_mag_q_w;
@@ -990,11 +970,22 @@ module user_slot_ofdm_mimo (
 
   wire rx_clip_hit_d2 = (rx_mon_vld_i_d2 && (rx_abs_i_d2 > {1'b0, lclk_rx_clip_thresh})) ||
                         (rx_mon_vld_q_d2 && (rx_abs_q_d2 > {1'b0, lclk_rx_clip_thresh}));
+  wire [15:0] rx_peak_cand_i_w = rx_mon_vld_i_d2 ? {3'd0, rx_abs_i_d2} : 16'd0;
+  wire [15:0] rx_peak_cand_q_w = rx_mon_vld_q_d2 ? {3'd0, rx_abs_q_d2} : 16'd0;
+  wire [15:0] tx_peak_cand_i_w = tx_mon_vld_d2   ? tx_mag_i_d2          : 16'd0;
+  wire [15:0] tx_peak_cand_q_w = tx_mon_vld_d2   ? tx_mag_q_d2          : 16'd0;
 
   always @(posedge l_clk) begin
     if (l_rst) begin
       clr_mon_d1 <= 1'b0; tx_mon_vld_d1 <= 1'b0; tx_clip_d1 <= 1'b0;
       tx_mon_vld_d2 <= 1'b0; tx_clip_d2 <= 1'b0;
+      peak_phase_r <= 1'b0;
+      rx_pair_a_i_r <= 16'd0; rx_pair_a_q_r <= 16'd0;
+      tx_pair_a_i_r <= 16'd0; tx_pair_a_q_r <= 16'd0;
+      rx_pair_max_i_r <= 16'd0; rx_pair_max_q_r <= 16'd0;
+      tx_pair_max_i_r <= 16'd0; tx_pair_max_q_r <= 16'd0;
+      rx_peak_cmp_i_r <= 1'b0; rx_peak_cmp_q_r <= 1'b0;
+      tx_peak_cmp_i_r <= 1'b0; tx_peak_cmp_q_r <= 1'b0;
       rx_peak_i_reg <= 16'd0; rx_peak_q_reg <= 16'd0; rx_clip_cnt_reg <= 32'd0;
       tx_peak_i_reg <= 16'd0; tx_peak_q_reg <= 16'd0; tx_clip_cnt_reg <= 32'd0;
       rx_sample_cnt_reg <= 32'd0; tx_sample_cnt_reg <= 32'd0;
@@ -1006,14 +997,37 @@ module user_slot_ofdm_mimo (
       if (tx_cfr_valid_w)  tx_sample_cnt_reg <= tx_sample_cnt_reg + 32'd1;
 
       if (clr_mon_d1) begin
+        peak_phase_r <= 1'b0;
+        rx_pair_a_i_r <= 16'd0; rx_pair_a_q_r <= 16'd0;
+        tx_pair_a_i_r <= 16'd0; tx_pair_a_q_r <= 16'd0;
+        rx_pair_max_i_r <= 16'd0; rx_pair_max_q_r <= 16'd0;
+        tx_pair_max_i_r <= 16'd0; tx_pair_max_q_r <= 16'd0;
+        rx_peak_cmp_i_r <= 1'b0; rx_peak_cmp_q_r <= 1'b0;
+        tx_peak_cmp_i_r <= 1'b0; tx_peak_cmp_q_r <= 1'b0;
         rx_peak_i_reg <= 16'd0; rx_peak_q_reg <= 16'd0; rx_clip_cnt_reg <= 32'd0;
         tx_peak_i_reg <= 16'd0; tx_peak_q_reg <= 16'd0; tx_clip_cnt_reg <= 32'd0;
       end else begin
-        if (rx_mon_vld_i_d2 && ({3'd0, rx_abs_i_d2} > rx_peak_i_reg)) rx_peak_i_reg <= {3'd0, rx_abs_i_d2};
-        if (rx_mon_vld_q_d2 && ({3'd0, rx_abs_q_d2} > rx_peak_q_reg)) rx_peak_q_reg <= {3'd0, rx_abs_q_d2};
+        peak_phase_r <= ~peak_phase_r;
+        if (!peak_phase_r) begin
+          rx_pair_a_i_r   <= rx_peak_cand_i_w;
+          rx_pair_a_q_r   <= rx_peak_cand_q_w;
+          tx_pair_a_i_r   <= tx_peak_cand_i_w;
+          tx_pair_a_q_r   <= tx_peak_cand_q_w;
+          rx_peak_cmp_i_r <= (rx_pair_max_i_r > rx_peak_i_reg);
+          rx_peak_cmp_q_r <= (rx_pair_max_q_r > rx_peak_q_reg);
+          tx_peak_cmp_i_r <= (tx_pair_max_i_r > tx_peak_i_reg);
+          tx_peak_cmp_q_r <= (tx_pair_max_q_r > tx_peak_q_reg);
+        end else begin
+          rx_pair_max_i_r <= (rx_peak_cand_i_w > rx_pair_a_i_r) ? rx_peak_cand_i_w : rx_pair_a_i_r;
+          rx_pair_max_q_r <= (rx_peak_cand_q_w > rx_pair_a_q_r) ? rx_peak_cand_q_w : rx_pair_a_q_r;
+          tx_pair_max_i_r <= (tx_peak_cand_i_w > tx_pair_a_i_r) ? tx_peak_cand_i_w : tx_pair_a_i_r;
+          tx_pair_max_q_r <= (tx_peak_cand_q_w > tx_pair_a_q_r) ? tx_peak_cand_q_w : tx_pair_a_q_r;
+          if (rx_peak_cmp_i_r) rx_peak_i_reg <= rx_pair_max_i_r;
+          if (rx_peak_cmp_q_r) rx_peak_q_reg <= rx_pair_max_q_r;
+          if (tx_peak_cmp_i_r) tx_peak_i_reg <= tx_pair_max_i_r;
+          if (tx_peak_cmp_q_r) tx_peak_q_reg <= tx_pair_max_q_r;
+        end
         if (rx_clip_hit_d2 && (rx_clip_cnt_reg != 32'hFFFFFFFF)) rx_clip_cnt_reg <= rx_clip_cnt_reg + 32'd1;
-        if (tx_mon_vld_d2 && (tx_mag_i_d2 > tx_peak_i_reg)) tx_peak_i_reg <= tx_mag_i_d2;
-        if (tx_mon_vld_d2 && (tx_mag_q_d2 > tx_peak_q_reg)) tx_peak_q_reg <= tx_mag_q_d2;
         if (tx_clip_d2 && (tx_clip_cnt_reg != 32'hFFFFFFFF)) tx_clip_cnt_reg <= tx_clip_cnt_reg + 32'd1;
       end
     end
@@ -1028,6 +1042,7 @@ module ofdm_mimo_alamouti_ltf (
   input  wire               rst,
   input  wire               stat_clear,
   input  wire               en,
+  input  wire        [1:0]  mimo_mode,
   input  wire               stf_active,
   input  wire               in_valid,
   input  wire signed [11:0] in0_i,
@@ -1045,23 +1060,32 @@ module ofdm_mimo_alamouti_ltf (
   localparam [63:0] LTF_SIGN_I = 64'h79DB9826C833B73D;
   localparam [63:0] LTF_SIGN_Q = 64'hCF7B03E1F07E4219;
 
-  reg en_r, stat_clear_r, ctrl_rst_r;
+  reg       en_r, stat_clear_r, ctrl_rst_r;
+  reg [1:0] mode_r;
   always @(posedge clk) begin
     if (rst) begin
-      en_r <= 1'b0; stat_clear_r <= 1'b0; ctrl_rst_r <= 1'b1;
+      en_r <= 1'b0; stat_clear_r <= 1'b0; mode_r <= 2'b00; ctrl_rst_r <= 1'b1;
     end else begin
-      en_r <= en; stat_clear_r <= stat_clear; ctrl_rst_r <= !en;
+      en_r <= en; stat_clear_r <= stat_clear; mode_r <= mimo_mode;
+      ctrl_rst_r <= !en || (mode_r != mimo_mode);
     end
   end
 
+  wire is_siso_r = (mode_r == 2'b00);
+  wire is_ala_r  = (mode_r == 2'b10);
   wire v_in = en_r & in_valid;
 
-  // Dynamic 2-bit AGC shift updated during STF plateau
-  wire [11:0] a0i = in0_i[11] ? (~in0_i + 12'd1) : in0_i;
-  wire [11:0] a0q = in0_q[11] ? (~in0_q + 12'd1) : in0_q;
-  wire [11:0] a1i = in1_i[11] ? (~in1_i + 12'd1) : in1_i;
-  wire [11:0] a1q = in1_q[11] ? (~in1_q + 12'd1) : in1_q;
-  wire [11:0] pk_cur_w = ((a0i > a0q) ? a0i : a0q) | ((a1i > a1q) ? a1i : a1q);
+  wire signed [11:0] eff1_i = is_siso_r ? 12'sd0 : in1_i;
+  wire signed [11:0] eff1_q = is_siso_r ? 12'sd0 : in1_q;
+
+  // Dynamic 4-bit AGC shift updated during STF plateau
+  wire [11:0] a0i = in0_i[11]  ? (~in0_i + 12'd1)  : in0_i;
+  wire [11:0] a0q = in0_q[11]  ? (~in0_q + 12'd1)  : in0_q;
+  wire [11:0] a1i = eff1_i[11] ? (~eff1_i + 12'd1) : eff1_i;
+  wire [11:0] a1q = eff1_q[11] ? (~eff1_q + 12'd1) : eff1_q;
+  wire [11:0] a0_max_w = (a0i > a0q) ? a0i : a0q;
+  wire [11:0] a1_max_w = (a1i > a1q) ? a1i : a1q;
+  wire [11:0] pk_cur_w = (a0_max_w > a1_max_w) ? a0_max_w : a1_max_w;
 
   reg [11:0] stf_pk_r;
   reg        stf_act_d1;
@@ -1079,10 +1103,14 @@ module ofdm_mimo_alamouti_ltf (
     end
   end
 
-  wire [3:0] agc_sh_w = (stf_pk_r < 12'd128)  ? 4'd4 :
+  wire [3:0] agc_sh_w = (stf_pk_r < 12'd8)    ? 4'd0 :
+                        (stf_pk_r < 12'd16)   ? 4'd1 :
+                        (stf_pk_r < 12'd32)   ? 4'd2 :
+                        (stf_pk_r < 12'd64)   ? 4'd3 :
+                        (stf_pk_r < 12'd128)  ? 4'd4 :
                         (stf_pk_r < 12'd256)  ? 4'd5 :
                         (stf_pk_r < 12'd512)  ? 4'd6 :
-                        (stf_pk_r < 12'd1024) ? 4'd7 : 4'd8; // shift right by 4..8 -> signed 4-bit
+                        (stf_pk_r < 12'd1024) ? 4'd7 : 4'd8; // shift right by 0..8 -> signed 4-bit
 
   function signed [3:0] slice_sat4;
     input signed [11:0] v;
@@ -1114,10 +1142,10 @@ module ofdm_mimo_alamouti_ltf (
   reg signed [11:0] cur0_i_s0, cur0_q_s0, del0_i_s0, del0_q_s0;
   reg signed [11:0] cur1_i_s0, cur1_q_s0, del1_i_s0, del1_q_s0;
 
-  wire signed [3:0] in0_q4i_w = slice_sat4(in0_i, agc_sh_w);
-  wire signed [3:0] in0_q4q_w = slice_sat4(in0_q, agc_sh_w);
-  wire signed [3:0] in1_q4i_w = slice_sat4(in1_i, agc_sh_w);
-  wire signed [3:0] in1_q4q_w = slice_sat4(in1_q, agc_sh_w);
+  wire signed [3:0] in0_q4i_w = slice_sat4(in0_i,  agc_sh_w);
+  wire signed [3:0] in0_q4q_w = slice_sat4(in0_q,  agc_sh_w);
+  wire signed [3:0] in1_q4i_w = slice_sat4(eff1_i, agc_sh_w);
+  wire signed [3:0] in1_q4q_w = slice_sat4(eff1_q, agc_sh_w);
 
   integer si;
   always @(posedge clk) begin
@@ -1139,13 +1167,13 @@ module ofdm_mimo_alamouti_ltf (
       cur1_q4i_s0 <= in1_q4i_w; cur1_q4q_s0 <= in1_q4q_w;
       cur0_i_s0   <= in0_i;     cur0_q_s0   <= in0_q;
       del0_i_s0   <= d0i_sr[0]; del0_q_s0   <= d0q_sr[0];
-      cur1_i_s0   <= in1_i;     cur1_q_s0   <= in1_q;
+      cur1_i_s0   <= eff1_i;    cur1_q_s0   <= eff1_q;
       del1_i_s0   <= d1i_sr[0]; del1_q_s0   <= d1q_sr[0];
 
       q0i_sr[63] <= in0_q4i_w; q0q_sr[63] <= in0_q4q_w;
       q1i_sr[63] <= in1_q4i_w; q1q_sr[63] <= in1_q4q_w;
       d0i_sr[63] <= in0_i;     d0q_sr[63] <= in0_q;
-      d1i_sr[63] <= in1_i;     d1q_sr[63] <= in1_q;
+      d1i_sr[63] <= eff1_i;    d1q_sr[63] <= eff1_q;
       for (si = 0; si < 63; si = si + 1) begin
         q0i_sr[si] <= q0i_sr[si + 1]; q0q_sr[si] <= q0q_sr[si + 1];
         q1i_sr[si] <= q1i_sr[si + 1]; q1q_sr[si] <= q1q_sr[si + 1];
@@ -1162,10 +1190,10 @@ module ofdm_mimo_alamouti_ltf (
     end else begin
       v_s0 <= v_in;
       if (v_in) begin
-        t1_id_s0   <= in_smp_cnt - 10'd143;
+        t1_id_s0   <= in_smp_cnt - (is_ala_r ? 10'd143 : 10'd127);
         rdy_s0     <= rdy_144;
         in_smp_cnt <= in_smp_cnt + 10'd1;
-        if (warmup_cnt >= 8'd143) rdy_144 <= 1'b1;
+        if (warmup_cnt >= (is_ala_r ? 8'd143 : 8'd127)) rdy_144 <= 1'b1;
         else warmup_cnt <= warmup_cnt + 8'd1;
       end
     end
@@ -1252,22 +1280,23 @@ module ofdm_mimo_alamouti_ltf (
     end
   end
 
-  // Parallel 64-sample running energy (e0+e1) & 16-sample running fine-CFO
+  // Parallel 64-sample running energy (e0+e1) & mode-aware (16 or 64) running fine-CFO
   (* ram_style = "distributed" *) reg [9:0]         e64_mem  [0:63];
-  (* ram_style = "distributed" *) reg signed [25:0] fre_mem  [0:15];
-  (* ram_style = "distributed" *) reg signed [25:0] fim_mem  [0:15];
+  (* ram_style = "distributed" *) reg signed [25:0] fre_mem  [0:63];
+  (* ram_style = "distributed" *) reg signed [25:0] fim_mem  [0:63];
 
   reg [5:0]  ewin_ptr;
   reg        ewin_full;
-  reg [3:0]  fwin_ptr;
+  reg [5:0]  fwin_ptr;
   reg        fwin_full;
+  wire [5:0] fwin_max_w = is_ala_r ? 6'd15 : 6'd63;
   reg [9:0]  new_e_s2, old_e_s2;
   reg signed [10:0] dif_e_s3;
   reg [15:0] e64_s4, e64_s5, e64_s6, e64_s7, e64_s8;
 
   reg signed [25:0] fp_re_s2, fp_im_s2, new_fre_s3, old_fre_s3, new_fim_s3, old_fim_s3;
   reg signed [26:0] dif_fre_s4, dif_fim_s4;
-  reg signed [29:0] fine16_re_s5, fine16_im_s5;
+  reg signed [31:0] fine16_re_s5, fine16_im_s5;
   reg signed [27:0] fine_re_dly [0:3];
   reg signed [27:0] fine_im_dly [0:3];
 
@@ -1291,12 +1320,16 @@ module ofdm_mimo_alamouti_ltf (
       fim_mem[fwin_ptr] <= fp_im_s2;
     end
     if (v_s3) begin
-      dif_e_s3   <= $signed({1'b0, new_e_s2}) - $signed({1'b0, old_e_s2}); // actually s3 aligned
+      dif_e_s3   <= $signed({1'b0, new_e_s2}) - $signed({1'b0, old_e_s2});
       dif_fre_s4 <= {new_fre_s3[25], new_fre_s3} - {old_fre_s3[25], old_fre_s3};
       dif_fim_s4 <= {new_fim_s3[25], new_fim_s3} - {old_fim_s3[25], old_fim_s3};
     end
     if (v_s4) begin e64_s5 <= e64_s4; end
-    if (v_s5) begin e64_s6 <= e64_s5; fine_re_dly[0] <= fine16_re_s5[29:2]; fine_im_dly[0] <= fine16_im_s5[29:2]; end
+    if (v_s5) begin
+      e64_s6         <= e64_s5;
+      fine_re_dly[0] <= is_ala_r ? fine16_re_s5[29:2] : fine16_re_s5[31:4];
+      fine_im_dly[0] <= is_ala_r ? fine16_im_s5[29:2] : fine16_im_s5[31:4];
+    end
     if (v_s6) begin e64_s7 <= e64_s6; fine_re_dly[1] <= fine_re_dly[0]; fine_im_dly[1] <= fine_im_dly[0]; end
     if (v_s7) begin e64_s8 <= e64_s7; fine_re_dly[2] <= fine_re_dly[1]; fine_im_dly[2] <= fine_im_dly[1]; end
   end
@@ -1312,23 +1345,23 @@ module ofdm_mimo_alamouti_ltf (
       v_s1 <= 1'b0; v_s2 <= 1'b0; v_s3 <= 1'b0; v_s4 <= 1'b0;
       v_s5 <= 1'b0; v_s6 <= 1'b0; v_s7 <= 1'b0; v_s8 <= 1'b0; v_s9 <= 1'b0;
       ewin_ptr <= 6'd0; ewin_full <= 1'b0;
-      fwin_ptr <= 4'd0; fwin_full <= 1'b0;
-      e64_s4 <= 16'd0; fine16_re_s5 <= 30'sd0; fine16_im_s5 <= 30'sd0;
+      fwin_ptr <= 6'd0; fwin_full <= 1'b0;
+      e64_s4 <= 16'd0; fine16_re_s5 <= 32'sd0; fine16_im_s5 <= 32'sd0;
     end else begin
       v_s1 <= v_s0; v_s2 <= v_s1; v_s3 <= v_s2; v_s4 <= v_s3;
       v_s5 <= v_s4; v_s6 <= v_s5; v_s7 <= v_s6; v_s8 <= v_s7; v_s9 <= v_s8;
       if (v_s2) begin
         if (ewin_ptr == 6'd63) begin ewin_ptr <= 6'd0; ewin_full <= 1'b1; end
         else ewin_ptr <= ewin_ptr + 6'd1;
-        if (fwin_ptr == 4'd15) begin fwin_ptr <= 4'd0; fwin_full <= 1'b1; end
-        else fwin_ptr <= fwin_ptr + 4'd1;
+        if (fwin_ptr >= fwin_max_w) begin fwin_ptr <= 6'd0; fwin_full <= 1'b1; end
+        else fwin_ptr <= fwin_ptr + 6'd1;
       end
       if (v_s3) begin
         e64_s4 <= $unsigned($signed({1'b0, e64_s4}) + {{6{dif_e_s3[10]}}, dif_e_s3});
       end
       if (v_s4) begin
-        fine16_re_s5 <= fine16_re_s5 + {{3{dif_fre_s4[26]}}, dif_fre_s4};
-        fine16_im_s5 <= fine16_im_s5 + {{3{dif_fim_s4[26]}}, dif_fim_s4};
+        fine16_re_s5 <= fine16_re_s5 + {{5{dif_fre_s4[26]}}, dif_fre_s4};
+        fine16_im_s5 <= fine16_im_s5 + {{5{dif_fim_s4[26]}}, dif_fim_s4};
       end
     end
   end
@@ -1389,12 +1422,13 @@ module ofdm_mimo_alamouti_ltf (
     end
   end
 
-  // Stage 9: 80-sample circular delay RAM for {X, E, fine_re, fine_im}
+  // Stage 9: mode-aware circular delay RAM (80-lag Alamouti / 64-lag SISO & MRC)
   (* ram_style = "block" *) reg [95:0] lag80_ram [0:127];
   reg [6:0]  lag_wr_ptr;
   reg [95:0] lag_prev_r;
   initial lag_prev_r = 96'd0;
-  wire [6:0] lag_rd_pre_ptr = v_s9 ? (lag_wr_ptr - 7'd79) : (lag_wr_ptr - 7'd80);
+  wire [6:0] lag_off_pre_w  = is_ala_r ? (v_s9 ? 7'd79 : 7'd80) : (v_s9 ? 7'd63 : 7'd64);
+  wire [6:0] lag_rd_pre_ptr = lag_wr_ptr - lag_off_pre_w;
 
   reg        v_s10, pair_ok_s10;
   reg [24:0] pair_num_s10;
@@ -1402,8 +1436,11 @@ module ofdm_mimo_alamouti_ltf (
   reg signed [27:0] pair_fre_s10, pair_fim_s10;
   reg [9:0]  t1_id_s10;
 
-  wire [24:0] pair_num_w = {1'b0, x_mag2_s9} + {1'b0, lag_prev_r[95:72]};
-  wire [16:0] pair_den_w = {1'b0, e64_acc_s8} + {1'b0, lag_prev_r[71:56]};
+  wire [24:0] pair_num_w  = {1'b0, x_mag2_s9} + {1'b0, lag_prev_r[95:72]};
+  wire [16:0] pair_den_w  = {1'b0, e64_acc_s8} + {1'b0, lag_prev_r[71:56]};
+  wire        cur_pk_ok_w = ({3'd0, x_mag2_s9} >= ({7'd0, e64_acc_s8, 4'd0} + {8'd0, e64_acc_s8, 3'd0}));
+  wire        prv_pk_ok_w = ({3'd0, lag_prev_r[95:72]} >= ({7'd0, lag_prev_r[71:56], 4'd0} + {8'd0, lag_prev_r[71:56], 3'd0}));
+  wire        ala_pk_ok_w = ({3'd0, pair_num_w} >= {6'd0, pair_den_w, 5'd0});
 
   always @(posedge clk) begin
     if (v_s8) begin
@@ -1413,21 +1450,24 @@ module ofdm_mimo_alamouti_ltf (
       lag80_ram[lag_wr_ptr] <= {x_mag2_s9, e64_acc_s8, fine_re_s9, fine_im_s9};
       pair_num_s10 <= pair_num_w;
       pair_den_s10 <= pair_den_w;
-      pair_fre_s10 <= fine_re_s9 + $signed(lag_prev_r[55:28]);
-      pair_fim_s10 <= fine_im_s9 + $signed(lag_prev_r[27:0]);
+      pair_fre_s10 <= is_ala_r ? (fine_re_s9 + $signed(lag_prev_r[55:28])) : fine_re_s9;
+      pair_fim_s10 <= is_ala_r ? (fine_im_s9 + $signed(lag_prev_r[27:0]))  : fine_im_s9;
       t1_id_s10    <= t1_id_pipe[8];
-      pair_ok_s10  <= rdy_pipe[8] && (pair_den_w > 17'd64) && ({3'd0, pair_num_w} >= {6'd0, pair_den_w, 5'd0});
+      pair_ok_s10  <= rdy_pipe[8] && (pair_den_w > 17'd64) &&
+                      (is_ala_r ? ala_pk_ok_w : (cur_pk_ok_w && prv_pk_ok_w));
     end
   end
 
-  // Stage 10..11: 96-sample argmax window (cross-multiply avoids divider)
-  localparam [1:0] ST_IDLE  = 2'd0;
-  localparam [1:0] ST_TRACK = 2'd1;
-  localparam [1:0] ST_EMIT  = 2'd2;
-  localparam [1:0] ST_COOL  = 2'd3;
+  // Stage 10..13: 96-sample argmax window with single-DSP 23x17 cross-multiply & 3-cycle settle
+  localparam [2:0] ST_IDLE   = 3'd0;
+  localparam [2:0] ST_TRACK  = 3'd1;
+  localparam [2:0] ST_SETTLE = 3'd2;
+  localparam [2:0] ST_EMIT   = 3'd3;
+  localparam [2:0] ST_COOL   = 3'd4;
 
-  reg [1:0]  det_state;
+  reg [2:0]  det_state;
   reg [6:0]  win_cnt;
+  reg [1:0]  settle_cnt;
   reg [7:0]  cool_cnt;
   reg [24:0] best_num_r;
   reg [16:0] best_den_r;
@@ -1435,25 +1475,30 @@ module ofdm_mimo_alamouti_ltf (
   reg [9:0]  best_t1_id_r;
   reg        lts_cnt_sat_r;
 
-  // Cross-multiply comparison registered over 1 cycle during ST_TRACK
-  reg        cmp_v_r;
-  reg [24:0] cmp_num_r;
-  reg [16:0] cmp_den_r;
-  reg signed [27:0] cmp_fre_r, cmp_fim_r;
-  reg [9:0]  cmp_t1_id_r;
-  (* use_dsp = "yes" *) reg [41:0] lhs_prod_r, rhs_prod_r;
+  wire [6:0] win_max_w = 7'd95;
+
+  // Cross-multiply comparison pipelined across 3 cycles: DSP (23x17) -> cmp_win -> best_*
+  reg        cmp_v_r, cmp_win_r, take_meta_a_r, take_meta_b_r;
+  reg [24:0] cmp_num_r, cmp_num_d1_r;
+  reg [16:0] cmp_den_r, cmp_den_d1_r;
+  reg signed [27:0] cmp_fre_r, cmp_fim_r, cmp_fre_d1_r, cmp_fim_d1_r;
+  reg [9:0]  cmp_t1_id_r, cmp_t1_id_d1_r;
+  (* use_dsp = "yes" *) reg [39:0] lhs_prod_r, rhs_prod_r;
 
   wire [9:0] in_smp_cnt_next = in_smp_cnt + (v_in ? 10'd1 : 10'd0);
 
   always @(posedge clk) begin
     if (rst) begin
       lag_wr_ptr <= 7'd0; v_s10 <= 1'b0; det_state <= ST_IDLE;
-      win_cnt <= 7'd0; cool_cnt <= 8'd0;
+      win_cnt <= 7'd0; settle_cnt <= 2'd0; cool_cnt <= 8'd0;
       best_num_r <= 25'd0; best_den_r <= 17'd1;
       best_fre_r <= 28'sd0; best_fim_r <= 28'sd0; best_t1_id_r <= 10'd0;
-      cmp_v_r <= 1'b0; cmp_num_r <= 25'd0; cmp_den_r <= 17'd1;
+      cmp_v_r <= 1'b0; cmp_win_r <= 1'b0; take_meta_a_r <= 1'b0; take_meta_b_r <= 1'b0;
+      cmp_num_r <= 25'd0; cmp_den_r <= 17'd1;
       cmp_fre_r <= 28'sd0; cmp_fim_r <= 28'sd0; cmp_t1_id_r <= 10'd0;
-      lhs_prod_r <= 42'd0; rhs_prod_r <= 42'd0;
+      cmp_num_d1_r <= 25'd0; cmp_den_d1_r <= 17'd1;
+      cmp_fre_d1_r <= 28'sd0; cmp_fim_d1_r <= 28'sd0; cmp_t1_id_d1_r <= 10'd0;
+      lhs_prod_r <= 40'd0; rhs_prod_r <= 40'd0;
       lts_det_pulse <= 1'b0; lts_peak_score <= 16'd0;
       fine_corr_re <= 28'sd0; fine_corr_im <= 28'sd0;
       lts_lookback_to_t1 <= 10'd0; lts_det_cnt <= 32'd0; lts_cnt_sat_r <= 1'b0;
@@ -1468,18 +1513,32 @@ module ofdm_mimo_alamouti_ltf (
 
       if (ctrl_rst_r) begin
         lag_wr_ptr <= 7'd0; v_s10 <= 1'b0; det_state <= ST_IDLE;
-        win_cnt <= 7'd0; cool_cnt <= 8'd0; cmp_v_r <= 1'b0;
+        win_cnt <= 7'd0; settle_cnt <= 2'd0; cool_cnt <= 8'd0;
+        cmp_v_r <= 1'b0; cmp_win_r <= 1'b0; take_meta_a_r <= 1'b0; take_meta_b_r <= 1'b0;
       end else begin
         v_s10 <= v_s9;
         if (v_s9) lag_wr_ptr <= lag_wr_ptr + 7'd1;
 
-        cmp_v_r <= 1'b0;
-        if (cmp_v_r && (lhs_prod_r > rhs_prod_r)) begin
-          best_num_r   <= cmp_num_r;
-          best_den_r   <= cmp_den_r;
-          best_fre_r   <= cmp_fre_r;
-          best_fim_r   <= cmp_fim_r;
-          best_t1_id_r <= cmp_t1_id_r;
+        cmp_v_r       <= 1'b0;
+        cmp_win_r     <= cmp_v_r && (lhs_prod_r > rhs_prod_r);
+        take_meta_a_r <= cmp_v_r && (lhs_prod_r > rhs_prod_r);
+        take_meta_b_r <= cmp_v_r && (lhs_prod_r > rhs_prod_r);
+        cmp_num_d1_r  <= cmp_num_r;
+        cmp_den_d1_r  <= cmp_den_r;
+        cmp_fre_d1_r  <= cmp_fre_r;
+        cmp_fim_d1_r  <= cmp_fim_r;
+        cmp_t1_id_d1_r <= cmp_t1_id_r;
+
+        if (cmp_win_r) begin
+          best_num_r <= cmp_num_d1_r;
+          best_den_r <= cmp_den_d1_r;
+        end
+        if (take_meta_a_r) begin
+          best_fre_r   <= cmp_fre_d1_r;
+          best_t1_id_r <= cmp_t1_id_d1_r;
+        end
+        if (take_meta_b_r) begin
+          best_fim_r <= cmp_fim_d1_r;
         end
 
         case (det_state)
@@ -1504,14 +1563,23 @@ module ofdm_mimo_alamouti_ltf (
                 cmp_fre_r   <= pair_fre_s10;
                 cmp_fim_r   <= pair_fim_s10;
                 cmp_t1_id_r <= t1_id_s10;
-                lhs_prod_r  <= pair_num_s10 * best_den_r;
-                rhs_prod_r  <= best_num_r   * pair_den_s10;
+                lhs_prod_r  <= pair_num_s10[24:2] * best_den_r;
+                rhs_prod_r  <= best_num_r[24:2]   * pair_den_s10;
               end
-              if (win_cnt == 7'd95) begin
-                det_state <= ST_EMIT;
+              if (win_cnt >= win_max_w) begin
+                settle_cnt <= 2'd0;
+                det_state  <= ST_SETTLE;
               end else begin
                 win_cnt <= win_cnt + 7'd1;
               end
+            end
+          end
+
+          ST_SETTLE: begin
+            if (settle_cnt == 2'd2) begin
+              det_state <= ST_EMIT;
+            end else begin
+              settle_cnt <= settle_cnt + 2'd1;
             end
           end
 
