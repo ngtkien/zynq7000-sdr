@@ -290,8 +290,8 @@ ad_connect  axi_ad9361/l_clk axi_ad9361/clk
 
 set fpga_profile [expr {[info exists ::env(FPGA_PLATFORM_PROFILE)] ? $::env(FPGA_PLATFORM_PROFILE) : "bypass"}]
 puts "INFO: fpga-platform profile = $fpga_profile"
-if {$fpga_profile ne "bypass" && $fpga_profile ne "dfe_rf" && $fpga_profile ne "ofdm_phy" && $fpga_profile ne "ofdm_trx_siso"} {
-  error "ERROR: unknown FPGA_PLATFORM_PROFILE '$fpga_profile' (expected bypass, dfe_rf, ofdm_phy, or ofdm_trx_siso)"
+if {$fpga_profile ne "bypass" && $fpga_profile ne "dfe_rf" && $fpga_profile ne "ofdm_phy" && $fpga_profile ne "ofdm_trx_siso" && $fpga_profile ne "ofdm_rx_mimo"} {
+  error "ERROR: unknown FPGA_PLATFORM_PROFILE '$fpga_profile' (expected bypass, dfe_rf, ofdm_phy, ofdm_trx_siso, or ofdm_rx_mimo)"
 }
 
 ad_connect axi_ad9361/l_clk rx_fir_decimator/aclk
@@ -380,6 +380,57 @@ if {$fpga_profile eq "dfe_rf"} {
   ad_connect user_slot_0/rx_out_valid_q0  rx_fir_decimator/valid_in_1
   ad_connect user_slot_0/rx_out_enable_q0 rx_fir_decimator/enable_in_1
   ad_connect user_slot_0/rx_out_data_q0   rx_fir_decimator/data_in_1
+} elseif {$fpga_profile eq "ofdm_rx_mimo"} {
+  set _slot_dir [file normalize [file join $::env(FPGA_PLATFORM_DIR) rtl user_slot]]
+  set _ofdm_dir [file normalize [file join $::env(FPGA_PLATFORM_DIR) rtl ofdm_phy]]
+  set _mimo_dir [file normalize [file join $::env(FPGA_PLATFORM_DIR) rtl ofdm_mimo]]
+  add_files -norecurse [list \
+    [file join $_slot_dir dfe_dc_blocker.v] \
+    [file join $_slot_dir dfe_iq_comp.v] \
+    [file join $_slot_dir dfe_tx_cfr_ramp.v] \
+    [file join $_slot_dir dfe_pwr_meter.v] \
+    [file join $_ofdm_dir ofdm_async_fifo.v] \
+    [file join $_ofdm_dir ofdm_stf_sync.v] \
+    [file join $_ofdm_dir ofdm_cordic20.v] \
+    [file join $_ofdm_dir ofdm_lts_corr.v] \
+    [file join $_ofdm_dir ofdm_fft_sdf.v] \
+    [file join $_ofdm_dir ofdm_demap_deint.v] \
+    [file join $_ofdm_dir ofdm_viterbi_k7.v] \
+    [file join $_ofdm_dir ofdm_descram_fcs.v] \
+    [file join $_ofdm_dir ofdm_frame_gate.v] \
+    [file join $_mimo_dir ofdm_mimo_csr.v] \
+    [file join $_mimo_dir ofdm_mimo_chan_eq.v] \
+    [file join $_mimo_dir ofdm_mimo_rx_decoder.v] \
+    [file join $_mimo_dir user_slot_ofdm_mimo.v]]
+  add_files -fileset constrs_1 -norecurse [file join $_mimo_dir ofdm_mimo_cdc.xdc]
+  update_compile_order -fileset sources_1
+
+  create_bd_cell -type module -reference user_slot_ofdm_mimo user_slot_0
+  ad_connect axi_ad9361/l_clk user_slot_0/l_clk
+  ad_connect axi_ad9361/rst   user_slot_0/l_rst
+
+  # RX ch0 splice: axi_ad9361 -> user_slot_0 -> rx_fir_decimator
+  ad_connect axi_ad9361/adc_valid_i0  user_slot_0/rx_in_valid_i0
+  ad_connect axi_ad9361/adc_enable_i0 user_slot_0/rx_in_enable_i0
+  ad_connect axi_ad9361/adc_data_i0   user_slot_0/rx_in_data_i0
+  ad_connect axi_ad9361/adc_valid_q0  user_slot_0/rx_in_valid_q0
+  ad_connect axi_ad9361/adc_enable_q0 user_slot_0/rx_in_enable_q0
+  ad_connect axi_ad9361/adc_data_q0   user_slot_0/rx_in_data_q0
+
+  ad_connect user_slot_0/rx_out_valid_i0  rx_fir_decimator/valid_in_0
+  ad_connect user_slot_0/rx_out_enable_i0 rx_fir_decimator/enable_in_0
+  ad_connect user_slot_0/rx_out_data_i0   rx_fir_decimator/data_in_0
+  ad_connect user_slot_0/rx_out_valid_q0  rx_fir_decimator/valid_in_1
+  ad_connect user_slot_0/rx_out_enable_q0 rx_fir_decimator/enable_in_1
+  ad_connect user_slot_0/rx_out_data_q0   rx_fir_decimator/data_in_1
+
+  # RX ch1 splice: axi_ad9361 -> user_slot_0 (-> cpack below)
+  ad_connect axi_ad9361/adc_valid_i1  user_slot_0/rx_in_valid_i1
+  ad_connect axi_ad9361/adc_enable_i1 user_slot_0/rx_in_enable_i1
+  ad_connect axi_ad9361/adc_data_i1   user_slot_0/rx_in_data_i1
+  ad_connect axi_ad9361/adc_valid_q1  user_slot_0/rx_in_valid_q1
+  ad_connect axi_ad9361/adc_enable_q1 user_slot_0/rx_in_enable_q1
+  ad_connect axi_ad9361/adc_data_q1   user_slot_0/rx_in_data_q1
 } else {
   ad_connect axi_ad9361/adc_valid_i0 rx_fir_decimator/valid_in_0
   ad_connect axi_ad9361/adc_enable_i0 rx_fir_decimator/enable_in_0
@@ -399,6 +450,12 @@ if {$fpga_profile eq "ofdm_phy" || $fpga_profile eq "ofdm_trx_siso"} {
   ad_connect axi_ad9361/adc_data_i1 cpack/fifo_wr_data_2
   ad_connect GND cpack/enable_3
   ad_connect axi_ad9361/adc_data_q1 cpack/fifo_wr_data_3
+} elseif {$fpga_profile eq "ofdm_rx_mimo"} {
+  # Dual-channel (ch0 + ch1) RX capture synchronized through user_slot_0 (7 l_clk delay)
+  ad_connect user_slot_0/rx_out_enable_i1 cpack/enable_2
+  ad_connect user_slot_0/rx_out_data_i1   cpack/fifo_wr_data_2
+  ad_connect user_slot_0/rx_out_enable_q1 cpack/enable_3
+  ad_connect user_slot_0/rx_out_data_q1   cpack/fifo_wr_data_3
 } else {
   ad_connect axi_ad9361/adc_enable_i1 cpack/enable_2
   ad_connect axi_ad9361/adc_data_i1 cpack/fifo_wr_data_2
@@ -433,7 +490,7 @@ if {$fpga_profile eq "dfe_rf"} {
   ad_connect axi_ad9361/dac_valid_q0  user_slot_0/tx_valid_q0
   ad_connect tx_fir_interpolator/data_out_1 user_slot_0/tx_in_data_q0
   ad_connect user_slot_0/tx_out_data_q0 axi_ad9361/dac_data_q0
-} elseif {$fpga_profile eq "ofdm_phy" || $fpga_profile eq "ofdm_trx_siso"} {
+} elseif {$fpga_profile eq "ofdm_phy" || $fpga_profile eq "ofdm_trx_siso" || $fpga_profile eq "ofdm_rx_mimo"} {
   # TX ch0 splice: tx_fir_interpolator -> user_slot_0 -> axi_ad9361
   ad_connect axi_ad9361/dac_enable_i0 tx_fir_interpolator/dac_enable_0
   ad_connect axi_ad9361/dac_valid_i0  tx_fir_interpolator/dac_valid_0
@@ -530,7 +587,7 @@ ad_cpu_interconnect 0x7C430000 axi_spi
 ad_cpu_interconnect 0x7C440000 axi_tdd_0
 if {$fpga_profile eq "dfe_rf"} {
   ad_cpu_interconnect 0x43C00000 user_slot_0 s_axi
-} elseif {$fpga_profile eq "ofdm_phy" || $fpga_profile eq "ofdm_trx_siso"} {
+} elseif {$fpga_profile eq "ofdm_phy" || $fpga_profile eq "ofdm_trx_siso" || $fpga_profile eq "ofdm_rx_mimo"} {
   ad_cpu_interconnect 0x43C00000 user_slot_0 s_axi
 }
 
