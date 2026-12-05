@@ -176,7 +176,8 @@ def run_transfer(
 ):
     """Run OTA file transfer in 'both', 'tx', or 'rx' mode."""
     pre_ltf = 160
-    frame_samples = phy.compute_frame_samples(FIXED_PAYLOAD_LEN + 4, rate_mbps)
+    # +32 trailing guard samples accommodates positive cur_cp_len=17 SFO sample slips
+    frame_samples = phy.compute_frame_samples(FIXED_PAYLOAD_LEN + 4, rate_mbps) + 32
     rx_buf_samples = 16384
 
     if mode in ('tx', 'both'):

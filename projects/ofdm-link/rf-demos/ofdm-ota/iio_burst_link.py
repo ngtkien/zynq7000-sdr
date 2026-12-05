@@ -81,8 +81,8 @@ V4_DEC_MIN_VERSION = 0x00040002
 V4_SFO_MIN_VERSION = 0x00040202
 
 _RATE_CODE_TO_MBPS = {
-    0xD: 6, 0xF: 9, 0x5: 12, 0x7: 18,
-    0x9: 24, 0xB: 36, 0x1: 48, 0x3: 54,
+    0xB: 6, 0xF: 9, 0xA: 12, 0xE: 18,
+    0x9: 24, 0xD: 36, 0x8: 48, 0xC: 54,
 }
 
 
@@ -1046,7 +1046,8 @@ class OfdmBurstRx:
 def _selftest(tx_ip: str, rx_ip: str, sample_rate: int, freq_hz: float, rate_mbps: int):
     payload = b'PLUTOSKY_OTA_BURST_LINK_TEST_0123456789_' + os.urandom(1156)
     psdu_len = len(payload) + 4
-    frame_samples = phy.compute_frame_samples(psdu_len, rate_mbps)
+    # +32 trailing guard samples accommodates positive cur_cp_len=17 SFO sample slips within >=512 zero gap
+    frame_samples = phy.compute_frame_samples(psdu_len, rate_mbps) + 32
     pre_ltf = 160
 
     rx = OfdmBurstRx(
@@ -1130,8 +1131,8 @@ def run_multirate_benchmark(
     pre_ltf = 160
     rx_buf_samples = 16384
 
-    # Use largest frame_samples? No, reconfigure per rate so frame_samples matches exact burst!
-    first_frame_samples = phy.compute_frame_samples(payload_bytes + 4, rates[0])
+    # Use largest frame_samples? No, reconfigure per rate so frame_samples matches exact burst (+32 SFO slip guard)!
+    first_frame_samples = phy.compute_frame_samples(payload_bytes + 4, rates[0]) + 32
     rx = OfdmBurstRx(
         board_ip=rx_ip,
         sample_rate=sample_rate,
@@ -1153,7 +1154,7 @@ def run_multirate_benchmark(
     try:
         for rate in rates:
             psdu_len = payload_bytes + 4
-            frame_samples = phy.compute_frame_samples(psdu_len, rate)
+            frame_samples = phy.compute_frame_samples(psdu_len, rate) + 32
             rx.reconfigure_frame_cfg(pre_ltf, frame_samples, clear_stats=True)
 
             # Prepare unique numbered payloads so duplicates/misses are exact

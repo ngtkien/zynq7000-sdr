@@ -42,9 +42,20 @@ make CROSS_COMPILE=arm-linux-gnueabihf-
 
 # Static link (recommended for vendor PlutoSDR v0.38 rootfs)
 make CROSS_COMPILE=arm-linux-gnueabihf- CFLAGS="-O2 -static"
+
+# Static musl cross-compile (zero-dependency 60 KiB ELF verified on PlutoSky 7020)
+.cache/petalinux-home/owbuild/openwifi/output/common/host/bin/arm-buildroot-linux-musleabihf-gcc \
+  -static -std=c99 -O2 -Wall -Wextra -Werror -o /tmp/pluto_ofdm_rx_daemon_arm pluto_ofdm_rx_daemon.c
 ```
 
 Note: Do not commit compiled binaries; run `make clean` before staging changes.
+
+## Measured PlutoSky 7020 OTA verification (2026-12-05)
+
+Verified live over RF (`192.168.5.201` TX -> `192.168.5.200` RX, `2.495 GHz`, `10 MSPS`, `ofdm_phy` v4.2 `0x00040202`, `OFDM_CTRL = 0x00000901`, `loopback = 0`) with **zero host RX `libiio` DMA streaming** (`output/fpga-platform/hw-logs/standalone_daemon_ota_200.json`):
+
+- Running `/tmp/pluto_ofdm_rx_daemon --out-dir /tmp/ofdm_rx_pkts --poll-us 1000 --max-polls 3000` on `.200` Cortex-A9 received and popped **`10 / 10`** live OTA frames across `6, 12, 24, 36, 54 Mbps` (`400` and `600` B PSDUs, `4,800` B total, `0` dropped FCS, `0` overflow events, `last_rate_mbps = 54`, `0x88` SFO telemetry active).
+- All `10 / 10` written `/tmp/ofdm_rx_pkts/pkt_*.bin` files on `.200` matched the transmitted IEEE 802.11a PSDUs byte-for-byte.
 
 ## PlutoSky `/dev/mem` usage
 

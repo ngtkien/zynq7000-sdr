@@ -47,7 +47,7 @@
 - Factory backup of PlutoSky SD + QSPI: `projects/ofdm-link/results/plutosky-factory-backup/` — restore before any firmware experiment goes wrong.
 - Build machine: docker container `zed-petalinux` (ssh alias `petalinux-docker`), PetaLinux 2022.2. Setup script: `docker/petalinux/setup.sh`.
 
-## Live state (2026-12-04)
+## Live state (2026-12-05)
 
 - Both PlutoSky boards run vendor Linux `v0.38` (R1/clg400). Bench IPs:
   `.200` and `.201` (shared role defaults in `projects/ofdm-link/scripts/lib/bench-env.sh`:
@@ -56,8 +56,10 @@
   `:1.1` by-path).
 - **PL:** both boards support custom `fpga-platform` bitstreams (`bypass`,
   `dfe_rf` v2.0 `0x00020001` / v2.1 `0x00020101` sim, and `ofdm_phy`
-  v3.2→v4.2 `0x00040202`, closed at 250 MHz `WNS +0.016 ns`) via FPGA manager
-  (`projects/fpga-platform/scripts/load-bypass-fpga.sh`)
+  v4.2 `0x00040202`, closed at 250 MHz `WNS +0.016 ns` and live-verified on
+  `.200`/`.201` incl. Stage 4 OTA SFO A/B, `calibrate-rx-iq.py`, `902.7 kbps`
+  256 KiB file transfer, and standalone Cortex-A9 `pluto_ofdm_rx_daemon`) via
+  FPGA manager (`projects/fpga-platform/scripts/load-bypass-fpga.sh`)
   or repacked SD `BOOT.bin`. Fingerprint: DDS core `9.01.b` (vendor) → `9.02.b`
   (custom PL). Reboot restores boot PL; `/lib/firmware` is RAM — recopy
   `bit.bin` after reboot. Default v4.2 `OFDM_CTRL = 0x00000901` (`bit[11]`
