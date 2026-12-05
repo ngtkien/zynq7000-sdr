@@ -9,7 +9,7 @@
 //   - Reuses ofdm_fft_sdf in conjugate-input / conjugate-output 64-pt IFFT mode
 //   - PREAMBLE_320 ROM (STF 16x10 + LTF GI2+T1+T2) in Q3.12 (4096 = 1.0)
 //   - Unsigned Q2.10 tx_gain_q10 scaling (1024 = 1.0x), symmetric sat12 [-2047..2047],
-//     and 256-entry output skid FIFO feeding u_tx_to_dac_fifo ({is_last, i12, q12})
+//     and 64-entry output skid FIFO feeding u_tx_to_dac_fifo ({is_last, i12, q12})
 module ofdm_tx_modulator (
   input  wire        clk,
   input  wire        rst,
@@ -391,10 +391,16 @@ module ofdm_tx_modulator (
   end
 
   // -------------------------------------------------------------------------
-  // 4. Ping-Pong Symbol Bit Buffers + Scrambler/Encoder/Interleaver FSM
+  // 4. Ping-Pong Symbol Bit RAMs (8x 128x1) + Serialized Encoder/Interleaver
   // -------------------------------------------------------------------------
-  reg  [7:0]  sym_bits_0 [0:47];
-  reg  [7:0]  sym_bits_1 [0:47];
+  (* ram_style = "distributed" *) reg sym_ram_b0 [0:127];
+  (* ram_style = "distributed" *) reg sym_ram_b1 [0:127];
+  (* ram_style = "distributed" *) reg sym_ram_b2 [0:127];
+  (* ram_style = "distributed" *) reg sym_ram_b3 [0:127];
+  (* ram_style = "distributed" *) reg sym_ram_b4 [0:127];
+  (* ram_style = "distributed" *) reg sym_ram_b5 [0:127];
+  (* ram_style = "distributed" *) reg sym_ram_b6 [0:127];
+  (* ram_style = "distributed" *) reg sym_ram_b7 [0:127];
   reg         bank_full    [0:1];
   reg         bank_is_lsig [0:1];
   reg         bank_is_last [0:1];
@@ -483,15 +489,19 @@ module ofdm_tx_modulator (
     end
   end
 
-  wire [3:0] enc_nbpsc_w = (enc_state == ENC_LSIG) ? 4'd1 : lat_nbpsc;
-  wire [8:0] j0_w        = interleave_j(k0_w, enc_nbpsc_w);
-  wire [8:0] j1_w        = interleave_j(k1_w, enc_nbpsc_w);
-  wire [8:0] sb0_w       = j_to_sc_bit(j0_w, enc_nbpsc_w);
-  wire [8:0] sb1_w       = j_to_sc_bit(j1_w, enc_nbpsc_w);
-  wire [5:0] wr_sc0_w    = sb0_w[8:3];
-  wire [2:0] wr_b0_w     = sb0_w[2:0];
-  wire [5:0] wr_sc1_w    = sb1_w[8:3];
-  wire [2:0] wr_b1_w     = sb1_w[2:0];
+  reg         enc_pending_b1;
+  reg         saved_b1_bit;
+  reg  [8:0]  saved_b1_k;
+
+  wire [3:0] enc_nbpsc_w   = (enc_state == ENC_LSIG) ? 4'd1 : lat_nbpsc;
+  wire       wr_en_w       = (enc_state == ENC_LSIG) || (enc_state == ENC_DATA);
+  wire [8:0] wr_k_w        = enc_pending_b1 ? saved_b1_k   : k0_w;
+  wire       wr_bit_w      = enc_pending_b1 ? saved_b1_bit : w0_bit_w;
+  wire [8:0] wr_j_w        = interleave_j(wr_k_w, enc_nbpsc_w);
+  wire [8:0] wr_sb_w       = j_to_sc_bit(wr_j_w, enc_nbpsc_w);
+  wire [5:0] wr_sc_w       = wr_sb_w[8:3];
+  wire [2:0] wr_b_w        = wr_sb_w[2:0];
+  wire [6:0] wr_ram_addr_w = {enc_bank, wr_sc_w};
 
   // -------------------------------------------------------------------------
   // 5. Preamble + IFFT Feeder + 64-pt Inverse SDF FFT + Ping-Pong CP Buffer
@@ -588,7 +598,13 @@ module ofdm_tx_modulator (
     end
   end
 
-  wire [7:0]  feed_sc_bits_w = ifft_bank ? sym_bits_1[bin_data_sc_w] : sym_bits_0[bin_data_sc_w];
+  wire [6:0]  rd_ram_addr_w  = {ifft_bank, bin_data_sc_w};
+  wire [7:0]  feed_sc_bits_w = {
+    sym_ram_b7[rd_ram_addr_w], sym_ram_b6[rd_ram_addr_w],
+    sym_ram_b5[rd_ram_addr_w], sym_ram_b4[rd_ram_addr_w],
+    sym_ram_b3[rd_ram_addr_w], sym_ram_b2[rd_ram_addr_w],
+    sym_ram_b1[rd_ram_addr_w], sym_ram_b0[rd_ram_addr_w]
+  };
   wire [31:0] feed_data_iq_w = map_const_q12(feed_sc_bits_w, cur_sym_is_lsig ? 4'd1 : lat_nbpsc);
   wire signed [15:0] pilot_val_w = (cur_pol_pos ^ bin_pilot_neg_w) ? 16'sd4096 : -16'sd4096;
   wire signed [15:0] feed_x_i_w  = bin_is_data_w  ? $signed(feed_data_iq_w[31:16]) :
@@ -596,14 +612,14 @@ module ofdm_tx_modulator (
   wire signed [15:0] feed_x_q_w  = bin_is_data_w  ? $signed(feed_data_iq_w[15:0])  : 16'sd0;
 
   // -------------------------------------------------------------------------
-  // 6. Gain Scaling (Q2.10), sat12 [-2047..2047], and 256-entry Output Skid
+  // 6. Gain Scaling (Q2.10), sat12 [-2047..2047], and 64-entry Output Skid
   // -------------------------------------------------------------------------
-  (* ram_style = "distributed" *) reg [24:0] skid_mem [0:255];
-  reg  [7:0]  skid_wr_ptr;
-  reg  [7:0]  skid_rd_ptr;
-  reg  [8:0]  skid_count;
+  (* ram_style = "distributed" *) reg [24:0] skid_mem [0:63];
+  reg  [5:0]  skid_wr_ptr;
+  reg  [5:0]  skid_rd_ptr;
+  reg  [6:0]  skid_count;
 
-  assign tx_fifo_afull = (skid_count >= 9'd96) || out_fifo_wr_full;
+  assign tx_fifo_afull = (skid_count >= 7'd40) || out_fifo_wr_full;
 
   reg                gain_in_v;
   reg                gain_in_last;
@@ -627,8 +643,8 @@ module ofdm_tx_modulator (
   reg         g2_v, g2_last;
   reg  [11:0] g2_i12, g2_q12;
 
-  wire        skid_full_w     = (skid_count == 9'd256);
-  wire        skid_empty_w    = (skid_count == 9'd0);
+  wire        skid_full_w     = (skid_count == 7'd64);
+  wire        skid_empty_w    = (skid_count == 7'd0);
   wire        skid_wr_fire_w  = g2_v && !skid_full_w;
   wire        skid_pop_fire_w = !skid_empty_w && !out_fifo_wr_full;
   wire [24:0] skid_rd_data_w  = skid_mem[skid_rd_ptr];
@@ -637,6 +653,18 @@ module ofdm_tx_modulator (
   assign out_fifo_wr_data = skid_rd_data_w;
 
   always @(posedge clk) begin
+    if (wr_en_w) begin
+      case (wr_b_w)
+        3'd0: sym_ram_b0[wr_ram_addr_w] <= wr_bit_w;
+        3'd1: sym_ram_b1[wr_ram_addr_w] <= wr_bit_w;
+        3'd2: sym_ram_b2[wr_ram_addr_w] <= wr_bit_w;
+        3'd3: sym_ram_b3[wr_ram_addr_w] <= wr_bit_w;
+        3'd4: sym_ram_b4[wr_ram_addr_w] <= wr_bit_w;
+        3'd5: sym_ram_b5[wr_ram_addr_w] <= wr_bit_w;
+        3'd6: sym_ram_b6[wr_ram_addr_w] <= wr_bit_w;
+        3'd7: sym_ram_b7[wr_ram_addr_w] <= wr_bit_w;
+      endcase
+    end
     if (fft_out_valid_w) begin
       cp_buf[{cp_wr_bank, fft_out_bin_idx_w}] <= {fft_out_i_w, -fft_out_q_w}; // conj(FFT(conj(X)))
     end
@@ -645,7 +673,6 @@ module ofdm_tx_modulator (
     end
   end
 
-  integer si;
   always @(posedge clk) begin
     if (rst) begin
       tx_mod_active       <= 1'b0;
@@ -665,15 +692,14 @@ module ofdm_tx_modulator (
       lat_total_info_bits <= 16'd0;
       lsig_word           <= 24'd0;
 
-      for (si = 0; si < 48; si = si + 1) begin
-        sym_bits_0[si] <= 8'd0;
-        sym_bits_1[si] <= 8'd0;
-      end
       bank_full[0]        <= 1'b0; bank_full[1]    <= 1'b0;
       bank_is_lsig[0]     <= 1'b0; bank_is_lsig[1] <= 1'b0;
       bank_is_last[0]     <= 1'b0; bank_is_last[1] <= 1'b0;
       enc_bank            <= 1'b0;
       ifft_bank           <= 1'b0;
+      enc_pending_b1      <= 1'b0;
+      saved_b1_bit        <= 1'b0;
+      saved_b1_k          <= 9'd0;
 
       enc_state           <= ENC_IDLE;
       enc_u_idx           <= 16'd0;
@@ -728,9 +754,9 @@ module ofdm_tx_modulator (
       g2_i12              <= 12'd0;
       g2_q12              <= 12'd0;
 
-      skid_wr_ptr         <= 8'd0;
-      skid_rd_ptr         <= 8'd0;
-      skid_count          <= 9'd0;
+      skid_wr_ptr         <= 6'd0;
+      skid_rd_ptr         <= 6'd0;
+      skid_count          <= 7'd0;
     end else begin
       axi_done_sync1_r <= tx_done_tog_lclk;
       axi_done_sync2_r <= axi_done_sync1_r;
@@ -748,11 +774,11 @@ module ofdm_tx_modulator (
       gain_in_last    <= 1'b0;
 
       // Skid FIFO push/pop
-      if (skid_wr_fire_w)  skid_wr_ptr <= skid_wr_ptr + 8'd1;
-      if (skid_pop_fire_w) skid_rd_ptr <= skid_rd_ptr + 8'd1;
+      if (skid_wr_fire_w)  skid_wr_ptr <= skid_wr_ptr + 6'd1;
+      if (skid_pop_fire_w) skid_rd_ptr <= skid_rd_ptr + 6'd1;
       case ({skid_wr_fire_w, skid_pop_fire_w})
-        2'b10:   skid_count <= skid_count + 9'd1;
-        2'b01:   skid_count <= skid_count - 9'd1;
+        2'b10:   skid_count <= skid_count + 7'd1;
+        2'b01:   skid_count <= skid_count - 7'd1;
         default: skid_count <= skid_count;
       endcase
 
@@ -807,6 +833,7 @@ module ofdm_tx_modulator (
         bank_full[1]        <= 1'b0;
         enc_bank            <= 1'b0;
         ifft_bank           <= 1'b0;
+        enc_pending_b1      <= 1'b0;
         enc_state           <= ENC_LSIG;
         enc_u_idx           <= 16'd0;
         sym_u_cnt           <= 9'd0;
@@ -834,42 +861,30 @@ module ofdm_tx_modulator (
         // -----------------------------------------------------------------
         case (enc_state)
           ENC_LSIG: begin
-            conv_sr <= conv_reg7_w[6:1];
-            if (w0_en_w && w1_en_w && (wr_sc0_w == wr_sc1_w)) begin
-              if (enc_bank == 1'b0) begin
-                sym_bits_0[wr_sc0_w] <= (sym_bits_0[wr_sc0_w] & ~(8'd1 << wr_b0_w) & ~(8'd1 << wr_b1_w)) |
-                                        ({7'd0, w0_bit_w} << wr_b0_w) | ({7'd0, w1_bit_w} << wr_b1_w);
+            if (!enc_pending_b1 && w1_en_w) begin
+              enc_pending_b1 <= 1'b1;
+              saved_b1_bit   <= w1_bit_w;
+              saved_b1_k     <= k1_w;
+            end else begin
+              enc_pending_b1 <= 1'b0;
+              conv_sr        <= conv_reg7_w[6:1];
+              if (enc_u_idx == 16'd23) begin
+                bank_full[enc_bank]    <= 1'b1;
+                bank_is_lsig[enc_bank] <= 1'b1;
+                bank_is_last[enc_bank] <= 1'b0;
+                enc_bank               <= ~enc_bank;
+                enc_u_idx              <= 16'd0;
+                sym_u_cnt              <= 9'd0;
+                sym_bit_k              <= 9'd0;
+                conv_sr                <= 6'd0;
+                punc_ph                <= 2'd0;
+                scram_sr               <= lat_seed;
+                cur_psdu_word          <= psdu_rd_word;
+                enc_state              <= ENC_DATA;
               end else begin
-                sym_bits_1[wr_sc0_w] <= (sym_bits_1[wr_sc0_w] & ~(8'd1 << wr_b0_w) & ~(8'd1 << wr_b1_w)) |
-                                        ({7'd0, w0_bit_w} << wr_b0_w) | ({7'd0, w1_bit_w} << wr_b1_w);
+                enc_u_idx <= enc_u_idx + 16'd1;
+                sym_bit_k <= next_bit_k_w;
               end
-            end else begin
-              if (w0_en_w) begin
-                if (enc_bank == 1'b0) sym_bits_0[wr_sc0_w][wr_b0_w] <= w0_bit_w;
-                else                  sym_bits_1[wr_sc0_w][wr_b0_w] <= w0_bit_w;
-              end
-              if (w1_en_w) begin
-                if (enc_bank == 1'b0) sym_bits_0[wr_sc1_w][wr_b1_w] <= w1_bit_w;
-                else                  sym_bits_1[wr_sc1_w][wr_b1_w] <= w1_bit_w;
-              end
-            end
-
-            if (enc_u_idx == 16'd23) begin
-              bank_full[enc_bank]    <= 1'b1;
-              bank_is_lsig[enc_bank] <= 1'b1;
-              bank_is_last[enc_bank] <= 1'b0;
-              enc_bank               <= ~enc_bank;
-              enc_u_idx              <= 16'd0;
-              sym_u_cnt              <= 9'd0;
-              sym_bit_k              <= 9'd0;
-              conv_sr                <= 6'd0;
-              punc_ph                <= 2'd0;
-              scram_sr               <= lat_seed;
-              cur_psdu_word          <= psdu_rd_word;
-              enc_state              <= ENC_DATA;
-            end else begin
-              enc_u_idx <= enc_u_idx + 16'd1;
-              sym_bit_k <= next_bit_k_w;
             end
           end
 
@@ -880,58 +895,47 @@ module ofdm_tx_modulator (
           end
 
           ENC_DATA: begin
-            scram_sr <= {scram_sr[5:0], scram_fb_w};
-            conv_sr  <= conv_reg7_w[6:1];
-            punc_ph  <= next_punc_ph_w;
+            if (!enc_pending_b1 && w1_en_w) begin
+              enc_pending_b1 <= 1'b1;
+              saved_b1_bit   <= w1_bit_w;
+              saved_b1_k     <= k1_w;
+            end else begin
+              enc_pending_b1 <= 1'b0;
+              scram_sr       <= {scram_sr[5:0], scram_fb_w};
+              conv_sr        <= conv_reg7_w[6:1];
+              punc_ph        <= next_punc_ph_w;
 
-            if ((enc_u_idx >= 16'd16) && (word_bit_pos_w == 5'd0) && (enc_u_idx < psdu_bit_end_w)) begin
-              psdu_rd_en   <= 1'b1;
-              psdu_rd_addr <= u_data_idx_w[13:5] + 9'd1;
-            end
-            if ((enc_u_idx >= 16'd16) && (word_bit_pos_w == 5'd31)) begin
-              cur_psdu_word <= next_psdu_word;
-            end
+              if ((enc_u_idx >= 16'd16) && (word_bit_pos_w == 5'd0) && (enc_u_idx < psdu_bit_end_w)) begin
+                psdu_rd_en   <= 1'b1;
+                psdu_rd_addr <= u_data_idx_w[13:5] + 9'd1;
+              end
+              if ((enc_u_idx >= 16'd16) && (word_bit_pos_w == 5'd31)) begin
+                cur_psdu_word <= next_psdu_word;
+              end
 
-            if (w0_en_w && w1_en_w && (wr_sc0_w == wr_sc1_w)) begin
-              if (enc_bank == 1'b0) begin
-                sym_bits_0[wr_sc0_w] <= (sym_bits_0[wr_sc0_w] & ~(8'd1 << wr_b0_w) & ~(8'd1 << wr_b1_w)) |
-                                        ({7'd0, w0_bit_w} << wr_b0_w) | ({7'd0, w1_bit_w} << wr_b1_w);
+              enc_u_idx <= enc_u_idx + 16'd1;
+              if (sym_u_cnt == (lat_ndbps - 9'd1)) begin
+                bank_full[enc_bank]    <= 1'b1;
+                bank_is_lsig[enc_bank] <= 1'b0;
+                bank_is_last[enc_bank] <= ((enc_u_idx + 16'd1) >= lat_total_info_bits);
+                enc_bank               <= ~enc_bank;
+                sym_u_cnt              <= 9'd0;
+                sym_bit_k              <= 9'd0;
+                if ((enc_u_idx + 16'd1) >= lat_total_info_bits) begin
+                  enc_state <= ENC_IDLE;
+                end else if (bank_full[~enc_bank]) begin
+                  enc_state <= ENC_WAIT_BANK;
+                end
               end else begin
-                sym_bits_1[wr_sc0_w] <= (sym_bits_1[wr_sc0_w] & ~(8'd1 << wr_b0_w) & ~(8'd1 << wr_b1_w)) |
-                                        ({7'd0, w0_bit_w} << wr_b0_w) | ({7'd0, w1_bit_w} << wr_b1_w);
+                sym_u_cnt <= sym_u_cnt + 9'd1;
+                sym_bit_k <= next_bit_k_w;
               end
-            end else begin
-              if (w0_en_w) begin
-                if (enc_bank == 1'b0) sym_bits_0[wr_sc0_w][wr_b0_w] <= w0_bit_w;
-                else                  sym_bits_1[wr_sc0_w][wr_b0_w] <= w0_bit_w;
-              end
-              if (w1_en_w) begin
-                if (enc_bank == 1'b0) sym_bits_0[wr_sc1_w][wr_b1_w] <= w1_bit_w;
-                else                  sym_bits_1[wr_sc1_w][wr_b1_w] <= w1_bit_w;
-              end
-            end
-
-            enc_u_idx <= enc_u_idx + 16'd1;
-            if (sym_u_cnt == (lat_ndbps - 9'd1)) begin
-              bank_full[enc_bank]    <= 1'b1;
-              bank_is_lsig[enc_bank] <= 1'b0;
-              bank_is_last[enc_bank] <= ((enc_u_idx + 16'd1) >= lat_total_info_bits);
-              enc_bank               <= ~enc_bank;
-              sym_u_cnt              <= 9'd0;
-              sym_bit_k              <= 9'd0;
-              if ((enc_u_idx + 16'd1) >= lat_total_info_bits) begin
-                enc_state <= ENC_IDLE;
-              end else if (bank_full[~enc_bank]) begin
-                enc_state <= ENC_WAIT_BANK;
-              end
-            end else begin
-              sym_u_cnt <= sym_u_cnt + 9'd1;
-              sym_bit_k <= next_bit_k_w;
             end
           end
 
           default: begin
-            enc_state <= ENC_IDLE;
+            enc_pending_b1 <= 1'b0;
+            enc_state      <= ENC_IDLE;
           end
         endcase
 
@@ -940,7 +944,7 @@ module ofdm_tx_modulator (
         // -----------------------------------------------------------------
         case (txf_state)
           TXF_PREAMBLE: begin
-            if (skid_count < 9'd224) begin : blk_pre
+            if (skid_count < 7'd56) begin : blk_pre
               reg [31:0] pre_iq;
               pre_iq       = (pre_idx < 9'd160) ? stf16_q12(pre_idx[3:0]) : ltf64_q12(pre_idx[5:0]);
               gain_in_v    <= 1'b1;
@@ -956,7 +960,7 @@ module ofdm_tx_modulator (
           end
 
           TXF_WAIT_SYM: begin
-            if (bank_full[ifft_bank] && (skid_count <= 9'd96) && (fft_sym_in_flight < 2'd2)) begin
+            if (bank_full[ifft_bank] && (skid_count <= 7'd32) && (fft_sym_in_flight < 2'd2)) begin
               cur_sym_is_lsig            <= bank_is_lsig[ifft_bank];
               cur_sym_is_last            <= bank_is_last[ifft_bank];
               cur_pol_pos                <= PILOT_POL_VEC[pilot_idx];
@@ -1000,7 +1004,7 @@ module ofdm_tx_modulator (
         if (!cp_rd_active && cp_bank_full[cp_rd_bank]) begin
           cp_rd_active <= 1'b1;
           cp_rd_cnt    <= 7'd0;
-        end else if (cp_rd_active) begin
+        end else if (cp_rd_active && (skid_count < 7'd56)) begin
           gain_in_v    <= 1'b1;
           gain_in_i    <= $signed(cp_rd_word_w[31:16]);
           gain_in_q    <= $signed(cp_rd_word_w[15:0]);

@@ -54,7 +54,7 @@ BOARD=${1:-plutosky_7020}
 PROFILE=${2:-bypass}
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 BOARDDIR=$ROOT/projects/fpga-platform/boards/$BOARD
-BUILD=$ROOT/output/fpga-platform/${BOARD}-${PROFILE}
+BUILD=${FPGA_BUILD_DIR:-$ROOT/output/fpga-platform/${BOARD}-${PROFILE}}
 
 [[ -d $BOARDDIR ]] || { echo "unknown board: $BOARD"; exit 1; }
 
