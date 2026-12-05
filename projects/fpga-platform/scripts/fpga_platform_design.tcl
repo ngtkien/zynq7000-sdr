@@ -17,7 +17,7 @@ proc fpga_platform_impl_tune {} {
   set _prof [expr {[info exists ::env(FPGA_PLATFORM_PROFILE)] ? $::env(FPGA_PLATFORM_PROFILE) : "bypass"}]
   if {$_prof eq "ofdm_trx_siso" || $_prof eq "ofdm_rx_mimo"} {
     catch {set_property STEPS.OPT_DESIGN.ARGS.DIRECTIVE ExploreWithRemap $run_obj}
-    catch {set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE ExtraPostPlacementOpt $run_obj}
+    catch {set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE Default $run_obj}
     catch {set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true $run_obj}
     catch {set_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE Explore $run_obj}
     catch {set_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE AggressiveExplore $run_obj}
