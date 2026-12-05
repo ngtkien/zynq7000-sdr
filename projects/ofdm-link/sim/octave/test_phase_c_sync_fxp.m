@@ -141,6 +141,44 @@ if g5, pass = pass + 1; end
 fprintf('FXP G5 RTL bit-exact hooks (vec=%d, fft_evm=%.2fdB, trace=1): %s\n', ...
         ang_chk, fft_evm, tern(g5));
 
+% ---- 6. Phase C3 FXP SFO & CP-slip gates (1500B 54M +-50ppm, 600B 6M +-150ppm) ----
+rng(20261205);
+for ppm = [50e-6, -50e-6]
+  total = total + 1;
+  cfo = 2.45e9 * ppm;
+  body = uint8(randi([0, 255], 1, 1496));
+  fcs = crc32_80211(body);
+  tx_psdu = [body, uint8(mod(floor(double(fcs) ./ [1, 256, 65536, 16777216]), 256))];
+  w = ofdm_tx(tx_psdu, 54);
+  wp = [zeros(1, 128), w, zeros(1, 160)];
+  t_rx = (0:numel(wp)-1) * (1 + ppm);
+  ws = interp1(0:numel(wp)-1, wp, t_rx, 'spline', 0) .* exp(1i*2*pi*cfo/20e6*(0:numel(wp)-1));
+  [p_off, ~] = ofdm_rx_sync_fxp(ws, struct('sfo_track_en', false));
+  [p_on, i_on] = ofdm_rx_sync_fxp(ws, struct('sfo_track_en', true));
+  ok = ~isequal(uint8(p_off), tx_psdu) && i_on.ok && i_on.service_ok && isequal(uint8(p_on), tx_psdu);
+  if ok, pass = pass + 1; end
+  fprintf('FXP G6 1500B 54Mbps SFO %+.0f ppm A/B (off_eq=%d, on_ok=%d, evm=%.1fdB): %s\n', ...
+          ppm*1e6, isequal(uint8(p_off), tx_psdu), ok, i_on.evm_db, tern(ok));
+end
+
+for ppm = [150e-6, -150e-6]
+  total = total + 1;
+  cfo = 2.45e9 * ppm;
+  body = uint8(randi([0, 255], 1, 796));
+  fcs = crc32_80211(body);
+  tx_psdu = [body, uint8(mod(floor(double(fcs) ./ [1, 256, 65536, 16777216]), 256))];
+  w = ofdm_tx(tx_psdu, 6);
+  wp = [zeros(1, 128), w, zeros(1, 280)];
+  t_rx = (0:numel(wp)-1) * (1 + ppm);
+  ws = interp1(0:numel(wp)-1, wp, t_rx, 'spline', 0) .* exp(1i*2*pi*cfo/20e6*(0:numel(wp)-1));
+  [p_on, i_on] = ofdm_rx_sync_fxp(ws, struct('sfo_track_en', true));
+  expect_slips = (ppm > 0 && i_on.sfo_slips <= -3) || (ppm < 0 && i_on.sfo_slips >= 3);
+  ok = i_on.ok && i_on.service_ok && expect_slips && isequal(uint8(p_on), tx_psdu);
+  if ok, pass = pass + 1; end
+  fprintf('FXP G6 800B 6Mbps SFO %+.0f ppm multi-slip (slips=%+d, est=%+.1fppm): %s\n', ...
+          ppm*1e6, i_on.sfo_slips, i_on.sfo_ppm_est, tern(ok));
+end
+
 fprintf('\n== Phase-C Fixed-Point Sync/FFT Signoff: %d/%d gates passed (worst noiseless EVM=%.1f dB) ==\n', ...
         pass, total, worst_evm);
 if pass ~= total || worst_evm > -34.0

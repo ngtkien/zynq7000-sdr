@@ -374,11 +374,11 @@ module tb_user_slot_ofdm_phy;
     axi_read(12'h000, rdata, cyc);
     if (rdata !== 32'h44464531) fail_msg($sformatf("SIM-01 MAGIC_ID=0x%08x", rdata));
     axi_read(12'h004, rdata, cyc);
-    if (rdata !== 32'h00040102) fail_msg($sformatf("SIM-01 VERSION=0x%08x", rdata));
+    if (rdata !== 32'h00040202) fail_msg($sformatf("SIM-01 VERSION=0x%08x", rdata));
     axi_read(12'h00C, rdata, cyc);
     if (rdata !== 32'h00000083) fail_msg($sformatf("SIM-01 CTRL=0x%08x", rdata));
     axi_read(12'h050, rdata, cyc);
-    if (rdata !== 32'h00000101) fail_msg($sformatf("SIM-01 OFDM_CTRL=0x%08x", rdata));
+    if (rdata !== 32'h00000901) fail_msg($sformatf("SIM-01 OFDM_CTRL=0x%08x", rdata));
     axi_read(12'h054, rdata, cyc);
     if (rdata !== 32'h0040100B) fail_msg($sformatf("SIM-01 OFDM_THRESH=0x%08x", rdata));
     axi_read(12'h058, rdata, cyc);
@@ -395,14 +395,17 @@ module tb_user_slot_ofdm_phy;
     axi_write(12'h078, 32'hBBBBBBBB, 4'hF, cyc);
     axi_write(12'h07C, 32'hCCCCCCCC, 4'hF, cyc);
     axi_write(12'h080, 32'hDDDDDDDD, 4'hF, cyc);
+    axi_write(12'h088, 32'hEEEEEEEE, 4'hF, cyc);
     axi_read(12'h000, rdata, cyc);
     if (rdata !== 32'h44464531) fail_msg("SIM-01 MAGIC_ID RO violated");
     axi_read(12'h004, rdata, cyc);
-    if (rdata !== 32'h00040102) fail_msg("SIM-01 VERSION RO violated");
+    if (rdata !== 32'h00040202) fail_msg("SIM-01 VERSION RO violated");
     axi_read(12'h060, rdata, cyc);
     if (rdata !== 32'h00000000) fail_msg("SIM-01 OFDM_STF_CNT RO violated");
     axi_read(12'h078, rdata, cyc);
     if (rdata !== 32'h00000000) fail_msg("SIM-01 OFDM_FCS_OK_CNT RO violated");
+    axi_read(12'h088, rdata, cyc);
+    if (rdata !== 32'h00000000) fail_msg("SIM-01 OFDM_SFO_STATUS RO violated");
 
     // WSTRB check on SCRATCH
     axi_write(12'h008, 32'h12345678, 4'hF, cyc);
@@ -1498,7 +1501,7 @@ module tb_user_slot_ofdm_phy;
         string v_name, v_iq, v_psdu;
         int    v_nsmp, v_pbytes, v_pwords, v_mbps;
         int    n_tested, poll_it;
-        logic [31:0] dyn_iq   [0:16383];
+        logic [31:0] dyn_iq   [0:32767];
         logic [31:0] dyn_psdu [0:511];
         logic [31:0] wgot;
 
@@ -1509,7 +1512,7 @@ module tb_user_slot_ofdm_phy;
           void'($fgets(line_s, fd_m));
           if (line_s.len() > 2 && line_s.getc(0) != "#") begin
             if ($sscanf(line_s, "%s %s %s %d %d %d %d", v_name, v_iq, v_psdu, v_nsmp, v_pbytes, v_pwords, v_mbps) == 7) begin
-              if (v_nsmp > 16384 || v_pwords > 512) begin
+              if (v_nsmp > 32768 || v_pwords > 512) begin
                 fail_msg($sformatf("SIM-15 %s exceeds TB limits (nsmp=%0d pwords=%0d)", v_name, v_nsmp, v_pwords));
               end else begin
                 logic [3:0] exp_rc;
@@ -1527,13 +1530,13 @@ module tb_user_slot_ofdm_phy;
                 $readmemh({tv_dir, "/", v_iq}, dyn_iq, 0, v_nsmp - 1);
                 $readmemh({tv_dir, "/", v_psdu}, dyn_psdu, 0, v_pwords - 1);
                 axi_write(12'h058, 32'h00A00320, 4'hF, cyc);
-                axi_write(12'h050, 32'h00000101, 4'hF, cyc);
+                axi_write(12'h050, 32'h00000901, 4'hF, cyc);
                 clear_stats();
                 dump_cnt = 0; early_vld = 0; late_vld = 0; first_tag_i = 16'd0;
                 for (int k = 0; k < v_nsmp; k++) begin
                   push_rx_sample(dyn_iq[k][31:16], dyn_iq[k][15:0], 0, dump_cnt, first_tag_i, early_vld, late_vld, k, 0, v_nsmp);
                 end
-                for (poll_it = 0; poll_it < 24; poll_it++) begin
+                for (poll_it = 0; poll_it < 32; poll_it++) begin
                   drive_idle_tail(64, 0, dump_cnt, first_tag_i, late_vld, 64);
                   axi_read(12'h078, rdata, cyc);
                   if (rdata >= 32'd1) break;
@@ -1883,17 +1886,200 @@ module tb_user_slot_ofdm_phy;
       if (total_errors == g_errs) $display("PASS: TC-OFDM-SIM-17 close_only=1 abort -> RX_IDLE recovery -> strm_mode=2'b10");
     end
 
+    // -----------------------------------------------------------------------
+    // TC-OFDM-SIM-18: Phase C3 long 64-QAM 54 Mbps (1500B) +-50 ppm SFO + omega_q26
+    // -----------------------------------------------------------------------
+    begin
+      logic [31:0] sfo_iq   [0:32767];
+      logic [31:0] sfo_psdu [0:511];
+      logic [31:0] wgot;
+      logic signed [15:0] omega_got;
+      int poll_it;
+
+      g_errs = total_errors;
+      for (int dir = 0; dir < 2; dir++) begin
+        string tag_s, iq_f, ps_f;
+        tag_s = (dir == 0) ? "p50_54m" : "n50_54m";
+        iq_f  = (dir == 0) ? "/stim_sfo_p50_54m.mem" : "/stim_sfo_n50_54m.mem";
+        ps_f  = (dir == 0) ? "/stim_sfo_p50_54m_psdu.mem" : "/stim_sfo_n50_54m_psdu.mem";
+        $readmemh({tv_dir, iq_f}, sfo_iq, 0, 5199);
+        $readmemh({tv_dir, ps_f}, sfo_psdu, 0, 374);
+
+        axi_write(12'h058, 32'h00A00320, 4'hF, cyc);
+        axi_write(12'h050, 32'h00000901, 4'hF, cyc); // mon_en=1, dec_en=1, sfo_track_en=1
+        clear_stats();
+        dump_cnt = 0; early_vld = 0; late_vld = 0; first_tag_i = 16'd0;
+        for (int k = 0; k < 5200; k++) begin
+          push_rx_sample(sfo_iq[k][31:16], sfo_iq[k][15:0], 0, dump_cnt, first_tag_i, early_vld, late_vld, k, 0, 5200);
+        end
+        for (poll_it = 0; poll_it < 32; poll_it++) begin
+          drive_idle_tail(64, 0, dump_cnt, first_tag_i, late_vld, 64);
+          axi_read(12'h078, rdata, cyc);
+          if (rdata >= 32'd1) break;
+        end
+        axi_read(12'h078, rdata, cyc);
+        if (rdata !== 32'd1) fail_msg($sformatf("SIM-18 %s FCS_OK_CNT=%0d expected 1", tag_s, rdata));
+        axi_read(12'h07C, rdata, cyc);
+        if (rdata !== 32'd0) fail_msg($sformatf("SIM-18 %s FCS_BAD_CNT=%0d expected 0", tag_s, rdata));
+        axi_read(12'h084, rdata, cyc);
+        if (rdata[31] !== 1'b1 || rdata[27:24] !== 4'hC || rdata[22:20] !== 3'd1 || rdata[11:0] !== 12'd1500) begin
+          fail_msg($sformatf("SIM-18 %s status=0x%08x expected fcs_ok=1 rc=0xC avail=1 len=1500", tag_s, rdata));
+        end
+        for (int w = 0; w < 375; w++) begin
+          axi_read(12'h800 + (w * 4), wgot, cyc);
+          if (wgot !== sfo_psdu[w]) begin
+            fail_msg($sformatf("SIM-18 %s word[%0d]=0x%08x expected 0x%08x", tag_s, w, wgot, sfo_psdu[w]));
+          end
+        end
+        axi_read(12'h088, rdata, cyc);
+        omega_got = $signed(rdata[15:0]);
+        if (dir == 0 && omega_got <= 16'sd2500) begin
+          fail_msg($sformatf("SIM-18 +50ppm omega_q26=%0d expected > 2500", omega_got));
+        end
+        if (dir == 1 && omega_got >= -16'sd2500) begin
+          fail_msg($sformatf("SIM-18 -50ppm omega_q26=%0d expected < -2500", omega_got));
+        end
+      end
+      if (total_errors == g_errs) $display("PASS: TC-OFDM-SIM-18 1500B 54Mbps +-50ppm SFO+CFO decode & omega_q26 telemetry");
+    end
+
+    // -----------------------------------------------------------------------
+    // TC-OFDM-SIM-19: Phase C3 multi-slip 6 Mbps (800B) +-150 ppm boundary-slip stress
+    // -----------------------------------------------------------------------
+    begin
+      logic [31:0] sfo_iq   [0:32767];
+      logic [31:0] sfo_psdu [0:511];
+      logic [31:0] wgot;
+      logic signed [7:0] net_slips_got;
+      logic [7:0] total_slips_got;
+      int poll_it;
+
+      g_errs = total_errors;
+      for (int dir = 0; dir < 2; dir++) begin
+        string tag_s, iq_f, ps_f;
+        tag_s = (dir == 0) ? "p150_6m" : "n150_6m";
+        iq_f  = (dir == 0) ? "/stim_sfo_p150_6m.mem" : "/stim_sfo_n150_6m.mem";
+        ps_f  = (dir == 0) ? "/stim_sfo_p150_6m_psdu.mem" : "/stim_sfo_n150_6m_psdu.mem";
+        $readmemh({tv_dir, iq_f}, sfo_iq, 0, 22399);
+        $readmemh({tv_dir, ps_f}, sfo_psdu, 0, 199);
+
+        axi_write(12'h058, 32'h00A00320, 4'hF, cyc);
+        axi_write(12'h050, 32'h00000901, 4'hF, cyc); // mon_en=1, dec_en=1, sfo_track_en=1
+        clear_stats();
+        dump_cnt = 0; early_vld = 0; late_vld = 0; first_tag_i = 16'd0;
+        for (int k = 0; k < 22400; k++) begin
+          push_rx_sample(sfo_iq[k][31:16], sfo_iq[k][15:0], 0, dump_cnt, first_tag_i, early_vld, late_vld, k, 0, 22400);
+        end
+        for (poll_it = 0; poll_it < 32; poll_it++) begin
+          drive_idle_tail(64, 0, dump_cnt, first_tag_i, late_vld, 64);
+          axi_read(12'h078, rdata, cyc);
+          if (rdata >= 32'd1) break;
+        end
+        axi_read(12'h078, rdata, cyc);
+        if (rdata !== 32'd1) fail_msg($sformatf("SIM-19 %s FCS_OK_CNT=%0d expected 1", tag_s, rdata));
+        axi_read(12'h07C, rdata, cyc);
+        if (rdata !== 32'd0) fail_msg($sformatf("SIM-19 %s FCS_BAD_CNT=%0d expected 0", tag_s, rdata));
+        axi_read(12'h084, rdata, cyc);
+        if (rdata[31] !== 1'b1 || rdata[27:24] !== 4'hB || rdata[22:20] !== 3'd1 || rdata[11:0] !== 12'd800) begin
+          fail_msg($sformatf("SIM-19 %s status=0x%08x expected fcs_ok=1 rc=0xB avail=1 len=800", tag_s, rdata));
+        end
+        for (int w = 0; w < 200; w++) begin
+          axi_read(12'h800 + (w * 4), wgot, cyc);
+          if (wgot !== sfo_psdu[w]) begin
+            fail_msg($sformatf("SIM-19 %s word[%0d]=0x%08x expected 0x%08x", tag_s, w, wgot, sfo_psdu[w]));
+          end
+        end
+        axi_read(12'h088, rdata, cyc);
+        total_slips_got = rdata[31:24];
+        net_slips_got   = $signed(rdata[23:16]);
+        if (total_slips_got < 8'd2) begin
+          fail_msg($sformatf("SIM-19 %s total_slips=%0d expected >= 2", tag_s, total_slips_got));
+        end
+        if (dir == 0 && net_slips_got > -8'sd2) begin
+          fail_msg($sformatf("SIM-19 +150ppm net_slips=%0d expected <= -2", net_slips_got));
+        end
+        if (dir == 1 && net_slips_got < 8'sd2) begin
+          fail_msg($sformatf("SIM-19 -150ppm net_slips=%0d expected >= +2", net_slips_got));
+        end
+      end
+      if (total_errors == g_errs) $display("PASS: TC-OFDM-SIM-19 800B 6Mbps +-150ppm multi-slip CP boundary tracking");
+    end
+
+    // -----------------------------------------------------------------------
+    // TC-OFDM-SIM-20: SFO tracker A/B proof (sfo_track_en=0 FAIL -> sfo_track_en=1 PASS)
+    // -----------------------------------------------------------------------
+    begin
+      logic [31:0] sfo_iq   [0:32767];
+      logic [31:0] sfo_psdu [0:511];
+      logic [31:0] wgot;
+      int poll_it;
+
+      g_errs = total_errors;
+      $readmemh({tv_dir, "/stim_sfo_p50_54m.mem"},      sfo_iq,   0, 5199);
+      $readmemh({tv_dir, "/stim_sfo_p50_54m_psdu.mem"}, sfo_psdu, 0, 374);
+
+      // A: sfo_track_en = 0 -> must fail FCS
+      axi_write(12'h058, 32'h00A00320, 4'hF, cyc);
+      axi_write(12'h050, 32'h00000101, 4'hF, cyc); // mon_en=1, dec_en=1, sfo_track_en=0
+      clear_stats();
+      dump_cnt = 0; early_vld = 0; late_vld = 0; first_tag_i = 16'd0;
+      for (int k = 0; k < 5200; k++) begin
+        push_rx_sample(sfo_iq[k][31:16], sfo_iq[k][15:0], 0, dump_cnt, first_tag_i, early_vld, late_vld, k, 0, 5200);
+      end
+      for (poll_it = 0; poll_it < 32; poll_it++) begin
+        drive_idle_tail(64, 0, dump_cnt, first_tag_i, late_vld, 64);
+        axi_read(12'h07C, rdata, cyc);
+        if (rdata >= 32'd1) break;
+      end
+      axi_read(12'h074, rdata, cyc);
+      if (rdata !== 32'd1) fail_msg($sformatf("SIM-20 sfo_track_en=0 LSIG_CNT=%0d expected 1", rdata));
+      axi_read(12'h078, rdata, cyc);
+      if (rdata !== 32'd0) fail_msg($sformatf("SIM-20 sfo_track_en=0 FCS_OK_CNT=%0d expected 0", rdata));
+      axi_read(12'h07C, rdata, cyc);
+      if (rdata < 32'd1) fail_msg($sformatf("SIM-20 sfo_track_en=0 FCS_BAD_CNT=%0d expected >= 1", rdata));
+      axi_read(12'h088, rdata, cyc);
+      if (rdata !== 32'h00000000) fail_msg($sformatf("SIM-20 sfo_track_en=0 SFO_STATUS=0x%08x expected 0", rdata));
+
+      // B: sfo_track_en = 1 -> must pass FCS bit-exactly
+      axi_write(12'h050, 32'h00000901, 4'hF, cyc); // mon_en=1, dec_en=1, sfo_track_en=1
+      clear_stats();
+      dump_cnt = 0; early_vld = 0; late_vld = 0; first_tag_i = 16'd0;
+      for (int k = 0; k < 5200; k++) begin
+        push_rx_sample(sfo_iq[k][31:16], sfo_iq[k][15:0], 0, dump_cnt, first_tag_i, early_vld, late_vld, k, 0, 5200);
+      end
+      for (poll_it = 0; poll_it < 32; poll_it++) begin
+        drive_idle_tail(64, 0, dump_cnt, first_tag_i, late_vld, 64);
+        axi_read(12'h078, rdata, cyc);
+        if (rdata >= 32'd1) break;
+      end
+      axi_read(12'h078, rdata, cyc);
+      if (rdata !== 32'd1) fail_msg($sformatf("SIM-20 sfo_track_en=1 FCS_OK_CNT=%0d expected 1", rdata));
+      axi_read(12'h07C, rdata, cyc);
+      if (rdata !== 32'd0) fail_msg($sformatf("SIM-20 sfo_track_en=1 FCS_BAD_CNT=%0d expected 0", rdata));
+      axi_read(12'h084, rdata, cyc);
+      if (rdata[31] !== 1'b1 || rdata[11:0] !== 12'd1500) begin
+        fail_msg($sformatf("SIM-20 sfo_track_en=1 status=0x%08x expected fcs_ok=1 len=1500", rdata));
+      end
+      for (int w = 0; w < 375; w++) begin
+        axi_read(12'h800 + (w * 4), wgot, cyc);
+        if (wgot !== sfo_psdu[w]) begin
+          fail_msg($sformatf("SIM-20 sfo_track_en=1 word[%0d]=0x%08x expected 0x%08x", w, wgot, sfo_psdu[w]));
+        end
+      end
+      if (total_errors == g_errs) $display("PASS: TC-OFDM-SIM-20 sfo_track_en=0 FAIL -> sfo_track_en=1 PASS A/B gate");
+    end
+
     // Restore defaults before exit
     axi_write(12'h00C, 32'h00000083, 4'hF, cyc);
-    axi_write(12'h050, 32'h00000101, 4'hF, cyc);
+    axi_write(12'h050, 32'h00000901, 4'hF, cyc);
     wait_cdc();
 
     if (total_errors == 0) begin
-      $display("PASS: TC-OFDM-SIM-01..17 ALL GATES PASSED");
+      $display("PASS: TC-OFDM-SIM-01..20 ALL GATES PASSED");
       $finish;
     end else begin
       $display("FAIL: total_errors=%0d", total_errors);
-      $fatal(1, "Phase C2 OFDM PHY simulation verification failed");
+      $fatal(1, "Phase C3 OFDM PHY simulation verification failed");
     end
   end
 

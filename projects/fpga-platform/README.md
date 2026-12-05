@@ -10,7 +10,7 @@ slot, built purely from TCL/RTL sources in this repository. See
 | [`docs/runtime-load.md`](docs/runtime-load.md) | Load bypass onto vendor `v0.38` via FPGA manager |
 | [`docs/test-plan.md`](docs/test-plan.md) | Tiered tests + execution log |
 | [`docs/dfe-rf-slot.md`](docs/dfe-rf-slot.md) | User DSP slot `dfe_rf` v2.1 (`0x00020101`, RX `7 clk` / TX `17 clk`) |
-| [`docs/ofdm-phy-slot.md`](docs/ofdm-phy-slot.md) | User DSP slot `ofdm_phy` v4.1 (`0x00040102`, PSDU `4..2044 B`, `pre_ltf <= 800`) |
+| [`docs/ofdm-phy-slot.md`](docs/ofdm-phy-slot.md) | User DSP slot `ofdm_phy` v4.2 (`0x00040202`, PSDU `4..2044 B`, `pre_ltf <= 800`, Type-II SFO + CP slip) |
 | [`../../docs/ofdm-link/fpga-platform-plan.md`](../../docs/ofdm-link/fpga-platform-plan.md) | Full phase plan and exit gates |
 | [`../../docs/ofdm-link/simulation-before-fpga-evaluation.md`](../../docs/ofdm-link/simulation-before-fpga-evaluation.md) | Normative S0–S6 metrics before FPGA/RF claims |
 
@@ -85,8 +85,8 @@ inside this repository, no manual GUI steps.
 ```
 boards/plutosky_7020/     CLG400 board target
 rtl/user_slot/            user DSP slot profiles (`dfe_rf` v2.1, shared CDC XDC)
-rtl/ofdm_phy/             `ofdm_phy` v4.1 OFDM RX sync/decoder + mailbox
-scripts/build.sh          batch build runner (Vivado 2026.1)
+rtl/ofdm_phy/             `ofdm_phy` v4.2 OFDM RX sync/decoder + SFO tracking + mailbox
+scripts/build.sh          workload-aware batch build runner (Vivado 2026.1)
 scripts/load-bypass-fpga.sh  runtime PL reload on vendor rootfs
 scripts/package-boot.sh   .bit → .bit.bin (+ optional BOOT.BIN)
 docs/                     block-design, runtime-load, dfe-rf-slot, ofdm-phy-slot, test-plan
@@ -120,8 +120,8 @@ build manifest recording the exact source commits and tool versions.
 | `bypass` impl (Vivado 2026.1, `2026-12-04`) | PASS — `no_clock=0`, WNS **+0.139 ns**, WHS **+0.040 ns**, TNS/THS `0.000 ns`, `12,581` LUT (23.65%), `21,908` FF (20.59%), `2` BRAM (1.43%), `72` DSP (32.73%) |
 | `dfe_rf` v2.1 (`0x00020101`) RTL sim (`TC-SIM-01..08`) | PASS `8/8` (`run-sim.sh`, `--project-only` BD ok; full v2.1 Vivado bit + HW retest pending; prior v2.0 `2026-12-04` impl: WNS **+0.132 ns**, WHS **+0.044 ns**, `14,014` LUT, `25,762` FF, `2.5` BRAM, `84` DSP) |
 | Live HW `.200` & `.201` (`dfe_rf` v2.0 baseline, `2026-12-04`) | PASS — `load-bypass-fpga.sh`, `TC-HW-01` 5/5, `TC-HW-02` 4/4, `TC-HW-07` 8/8 (`VER=0x00020001`), `TC-HW-04` 0 bit errors / 101.6 Mbits, `tc-hw-dfe-dsp.py` PASS (`DC 0.0`, `TX Polar CFR 0.062 deg`, `RX IQ IRR +80.82 / +80.56 dB`); v2.1 HW retest pending |
-| `ofdm_phy` v4.1 (`0x00040102`) impl (Vivado 2026.1, `2026-12-05`) | PASS — `no_clock=0`, WNS **+0.011 ns** (`rx_clk` 250 MHz: `+0.011 ns`, `clk_fpga_0` 100 MHz: `+0.054 ns`), WHS **+0.038 ns**, TNS/THS `0.000 ns`, WPWS **+0.264 ns**, 0 `user_slot_0` Critical/Unsafe/Unknown CDCs (612 paths), 4/4 Gray bus-skew met (`0.977..1.996 ns <= 4.000 ns`), `40,272` LUT (75.70%), `54,932` FF (51.63%), `10` BRAM (7.14%), `140` DSP (63.64%) |
-| `ofdm_phy` v4.1 RTL sim (`TC-OFDM-SIM-01..17`) | PASS `17/17` (`run-sim-ofdm.sh` + 17-entry `tv_manifest.txt` all-rate + openofdm vectors, pop-during-dropped-decode, `SERVICE!=0` FCS reject, `pre_ltf` ring-overflow clamp, CSI LLR scaling, `close_only` abort recovery) |
-| Live HW `.200` & `.201` (`ofdm_phy` v4.0 baseline, `2026-12-04`) | PASS @ 20 MSPS loopback + 2-board OTA (`VER=0x00040002`, 4/4 rates `6/12/24/36 Mbps` + 262 KiB OTA `sha256_match=true`); v4.1 (`0x00040102`) HW retest pending |
+| `ofdm_phy` v4.2 (`0x00040202`) impl (Vivado 2026.1, `2026-12-05`) | PASS — `no_clock=0`, `unconstrained_internal_endpoints=0`, WNS **+0.016 ns** (`rx_clk` 250 MHz: `+0.016 ns`, `clk_fpga_0` 100 MHz: `+0.186 ns`, `clk_fpga_1` 200 MHz: `+3.700 ns`), WHS **+0.015 ns**, TNS/THS/TPWS `0.000 ns`, WPWS **+0.264 ns**, 0 `impl_1` XDC match warnings, 4/4 `user_slot_0` Gray bus-skew met (`0.817..1.025 ns <= 4.000 ns`), `fpga_platform_cdc.rpt` `No ASYNC_REG = 0` (2,788 chip endpoints; `user_slot_cdc.xdc` + `ofdm_phy_cdc.xdc` intact), chip **`39,089` LUT (`73.48%`)**, **`53,318` FF (`50.11%`)**, **`10` BRAM (`7.14%`)**, **`149` DSP (`67.73%`)** (`user_slot_0` synth: `26,804` LUT, `31,208` FF, `8` BRAM, `77` DSP) |
+| `ofdm_phy` v4.2 RTL sim (`TC-OFDM-SIM-01..20`) | PASS `20/20` (`run-sim-ofdm.sh` + 21-entry `tv_manifest.txt` all-rate + openofdm + SFO vectors, Type-II SFO phase-slope + integer CP slip tracking, `sfo_track_en` A/B gate, `OFDM_SFO_STATUS @ 0x88`, pop-during-dropped-decode, `SERVICE!=0` FCS reject, `pre_ltf` clamp, CSI LLR scaling, `close_only` abort recovery) |
+| Live HW `.200` & `.201` (`ofdm_phy` v4.0 baseline, `2026-12-04`) | PASS @ 20 MSPS loopback + 2-board OTA (`VER=0x00040002`, 4/4 rates `6/12/24/36 Mbps` + 262 KiB OTA `sha256_match=true`); v4.2 (`0x00040202`) HW retest pending |
 
 See `docs/test-plan.md`, `docs/block-design.md`, `docs/runtime-load.md`, `docs/dfe-rf-slot.md`, and `docs/ofdm-phy-slot.md`.

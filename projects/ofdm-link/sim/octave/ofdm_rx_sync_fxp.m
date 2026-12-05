@@ -11,18 +11,19 @@ function [psdu, info] = ofdm_rx_sync_fxp(rx, opts)
 %   - Bit-exact 16-bit 64-pt Radix-2^2 SDF FFT (ofdm_fft_sdf.v):
 %       <<2 internal scaling, +1>>1 butterfly rounding, Q1.14 quarter-wave
 %       twiddles (+8192>>14), final +2>>2 output rounding + sat16
-%   - Fixed-point 1-tap channel equalizer + CORDIC common pilot phase
+%   - Fixed-point 1-tap channel equalizer + CORDIC CPE + Type-II SFO & CP slip
 %
 % Bit-exact RTL comparison hook (optional 2nd arg `opts` struct):
-%   - opts.trace = true : populates info.trace (rx_i/q, dphi_*, rx1/rx2, Y1/Y2, sig_Y)
+%   - opts.trace = true      : populates info.trace (rx_i/q, dphi_*, rx1/rx2, Y1/Y2, sig_Y)
+%   - opts.sfo_track_en      : enable/disable Type-II SFO + CP slip (default true)
 %   - opts.op = 'fft64'      : returns [Y_i, Y_q] = fft64_fxp(opts.i, opts.q)
 %   - opts.op = 'cordic_vec' : returns [ang_bam20, mag] = cordic_vec_20(opts.x, opts.y)
 %   - opts.op = 'cordic_nco' : returns [yi, yq] = cordic_nco_rotate(opts.i, opts.q, opts.dphi)
 %
 % Documented remaining gaps vs RTL (projects/fpga-platform/rtl/ofdm_phy):
-%   1) Equalizer divider (ofdm_chan_eq.v): RTL computes 1/|H|^2 via a 2-engine
-%      8-cycle Radix-4 iterative divider + CLZ normalization, applies Q1.14
-%      14-cycle CORDIC CPE derotation BEFORE ZF division, and outputs Q3.12;
+%   1) Equalizer divider (ofdm_chan_eq.v): RTL computes 1/|H|^2 via a 4-engine
+%      8-cycle Radix-4 iterative divider + CLZ normalization, applies Q1.15
+%      incremental CORDIC CPE+SFO derotation BEFORE ZF division, and outputs Q3.12;
 %      this model computes invH via double division and rotates AFTER eq.
 %   2) Viterbi backend (ofdm_demap_deint.v + ofdm_viterbi_k7.v): RTL uses
 %      4-bit CSI-weighted soft LLRs and a sliding-window soft Viterbi; this
@@ -48,6 +49,10 @@ if nargin >= 2 && isstruct(opts) && isfield(opts, 'op')
 end
 
 do_trace = (nargin >= 2 && isstruct(opts) && isfield(opts, 'trace') && opts.trace);
+sfo_track_en = true;
+if nargin >= 2 && isstruct(opts) && isfield(opts, 'sfo_track_en')
+  sfo_track_en = logical(opts.sfo_track_en);
+end
 
 p = params_80211a();
 polarity = pilot_polarity127();
@@ -209,7 +214,7 @@ invH_q(used) = round(-268435456.0 * H_q(used) ./ max(1.0, hmag2));
 
 % ---------- 7. SIGNAL Symbol ----------
 pos = ltf_start + 128;
-[symsig, sig_Y_i, sig_Y_q] = extract_symbol_fxp(rx2_i, rx2_q, pos, invH_i, invH_q, inv_sh, p, polarity(1));
+[symsig, sig_Y_i, sig_Y_q, ~] = extract_symbol_fxp(rx2_i, rx2_q, pos, 16, invH_i, invH_q, inv_sh, p, polarity(1), false, 0);
 sbits = demapper80211(symsig, 1);
 sdeint = deinterleave80211(sbits, 48, 1);
 sigdec = viterbi80211(sdeint, 1/2, true);
@@ -252,7 +257,11 @@ crate = p.rates(ri).crate;
 ncbps = p.rates(ri).ncbps;
 ndbps = p.rates(ri).ndbps;
 nsym  = ceil((16 + nbytes*8 + 6) / ndbps);
-if pos + 80*(1 + nsym) - 1 > N
+min_sym_len = 79;
+if ~sfo_track_en
+  min_sym_len = 80;
+end
+if pos + 80 + min_sym_len * nsym - 1 > N
   info.err = 'truncated frame before end of DATA symbols';
   psdu = [];
   return;
@@ -261,13 +270,50 @@ end
 allbits = zeros(1, nsym * ncbps);
 all_eq_syms = zeros(1, nsym * 48);
 pos = pos + 80;
+theta_bam20 = 0;
+omega_q26 = 0;
+sfo_slips = 0;
+pending_slip = 0;
 for s = 1:nsym
-  dsym = extract_symbol_fxp(rx2_i, rx2_q, pos, invH_i, invH_q, inv_sh, p, polarity(mod(s,127)+1));
+  cp_len = 16;
+  if sfo_track_en && pending_slip ~= 0
+    cp_len = 16 + pending_slip;
+  end
+  sym_len = cp_len + 64;
+  if pos + sym_len - 1 > N
+    info.err = 'truncated frame before end of DATA symbols';
+    psdu = [];
+    return;
+  end
+  [~, ~, ~, theta_meas_bam20, eq_i_sym, eq_q_sym, phi_bam20] = ...
+    extract_symbol_fxp(rx2_i, rx2_q, pos, cp_len, invH_i, invH_q, inv_sh, p, polarity(mod(s,127)+1), false, 0);
+  if sfo_track_en
+    theta_pred = mod(theta_bam20 + floor((omega_q26 + 32) / 64) + pending_slip * 16384 + 524288, 1048576) - 524288;
+    err_bam20 = mod(theta_meas_bam20 - theta_pred + 524288, 1048576) - 524288;
+    theta_bam20 = mod(theta_pred + floor((err_bam20 + 2) / 4) + 524288, 1048576) - 524288;
+    omega_q26 = min(24576, max(-24576, omega_q26 + 2 * err_bam20));
+    dsym = derotate_sfo_fxp(eq_i_sym(p.idx_data), eq_q_sym(p.idx_data), phi_bam20, theta_bam20);
+    theta_next = mod(theta_bam20 + floor((omega_q26 + 32) / 64) + 524288, 1048576) - 524288;
+    if theta_next > 8192
+      pending_slip = -1;
+      sfo_slips = sfo_slips - 1;
+    elseif theta_next < -8192
+      pending_slip = 1;
+      sfo_slips = sfo_slips + 1;
+    else
+      pending_slip = 0;
+    end
+  else
+    dsym = derotate_sfo_fxp(eq_i_sym(p.idx_data), eq_q_sym(p.idx_data), phi_bam20, 0);
+  end
   db = demapper80211(dsym, nbpsc);
   all_eq_syms((s-1)*48+1 : s*48) = dsym;
   allbits((s-1)*ncbps+1 : s*ncbps) = db;
-  pos = pos + 80;
+  pos = pos + sym_len;
 end
+info.sfo_omega_q26 = omega_q26;
+info.sfo_ppm_est = (double(omega_q26) / 64.0 / (80.0 * 16384.0)) * 1e6;
+info.sfo_slips = sfo_slips;
 
 ideal_syms = mapper80211(demapper80211(all_eq_syms, nbpsc), nbpsc);
 evm_err = mean(abs(all_eq_syms - ideal_syms).^2);
@@ -304,29 +350,111 @@ if do_trace
 end
 end
 
-function [dsym, Y_i, Y_q] = extract_symbol_fxp(rx_i, rx_q, pos, invH_i, invH_q, inv_sh, p, pol)
-if pos + 79 > numel(rx_i)
+function [dsym, Y_i, Y_q, theta_meas_bam20, eq_i, eq_q, phi_bam20] = extract_symbol_fxp(rx_i, rx_q, pos, cp_len, invH_i, invH_q, inv_sh, p, pol, apply_sfo, theta_bam20)
+if pos + cp_len + 63 > numel(rx_i)
   dsym = zeros(1, 48);
   Y_i = zeros(1, 64);
   Y_q = zeros(1, 64);
+  theta_meas_bam20 = 0;
+  eq_i = zeros(1, 64);
+  eq_q = zeros(1, 64);
+  phi_bam20 = 0;
   return;
 end
-[Y_i, Y_q] = fft64_fxp(rx_i(pos+16:pos+79) * 16, rx_q(pos+16:pos+79) * 16);
+[Y_i, Y_q] = fft64_fxp(rx_i(pos+cp_len:pos+cp_len+63) * 16, rx_q(pos+cp_len:pos+cp_len+63) * 16);
 used = [p.idx_data, p.idx_pilot];
 eq_i = zeros(1, 64);
 eq_q = zeros(1, 64);
 eq_i(used) = round((Y_i(used) .* invH_i(used) - Y_q(used) .* invH_q(used)) / (2^inv_sh));
 eq_q(used) = round((Y_i(used) .* invH_q(used) + Y_q(used) .* invH_i(used)) / (2^inv_sh));
 
-% Common pilot phase error via 14-iter integer CORDIC
+% Common pilot phase error + equal-spacing slope via 14-iter integer CORDIC
 pr_i = eq_i(p.idx_pilot);
 pr_q = eq_q(p.idx_pilot);
 pexp = [1, 1, 1, -1] .* pol;
-z_re = sum(pr_i .* pexp);
-z_im = sum(pr_q .* pexp);
+zp_i = pr_i .* pexp;
+zp_q = pr_q .* pexp;
+z_re = sum(zp_i);
+z_im = sum(zp_q);
 [phi_bam20, ~] = cordic_vec_20(z_re, z_im);
 
-[der_i, der_q] = cordic_rot_single(eq_i(p.idx_data), eq_q(p.idx_data), -phi_bam20);
+s_re = 0;
+s_im = 0;
+for m = 1:3
+  s_re = s_re + zp_i(m+1)*zp_i(m) + zp_q(m+1)*zp_q(m);
+  s_im = s_im + zp_q(m+1)*zp_i(m) - zp_i(m+1)*zp_q(m);
+end
+[s_ang_bam20, ~] = cordic_vec_20(s_re, s_im);
+theta_meas_bam20 = floor((s_ang_bam20 * 18725 + 131072) / 262144);
+
+if apply_sfo
+  dsym = derotate_sfo_fxp(eq_i(p.idx_data), eq_q(p.idx_data), phi_bam20, theta_bam20);
+else
+  [der_i, der_q] = cordic_rot_single(eq_i(p.idx_data), eq_q(p.idx_data), -phi_bam20);
+  dsym = (der_i + 1i * der_q) / 4096.0;
+end
+end
+
+function [cos_q15, sin_q15] = cordic_cs_q15(phi_bam20)
+%CORDIC_CS_Q15  14-cycle iterative CORDIC producing Q1.15 (cos, sin) matching RTL.
+persistent atan_lut K_q17
+if isempty(atan_lut)
+  atan_lut = round(atan(2.^(-(0:13))) / (2*pi) * 1048576);
+  K_q17 = round(131072 * prod(1 ./ sqrt(1 + 2.^(-2*(0:13)))));  % 79594
+end
+ang = mod(phi_bam20 + 524288, 1048576) - 524288;
+if ang > 262144
+  x = 0; y = K_q17; a = ang - 262144;
+elseif ang < -262144
+  x = 0; y = -K_q17; a = ang + 262144;
+else
+  x = K_q17; y = 0; a = ang;
+end
+for k = 0:13
+  sh = 2^k;
+  if a >= 0
+    xn = x - floor(y / sh);
+    yn = y + floor(x / sh);
+    a = a - atan_lut(k+1);
+  else
+    xn = x + floor(y / sh);
+    yn = y - floor(x / sh);
+    a = a + atan_lut(k+1);
+  end
+  x = xn;
+  y = yn;
+end
+cos_q15 = min(32767, max(-32768, floor((x + 2) / 4)));
+sin_q15 = min(32767, max(-32768, floor((y + 2) / 4)));
+end
+
+function dsym = derotate_sfo_fxp(eq_data_i, eq_data_q, phi_bam20, theta_bam20)
+%DEROTATE_SFO_FXP  Incremental Q1.15 phasor rotation across 48 data bins.
+if theta_bam20 == 0
+  [der_i, der_q] = cordic_rot_single(eq_data_i, eq_data_q, -phi_bam20);
+  dsym = (der_i + 1i * der_q) / 4096.0;
+  return;
+end
+[c_cur, s_cur] = cordic_cs_q15(-phi_bam20 + 26 * theta_bam20);
+[c1, s1] = cordic_cs_q15(-theta_bam20);
+[c2, s2] = cordic_cs_q15(-2 * theta_bam20);
+der_i = zeros(1, 48);
+der_q = zeros(1, 48);
+for idx = 1:48
+  c14 = floor((c_cur + 1) / 2);
+  s14 = floor((s_cur + 1) / 2);
+  der_i(idx) = floor((eq_data_i(idx) * c14 - eq_data_q(idx) * s14 + 8192) / 16384);
+  der_q(idx) = floor((eq_data_i(idx) * s14 + eq_data_q(idx) * c14 + 8192) / 16384);
+  if idx == 5 || idx == 18 || idx == 24 || idx == 30 || idx == 43
+    cn = floor((c_cur * c2 - s_cur * s2 + 16384) / 32768);
+    sn = floor((c_cur * s2 + s_cur * c2 + 16384) / 32768);
+  else
+    cn = floor((c_cur * c1 - s_cur * s1 + 16384) / 32768);
+    sn = floor((c_cur * s1 + s_cur * c1 + 16384) / 32768);
+  end
+  c_cur = min(32767, max(-32768, cn));
+  s_cur = min(32767, max(-32768, sn));
+end
 dsym = (der_i + 1i * der_q) / 4096.0;
 end
 

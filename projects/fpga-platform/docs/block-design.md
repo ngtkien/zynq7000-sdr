@@ -120,7 +120,7 @@ In 2R2T LVDS, `l_clk` is ~2× sample rate with `adc_valid` every other cycle (up
 | `0x7C420000` | TX DMA | `7c420000.dma` |
 | `0x7C430000` | `axi_spi` | PL QSPI master |
 | `0x7C440000` | `axi_tdd_0` | TDD (24-bit `TDD_SYNC` counter) |
-| `0x43C00000` | `user_slot_0` | Profile-dependent slot (omitted in `bypass`; `dfe_rf` v2.1 `0x00020101` or `ofdm_phy` v4.1 `0x00040102`) |
+| `0x43C00000` | `user_slot_0` | Profile-dependent slot (omitted in `bypass`; `dfe_rf` v2.1 `0x00020101` or `ofdm_phy` v4.2 `0x00040202`) |
 
 Moving a base without a matching device-tree change breaks the vendor rootfs
 path — bypass profile must keep these addresses.

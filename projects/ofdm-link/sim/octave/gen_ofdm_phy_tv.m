@@ -10,7 +10,8 @@ function gen_ofdm_phy_tv(out_dir)
 %   5) stim5..stim12 (6,9,12,18,24,36,48,54) : Corrected ofdm_tx packets across all 8 rates w/ FCS
 %   6) golden_<rate>m.mem / _psdu.mem        : All 7 available openofdm conducted captures (6,9,12,18,24,36,48 Mbps;
 %                                              no 54 Mbps capture exists in testing_inputs/conducted/)
-%   7) tv_manifest.txt                       : Space-separated manifest for RTL testbench $fscanf:
+%   7) stim_sfo_{p50_54m,n50_54m,p150_6m,n150_6m} : Phase C3 SFO + coupled CFO stimuli (n_samples <= 32768)
+%   8) tv_manifest.txt                       : Space-separated manifest for RTL testbench $fscanf:
 %                                              <name> <iq_file> <psdu_file> <n_samples> <psdu_bytes> <psdu_words> <rate_mbps>
 
 script_dir = fileparts(mfilename('fullpath'));
@@ -242,6 +243,26 @@ for ri = 1:numel(avail_rates)
   end
 end
 
+% -------------------------------------------------------------------------
+% Phase C3 SFO + coupled CFO stimuli (max 32768 samples, <= 2044 PSDU bytes)
+% -------------------------------------------------------------------------
+sfo_specs = {
+  'stim_sfo_p50_54m',  'stim_sfo_p50_54m.mem',  'stim_sfo_p50_54m_psdu.mem',  'SFO_P50_54M_',  1496, 54,  50e-6, 5200;
+  'stim_sfo_n50_54m',  'stim_sfo_n50_54m.mem',  'stim_sfo_n50_54m_psdu.mem',  'SFO_N50_54M_',  1496, 54, -50e-6, 5200;
+  'stim_sfo_p150_6m',  'stim_sfo_p150_6m.mem',  'stim_sfo_p150_6m_psdu.mem',  'SFO_P150_06M_',  796,  6, 150e-6, 22400;
+  'stim_sfo_n150_6m',  'stim_sfo_n150_6m.mem',  'stim_sfo_n150_6m_psdu.mem',  'SFO_N150_06M_',  796,  6,-150e-6, 22400;
+};
+for k = 1:size(sfo_specs, 1)
+  name_k = sfo_specs{k, 1}; iq_f = sfo_specs{k, 2}; ps_f = sfo_specs{k, 3};
+  pref_k = sfo_specs{k, 4}; nb_k = sfo_specs{k, 5}; rate_k = sfo_specs{k, 6};
+  ppm_k  = sfo_specs{k, 7}; tsmp_k = sfo_specs{k, 8};
+  psdu_k = gen_sfo_tv(out_dir, iq_f, ps_f, pref_k, nb_k, rate_k, ppm_k, tsmp_k);
+  if tsmp_k > 32768 || numel(psdu_k) > 2044
+    error('%s exceeds RTL bounds', name_k);
+  end
+  manifest_rows{end+1} = {name_k, iq_f, ps_f, tsmp_k, numel(psdu_k), ceil(numel(psdu_k)/4), rate_k}; %#ok<AGROW>
+end
+
 % Write space-separated tv_manifest.txt for RTL $fscanf
 mfh = fopen(fullfile(out_dir, 'tv_manifest.txt'), 'w');
 if mfh < 0
@@ -287,6 +308,52 @@ stim = [pre_noise, wf_12b, post_noise];
 [psdu_rx, rx_info] = ofdm_rx_sync_fxp(double(si) + 1i * double(sq));
 if ~rx_info.ok || ~rx_info.service_ok || rx_info.mbps ~= mbps || ~isequal(uint8(psdu_rx), psdu)
   error('Multi-rate self-check failed at %d Mbps', mbps);
+end
+
+write_iq_mem(fullfile(out_dir, iq_name), si, sq);
+write_psdu_le32_mem(fullfile(out_dir, psdu_name), psdu);
+end
+
+function psdu = gen_sfo_tv(out_dir, iq_name, psdu_name, prefix, n_body, mbps, ppm, total_smp)
+body = zeros(1, n_body, 'uint8');
+prefix_u8 = uint8(double(prefix));
+np = min(n_body, numel(prefix_u8));
+body(1:np) = prefix_u8(1:np);
+for k = (np + 1):n_body
+  body(k) = uint8(mod(k * 29 + mbps * 7 + 13, 256));
+end
+psdu = [body, fcs32_le(body)];
+
+[wf, ~] = ofdm_tx(psdu, mbps);
+wp_pad = [zeros(1, 64), wf, zeros(1, 160)];
+t_rx = (0:(numel(wp_pad) - 1)) * (1.0 + ppm);
+wf_sfo = interp1(0:(numel(wp_pad) - 1), wp_pad, t_rx, 'spline', 0);
+cfo_hz = 2.45e9 * ppm;
+wf_sfo = wf_sfo .* exp(1i * 2 * pi * (cfo_hz / 20e6) * (0:(numel(wf_sfo) - 1)));
+% Trim leading zero pad back to 16 samples before STF while keeping trailing guard
+wf_sfo = wf_sfo(49 : 48 + numel(wf) + 96);
+pk = max(max(abs(real(wf_sfo))), max(abs(imag(wf_sfo))));
+wf_12b = wf_sfo * (1400.0 / pk);
+
+n_pre = 128;
+n_post = total_smp - n_pre - numel(wf_12b);
+if n_post < 48
+  error('total_smp=%d too small for SFO vector %s (wf_sfo=%d)', total_smp, iq_name, numel(wf_12b));
+end
+pre_noise  = 5.0 * (randn(1, n_pre)  + 1i * randn(1, n_pre));
+post_noise = 8.0 * (randn(1, n_post) + 1i * randn(1, n_post));
+stim = [pre_noise, wf_12b, post_noise];
+[si, sq] = quantize_12b(stim);
+
+[psdu_rx, rx_info] = ofdm_rx_sync_fxp(double(si) + 1i * double(sq), struct('sfo_track_en', true));
+if ~rx_info.ok || ~rx_info.service_ok || rx_info.mbps ~= mbps || ~isequal(uint8(psdu_rx), psdu)
+  error('SFO vector self-check failed for %s', iq_name);
+end
+if mbps == 54
+  [psdu_off, ~] = ofdm_rx_sync_fxp(double(si) + 1i * double(sq), struct('sfo_track_en', false));
+  if isequal(uint8(psdu_off), psdu)
+    error('SFO A/B sanity check failed: %s decoded without SFO tracking', iq_name);
+  end
 end
 
 write_iq_mem(fullfile(out_dir, iq_name), si, sq);

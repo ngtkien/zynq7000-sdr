@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Burst OFDM RF link driver using ctypes against libiio.so and ofdm_phy v3.2 CSRs.
+"""Burst OFDM RF link driver using ctypes against libiio.so and ofdm_phy v3.2..v4.2 CSRs.
 
 Hardware mapping (default PlutoSky 7020 two-board bench):
   - TX board (.201): cf-ad9361-dds-core-lpc, ch0 voltage0 (I) + voltage1 (Q) int16
     with 12-bit DAC words in [15:4] and trailing 0+0j idle pad.
   - RX board (.200): cf-ad9361-lpc, ch0 voltage0 (I) + voltage1 (Q) int16,
     CTRL=0x00000084, OFDM_FRAME_CFG=(pre_ltf << 16) | frame_samples,
-    OFDM_CTRL=0x00000017 (mon | gate | cfo_comp | tag, out_fft_en=0).
+    OFDM_CTRL=0x00000017 (v3.2), 0x00000117 (v4.0/v4.1), or 0x00000917 (v4.2 + SFO).
 """
 import argparse
 import atexit
@@ -65,16 +65,20 @@ REG_OFDM_FCS_OK_CNT = 0x78
 REG_OFDM_FCS_BAD_CNT = 0x7C
 REG_OFDM_LAST_SIG = 0x80
 REG_OFDM_PKT_FIFO_STATUS = 0x84
+REG_OFDM_SFO_STATUS = 0x88
 
 SAFE_CTRL_RESET = 0x00000083
 SAFE_OFDM_CTRL_RESET = 0x00000001
 SAFE_OFDM_CTRL_V4_RESET = 0x00000101
+SAFE_OFDM_CTRL_V4_2_RESET = 0x00000901
 SAFE_OFDM_FRAME_CFG_RESET = 0x00A00320
 
 RX_CTRL_DC_EN = 0x00000084
 RX_OFDM_CTRL_GATED_TAG = 0x00000017
 RX_OFDM_CTRL_V4_DEC = 0x00000117
+RX_OFDM_CTRL_V4_2_DEC = 0x00000917
 V4_DEC_MIN_VERSION = 0x00040002
+V4_SFO_MIN_VERSION = 0x00040202
 
 _RATE_CODE_TO_MBPS = {
     0xD: 6, 0xF: 9, 0x5: 12, 0x7: 18,
@@ -85,6 +89,24 @@ _RATE_CODE_TO_MBPS = {
 def _s32(val: int) -> int:
     val &= 0xFFFFFFFF
     return val - 0x100000000 if (val & 0x80000000) else val
+
+
+def _s16(val: int) -> int:
+    val &= 0xFFFF
+    return val - 0x10000 if (val & 0x8000) else val
+
+
+def _s8(val: int) -> int:
+    val &= 0xFF
+    return val - 0x100 if (val & 0x80) else val
+
+
+def _safe_ofdm_ctrl_for_version(ver: int) -> int:
+    if ver >= V4_SFO_MIN_VERSION:
+        return SAFE_OFDM_CTRL_V4_2_RESET
+    if ver >= V4_DEC_MIN_VERSION:
+        return SAFE_OFDM_CTRL_V4_RESET
+    return SAFE_OFDM_CTRL_RESET
 
 
 class LibIIO:
@@ -395,7 +417,7 @@ class BoardCSR:
 
     def configure_tx(self, clear_stats: bool = True):
         ver = self.read_version()
-        ofdm_ctrl_safe = SAFE_OFDM_CTRL_V4_RESET if ver >= V4_DEC_MIN_VERSION else SAFE_OFDM_CTRL_RESET
+        ofdm_ctrl_safe = _safe_ofdm_ctrl_for_version(ver)
         pairs = [
             (REG_CTRL, SAFE_CTRL_RESET),
             (REG_OFDM_CTRL, ofdm_ctrl_safe),
@@ -404,9 +426,20 @@ class BoardCSR:
             pairs.append((REG_STAT_CTRL, 0x00000001))
         self.write_many(pairs)
 
-    def configure_rx(self, pre_ltf_samples: int = 160, frame_samples: int = 8288, clear_stats: bool = True):
+    def configure_rx(
+        self,
+        pre_ltf_samples: int = 160,
+        frame_samples: int = 8288,
+        clear_stats: bool = True,
+        sfo_track: bool = True,
+    ):
         ver = self.read_version()
-        ofdm_ctrl_val = RX_OFDM_CTRL_V4_DEC if ver >= V4_DEC_MIN_VERSION else RX_OFDM_CTRL_GATED_TAG
+        if ver >= V4_SFO_MIN_VERSION:
+            ofdm_ctrl_val = RX_OFDM_CTRL_V4_2_DEC if sfo_track else RX_OFDM_CTRL_V4_DEC
+        elif ver >= V4_DEC_MIN_VERSION:
+            ofdm_ctrl_val = RX_OFDM_CTRL_V4_DEC
+        else:
+            ofdm_ctrl_val = RX_OFDM_CTRL_GATED_TAG
         frame_cfg = ((int(pre_ltf_samples) & 0x3FF) << 16) | (int(frame_samples) & 0xFFFF)
         pairs = [
             (REG_CTRL, RX_CTRL_DC_EN),
@@ -424,7 +457,7 @@ class BoardCSR:
             ver = self._version if self._version is not None else self.read_version()
         except Exception:
             ver = 0
-        ofdm_ctrl_safe = SAFE_OFDM_CTRL_V4_RESET if ver >= V4_DEC_MIN_VERSION else SAFE_OFDM_CTRL_RESET
+        ofdm_ctrl_safe = _safe_ofdm_ctrl_for_version(ver)
         self.write_many([
             (REG_CTRL, SAFE_CTRL_RESET),
             (REG_OFDM_CTRL, ofdm_ctrl_safe),
@@ -455,7 +488,7 @@ class BoardCSR:
         cfo_bam20 = _s32(d[REG_OFDM_LAST_CFO])
         last_sig = d[REG_OFDM_LAST_SIG]
         last_sig_rate_code = (last_sig >> 24) & 0xF
-        return {
+        stats = {
             'magic': f'0x{d[REG_MAGIC]:08X}',
             'version': f'0x{d[REG_VERSION]:08X}',
             'ctrl': f'0x{d[REG_CTRL]:08X}',
@@ -484,6 +517,17 @@ class BoardCSR:
             'last_sig_fcs_ok': bool((last_sig >> 31) & 1),
             'last_sig_he': bool((last_sig >> 30) & 1),
         }
+        if d[REG_VERSION] >= V4_SFO_MIN_VERSION:
+            sfo_raw = self.read(REG_OFDM_SFO_STATUS)
+            omega_q26 = _s16(sfo_raw)
+            stats.update({
+                'sfo_status': f'0x{sfo_raw:08X}',
+                'sfo_total_slips': (sfo_raw >> 24) & 0xFF,
+                'sfo_last_net_slips': _s8(sfo_raw >> 16),
+                'sfo_last_omega_q26': omega_q26,
+                'sfo_ppm_est': round(omega_q26 / 83.88608, 2),
+            })
+        return stats
 
 
 def _chk_iio(rc: int, what: str):
@@ -852,6 +896,7 @@ class OfdmBurstRx:
         rx_buf_samples: int = 16384,
         configure_csr: bool = True,
         strict_tag_cfg: bool = True,
+        sfo_track: bool = True,
         timeout_ms: int = 3000,
     ):
         self.board_ip = board_ip.replace('ip:', '')
@@ -862,6 +907,7 @@ class OfdmBurstRx:
         self.pre_ltf_samples = int(pre_ltf_samples)
         self.frame_samples = int(frame_samples)
         self.rx_buf_samples = int(rx_buf_samples)
+        self.sfo_track = bool(sfo_track)
         self.csr = BoardCSR(self.board_ip)
         self._phy_lock = threading.Lock()
         self._phy_rx0 = None
@@ -881,6 +927,7 @@ class OfdmBurstRx:
                     pre_ltf_samples=self.pre_ltf_samples,
                     frame_samples=self.frame_samples,
                     clear_stats=True,
+                    sfo_track=self.sfo_track,
                 )
             self.ctx = iio.iio_create_network_context(self.board_ip.encode())
             if not self.ctx:
@@ -933,13 +980,26 @@ class OfdmBurstRx:
                         'rx hardwaregain',
                     )
 
-    def reconfigure_frame_cfg(self, pre_ltf_samples: int, frame_samples: int, clear_stats: bool = True):
+    def reconfigure_frame_cfg(
+        self,
+        pre_ltf_samples: int,
+        frame_samples: int,
+        clear_stats: bool = True,
+        sfo_track: bool | None = None,
+    ):
         self.pre_ltf_samples = int(pre_ltf_samples)
         self.frame_samples = int(frame_samples)
+        if sfo_track is not None:
+            self.sfo_track = bool(sfo_track)
         self.parser.expected_pre_ltf = self.pre_ltf_samples
         self.parser.expected_frame_samples = self.frame_samples
         self.parser.reset()
-        self.csr.configure_rx(self.pre_ltf_samples, self.frame_samples, clear_stats=clear_stats)
+        self.csr.configure_rx(
+            self.pre_ltf_samples,
+            self.frame_samples,
+            clear_stats=clear_stats,
+            sfo_track=self.sfo_track,
+        )
 
     def refill_once(self):
         """Refill RX buffer once. Returns list of (tag, iq_i16) or None on timeout."""

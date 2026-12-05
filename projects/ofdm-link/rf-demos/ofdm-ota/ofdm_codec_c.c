@@ -1095,18 +1095,8 @@ int ofdm_decode_frame_iq(
         sum_zp_im += zi;
     }
     float cpe0 = atan2f(sum_zp_im, sum_zp_re);
-    float dc0 = cosf(-cpe0), ds0 = sinf(-cpe0);
-    float zd_re[4], zd_im[4];
-    for (int m = 0; m < 4; ++m) {
-        zd_re[m] = zp_re[m] * dc0 - zp_im[m] * ds0;
-        zd_im[m] = zp_re[m] * ds0 + zp_im[m] * dc0;
-    }
-    float sd_re = 0.0f, sd_im = 0.0f;
-    for (int m = 0; m < 3; ++m) {
-        sd_re += zd_re[m + 1] * zd_re[m] + zd_im[m + 1] * zd_im[m];
-        sd_im += zd_im[m + 1] * zd_re[m] - zd_re[m + 1] * zd_im[m];
-    }
-    float slope0 = atan2f(sd_im, sd_re) / 14.0f;
+    /* L-SIG is always 1 symbol; keep CPE-only (|tau_0| < 0.003 smp) to avoid 4-pilot noise */
+    float slope0 = 0.0f;
 
     float eq_lsig_re[48];
     for (int c = 0; c < 48; ++c) {
@@ -1136,7 +1126,7 @@ int ofdm_decode_frame_iq(
 
     int req_syms = (16 + psdu_len * 8 + 6 + n_dbps - 1) / n_dbps;
     *out_n_syms = req_syms;
-    if (work_n < 208 + req_syms * 80 || req_syms * n_dbps > MAX_TRELLIS_STEPS) {
+    if (work_n < 208 + req_syms * 79 || req_syms * n_dbps > MAX_TRELLIS_STEPS) {
         goto cleanup;
     }
 
@@ -1146,10 +1136,23 @@ int ofdm_decode_frame_iq(
         goto cleanup;
     }
 
+    const float two_pi = 6.28318530717958647692f;
+    const float two_pi_64 = two_pi / 64.0f;
+    const float pi_64 = 0.5f * two_pi_64;
+    const float alpha_sfo = 0.25f;
+    const float beta_sfo = 0.03125f;
+    float theta_state = 0.0f;
+    float omega_state = 0.0f;
+    int pending_slip = 0;
+    int cur_off = 208;
+
     double sum_cpe = 0.0, sum_slope = 0.0;
     for (int s = 0; s < req_syms; ++s) {
-        int off = 208 + s * 80 + 16;
-        fft64(w_re + off, w_im + off, y_re, y_im);
+        int cp_len = 16 + pending_slip;
+        if (cur_off + cp_len + 64 > work_n) {
+            goto cleanup;
+        }
+        fft64(w_re + cur_off + cp_len, w_im + cur_off + cp_len, y_re, y_im);
 
         float pol = (float)g_polarity[(1 + s) % 127];
         sum_zp_re = 0.0f;
@@ -1166,18 +1169,20 @@ int ofdm_decode_frame_iq(
             sum_zp_im += zi;
         }
         float cpe = atan2f(sum_zp_im, sum_zp_re);
-        float dc = cosf(-cpe), ds = sinf(-cpe);
-        for (int m = 0; m < 4; ++m) {
-            zd_re[m] = zp_re[m] * dc - zp_im[m] * ds;
-            zd_im[m] = zp_re[m] * ds + zp_im[m] * dc;
-        }
-        sd_re = 0.0f;
-        sd_im = 0.0f;
+        float sd_re = 0.0f, sd_im = 0.0f;
         for (int m = 0; m < 3; ++m) {
-            sd_re += zd_re[m + 1] * zd_re[m] + zd_im[m + 1] * zd_im[m];
-            sd_im += zd_im[m + 1] * zd_re[m] - zd_re[m + 1] * zd_im[m];
+            sd_re += zp_re[m + 1] * zp_re[m] + zp_im[m + 1] * zp_im[m];
+            sd_im += zp_im[m + 1] * zp_re[m] - zp_re[m + 1] * zp_im[m];
         }
-        float slope = atan2f(sd_im, sd_re) / 14.0f;
+        float slope_meas = atan2f(sd_im, sd_re) / 14.0f;
+        float theta_pred = theta_state + omega_state + (float)pending_slip * two_pi_64;
+        float err_th = atan2f(sinf(slope_meas - theta_pred), cosf(slope_meas - theta_pred));
+        theta_state = atan2f(sinf(theta_pred + alpha_sfo * err_th), cosf(theta_pred + alpha_sfo * err_th));
+        omega_state += beta_sfo * err_th;
+        if (omega_state > 0.002f) omega_state = 0.002f;
+        if (omega_state < -0.002f) omega_state = -0.002f;
+        float slope = theta_state;
+
         sum_cpe += (double)cpe;
         sum_slope += (double)slope;
 
@@ -1227,6 +1232,16 @@ int ofdm_decode_frame_iq(
             float ca = rot_r[c], sa = rot_i[c];
             dst_r[c] = er * ca - ei * sa;
             dst_i[c] = er * sa + ei * ca;
+        }
+
+        cur_off += cp_len + 64;
+        float theta_next = theta_state + omega_state;
+        if (theta_next > pi_64) {
+            pending_slip = -1;
+        } else if (theta_next < -pi_64) {
+            pending_slip = 1;
+        } else {
+            pending_slip = 0;
         }
     }
 

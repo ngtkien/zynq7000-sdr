@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tier-1 RTL simulation for user_slot_ofdm_phy (TC-OFDM-SIM-01..17) using Vivado xsim
+# Tier-1 RTL simulation for user_slot_ofdm_phy (TC-OFDM-SIM-01..20) using Vivado xsim
 # plus Octave test-vector generation and Python IEEE 802.11 FCS decode check.
 set -euo pipefail
 
@@ -53,10 +53,10 @@ xvlog --sv \
 echo "== Step 3: Elaborating tb_user_slot_ofdm_phy =="
 xelab --debug off --timescale 1ns/1ps tb_user_slot_ofdm_phy -s tb_user_slot_ofdm_phy_snap
 
-echo "== Step 4: Running xsim (TC-OFDM-SIM-01..17) =="
+echo "== Step 4: Running xsim (TC-OFDM-SIM-01..20) =="
 xsim tb_user_slot_ofdm_phy_snap -testplusarg "TV_DIR=$TV_DIR" -runall | tee "$WORK_DIR/xsim_ofdm.log"
 
-grep -q "PASS: TC-OFDM-SIM-01..17 ALL GATES PASSED" "$WORK_DIR/xsim_ofdm.log"
+grep -q "PASS: TC-OFDM-SIM-01..20 ALL GATES PASSED" "$WORK_DIR/xsim_ofdm.log"
 
 echo "== Step 5: Python IEEE 802.11 FCS decode on gated simulation dumps =="
 python3 - "$TV_DIR" "$REFDEC_DIR" <<'PY'
@@ -108,4 +108,4 @@ for fname, expect_rate, expect_min_len in (
     print(f'PASS: {fname} decoded rate={decoded["rate"]} Mbps len={decoded["len"]} service_ok=True fcs_ok=True')
 PY
 
-echo "== PASS: Phase C2 OFDM PHY RTL simulation (17/17) & FCS decode complete =="
+echo "== PASS: Phase C3 OFDM PHY RTL simulation (20/20) & FCS decode complete =="

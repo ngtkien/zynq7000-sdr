@@ -13,15 +13,15 @@ proc fpga_platform_impl_tune {} {
   if {[get_runs impl_1 -quiet] eq ""} {
     return
   }
-  catch {
-    set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE Explore [get_runs impl_1]
-    set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
-    set_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE Explore [get_runs impl_1]
-    set_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE Explore [get_runs impl_1]
-    set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
-    set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE Explore [get_runs impl_1]
-    puts "INFO: fpga-platform enabled Explore directives + phys_opt + post_route_phys_opt on impl_1"
-  }
+  set run_obj [get_runs impl_1]
+  catch {set_property STEPS.OPT_DESIGN.ARGS.DIRECTIVE ExploreWithRemap $run_obj}
+  catch {set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE Explore $run_obj}
+  catch {set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true $run_obj}
+  catch {set_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore $run_obj}
+  catch {set_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE AggressiveExplore $run_obj}
+  catch {set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true $run_obj}
+  catch {set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore $run_obj}
+  puts "INFO: fpga-platform impl_1 directives: opt=[get_property STEPS.OPT_DESIGN.ARGS.DIRECTIVE $run_obj] place=[get_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE $run_obj] phys_opt=[get_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED $run_obj]/[get_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE $run_obj] route=[get_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE $run_obj] post_route=[get_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED $run_obj]/[get_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE $run_obj]"
 }
 
 # Extra signoff artifacts beside ADI timing_impl.log

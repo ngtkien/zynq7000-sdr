@@ -126,9 +126,13 @@ module user_slot_ofdm_phy (
   // Live DFE telemetry in l_clk domain
   reg  [15:0] rx_peak_i_reg;
   reg  [15:0] rx_peak_q_reg;
+  reg  [15:0] rx_peak_i_csr_r;
+  reg  [15:0] rx_peak_q_csr_r;
   reg  [31:0] rx_clip_cnt_reg;
   reg  [15:0] tx_peak_i_reg;
   reg  [15:0] tx_peak_q_reg;
+  reg  [15:0] tx_peak_i_csr_r;
+  reg  [15:0] tx_peak_q_csr_r;
   reg  [31:0] tx_clip_cnt_reg;
   reg  [31:0] rx_sample_cnt_reg;
   reg  [31:0] tx_sample_cnt_reg;
@@ -156,6 +160,7 @@ module user_slot_ofdm_phy (
   wire        axi_dec_en_w;
   wire        axi_out_fft_en_w;
   wire [1:0]  axi_strm_mode_w;
+  wire        axi_sfo_track_en_w;
   wire        axi_dec_clear_pulse_w;
   wire        axi_pkt_pop_pulse_w;
   wire [31:0] axi_lsig_cnt_w;
@@ -163,6 +168,7 @@ module user_slot_ofdm_phy (
   wire [31:0] axi_fcs_bad_cnt_w;
   wire [31:0] axi_last_sig_w;
   wire [31:0] axi_pkt_fifo_status_w;
+  wire [31:0] axi_sfo_status_w;
   wire [8:0]  axi_pkt_rd_word_addr_w;
   wire [31:0] axi_pkt_rd_word_data_w;
 
@@ -224,11 +230,11 @@ module user_slot_ofdm_phy (
     .lclk_pwr_floor         (lclk_pwr_floor),
     .lclk_frame_samples     (lclk_frame_samples),
     .lclk_pre_ltf_samples   (lclk_pre_ltf_samples),
-    .lclk_rx_peak_i         (rx_peak_i_reg),
-    .lclk_rx_peak_q         (rx_peak_q_reg),
+    .lclk_rx_peak_i         (rx_peak_i_csr_r),
+    .lclk_rx_peak_q         (rx_peak_q_csr_r),
     .lclk_rx_clip_cnt       (rx_clip_cnt_reg),
-    .lclk_tx_peak_i         (tx_peak_i_reg),
-    .lclk_tx_peak_q         (tx_peak_q_reg),
+    .lclk_tx_peak_i         (tx_peak_i_csr_r),
+    .lclk_tx_peak_q         (tx_peak_q_csr_r),
     .lclk_tx_clip_cnt       (tx_clip_cnt_reg),
     .lclk_rx_dc_i           (dc_est_i0),
     .lclk_rx_dc_q           (dc_est_q0),
@@ -252,6 +258,7 @@ module user_slot_ofdm_phy (
     .axi_dec_en             (axi_dec_en_w),
     .axi_out_fft_en         (axi_out_fft_en_w),
     .axi_strm_mode          (axi_strm_mode_w),
+    .axi_sfo_track_en       (axi_sfo_track_en_w),
     .axi_dec_clear_pulse    (axi_dec_clear_pulse_w),
     .axi_pkt_pop_pulse      (axi_pkt_pop_pulse_w),
     .axi_lsig_cnt           (axi_lsig_cnt_w),
@@ -259,6 +266,7 @@ module user_slot_ofdm_phy (
     .axi_fcs_bad_cnt        (axi_fcs_bad_cnt_w),
     .axi_last_sig           (axi_last_sig_w),
     .axi_pkt_fifo_status    (axi_pkt_fifo_status_w),
+    .axi_sfo_status         (axi_sfo_status_w),
     .axi_pkt_rd_word_addr   (axi_pkt_rd_word_addr_w),
     .axi_pkt_rd_word_data   (axi_pkt_rd_word_data_w)
   );
@@ -384,12 +392,17 @@ module user_slot_ofdm_phy (
 
   // Local pipelined reset and quasi-static OFDM CSR shadows to relieve fanout
   // on axi_ad9361/rst and DONT_TOUCH u_csr outputs for 250 MHz closure
-  (* MAX_FANOUT = 32 *) reg l_rst_ofdm_r;
+  (* MAX_FANOUT = 128 *) reg l_rst_stf_r;
+  (* MAX_FANOUT = 128 *) reg l_rst_coarse_r;
+  (* MAX_FANOUT = 128 *) reg l_rst_lts_r;
+  (* MAX_FANOUT = 128 *) reg l_rst_fine_r;
+  (* MAX_FANOUT = 128 *) reg l_rst_gate_r;
+  (* MAX_FANOUT = 128 *) reg l_rst_top_r;
   reg        ofdm_mon_en_r;
   reg        ofdm_gate_en_r;
-  (* KEEP = "TRUE", equivalent_register_removal = "no" *) reg ofdm_gate_en_mux_v_r;
-  (* KEEP = "TRUE", equivalent_register_removal = "no" *) reg ofdm_gate_en_mux_i_r;
-  (* KEEP = "TRUE", equivalent_register_removal = "no" *) reg ofdm_gate_en_mux_q_r;
+  (* MAX_FANOUT = 4 *) reg ofdm_gate_en_mux_v_r;
+  (* MAX_FANOUT = 4 *) reg ofdm_gate_en_mux_i_r;
+  (* MAX_FANOUT = 4 *) reg ofdm_gate_en_mux_q_r;
   reg        ofdm_cfo_comp_en_r;
   reg        ofdm_out_fft_en_r;
   reg        ofdm_tag_en_r;
@@ -402,7 +415,12 @@ module user_slot_ofdm_phy (
   reg        stat_clr_ofdm_r;
 
   always @(posedge l_clk) begin
-    l_rst_ofdm_r        <= l_rst;
+    l_rst_stf_r         <= l_rst;
+    l_rst_coarse_r      <= l_rst;
+    l_rst_lts_r         <= l_rst;
+    l_rst_fine_r        <= l_rst;
+    l_rst_gate_r        <= l_rst;
+    l_rst_top_r         <= l_rst;
     ofdm_mon_en_r       <= lclk_ofdm_mon_en;
     ofdm_gate_en_r      <= lclk_ofdm_gate_en;
     ofdm_gate_en_mux_v_r <= lclk_ofdm_gate_en;
@@ -442,7 +460,7 @@ module user_slot_ofdm_phy (
     .LAG_RLSIG (80)
   ) u_stf_sync (
     .clk              (l_clk),
-    .rst              (l_rst_ofdm_r),
+    .rst              (l_rst_stf_r),
     .stat_clear       (stat_clr_ofdm_r),
     .en               (ofdm_mon_en_r),
     .he_detect_en     (ofdm_he_detect_en_r),
@@ -481,9 +499,11 @@ module user_slot_ofdm_phy (
   wire signed [20:0] coarse_ang_rnd_w = {coarse_ang_bam20_w[19], coarse_ang_bam20_w} + 21'sd8;
   wire signed [19:0] dphi_coarse_w    = {{3{coarse_ang_rnd_w[20]}}, coarse_ang_rnd_w[20:4]};
 
-  ofdm_cordic20 u_coarse_cordic (
+  ofdm_cordic20 #(
+    .VEC_ITERATIVE (1)
+  ) u_coarse_cordic (
     .clk             (l_clk),
-    .rst             (l_rst_ofdm_r),
+    .rst             (l_rst_coarse_r),
     .vec_in_valid    (stf_det_pulse_w),
     .vec_x           (stf_corr_re_w),
     .vec_y           (stf_corr_im_w),
@@ -508,7 +528,7 @@ module user_slot_ofdm_phy (
 
   integer di;
   always @(posedge l_clk) begin
-    if (l_rst_ofdm_r) begin
+    if (l_rst_top_r) begin
       raw_dly_v <= {COARSE_ROT_LAT{1'b0}};
       for (di = 0; di < COARSE_ROT_LAT; di = di + 1) begin
         raw_dly_i[di] <= 12'sd0;
@@ -535,7 +555,7 @@ module user_slot_ofdm_phy (
 
   ofdm_lts_corr u_lts_corr (
     .clk                (l_clk),
-    .rst                (l_rst_ofdm_r),
+    .rst                (l_rst_lts_r),
     .stat_clear         (stat_clr_ofdm_r),
     .en                 (ofdm_mon_en_r),
     .in_valid           (coarse_rot_out_valid_w),
@@ -553,9 +573,11 @@ module user_slot_ofdm_phy (
   wire               fine_vec_out_valid_w;
   wire signed [19:0] fine_ang_bam20_w;
 
-  ofdm_cordic20 u_fine_cordic (
+  ofdm_cordic20 #(
+    .VEC_ITERATIVE (1)
+  ) u_fine_cordic (
     .clk             (l_clk),
-    .rst             (l_rst_ofdm_r),
+    .rst             (l_rst_fine_r),
     .vec_in_valid    (lts_det_pulse_w),
     .vec_x           (fine_corr_re_w),
     .vec_y           (fine_corr_im_w),
@@ -583,7 +605,7 @@ module user_slot_ofdm_phy (
   reg               fine_pending_reg;
 
   always @(posedge l_clk) begin
-    if (l_rst_ofdm_r) begin
+    if (l_rst_top_r) begin
       dphi_coarse_reg      <= 20'sd0;
       neg_dphi_coarse_reg  <= 20'sd0;
       coarse_cfo_armed_reg <= 1'b0;
@@ -672,7 +694,7 @@ module user_slot_ofdm_phy (
     .BUF_ADDR_W (10)
   ) u_frame_gate (
     .clk                   (l_clk),
-    .rst                   (l_rst_ofdm_r),
+    .rst                   (l_rst_gate_r),
     .stat_clear            (stat_clr_ofdm_r),
     .gate_en               (ofdm_gate_en_r),
     .cfo_comp_en           (ofdm_cfo_comp_en_r),
@@ -749,6 +771,7 @@ module user_slot_ofdm_phy (
     .dec_en             (axi_dec_en_w),
     .out_fft_en         (axi_out_fft_en_w),
     .strm_mode          (axi_strm_mode_w),
+    .sfo_track_en       (axi_sfo_track_en_w),
     .clear_all          (axi_dec_clear_pulse_w),
     .pkt_pop_pulse      (axi_pkt_pop_pulse_w),
     .in_fifo_rd_en      (in_fifo_rd_en_w),
@@ -768,7 +791,8 @@ module user_slot_ofdm_phy (
     .lsig_ok_cnt        (axi_lsig_cnt_w),
     .fcs_ok_cnt         (axi_fcs_ok_cnt_w),
     .fcs_bad_cnt        (axi_fcs_bad_cnt_w),
-    .last_sig_info      (axi_last_sig_w)
+    .last_sig_info      (axi_last_sig_w),
+    .sfo_status         (axi_sfo_status_w)
   );
 
   // RX output mux: bit-exact DFE/bypass when ofdm_gate_en=0; packet-gated when ofdm_gate_en=1
@@ -862,13 +886,33 @@ module user_slot_ofdm_phy (
   );
 
   // Telemetry accumulators (peak, clip, sample counts) with local clear FF
-  reg clr_mon_d1;
+  reg        clr_mon_d1;
+  reg        tx_mon_vld_d1, tx_clip_d1;
+  reg        tx_mon_vld_d2, tx_clip_d2;
+  reg [15:0] tx_mag_i_d1, tx_mag_q_d1;
+  reg [15:0] tx_mag_i_d2, tx_mag_q_d2;
+
+  always @(posedge l_clk) begin
+    tx_mag_i_d1     <= tx_cfr_mag_i_w;
+    tx_mag_q_d1     <= tx_cfr_mag_q_w;
+    tx_mag_i_d2     <= tx_mag_i_d1;
+    tx_mag_q_d2     <= tx_mag_q_d1;
+    rx_peak_i_csr_r <= rx_peak_i_reg;
+    rx_peak_q_csr_r <= rx_peak_q_reg;
+    tx_peak_i_csr_r <= tx_peak_i_reg;
+    tx_peak_q_csr_r <= tx_peak_q_reg;
+  end
+
   wire rx_clip_hit_d2 = (rx_mon_vld_i_d2 && (rx_abs_i_d2 > {1'b0, lclk_rx_clip_thresh})) ||
                         (rx_mon_vld_q_d2 && (rx_abs_q_d2 > {1'b0, lclk_rx_clip_thresh}));
 
   always @(posedge l_clk) begin
     if (l_rst) begin
       clr_mon_d1        <= 1'b0;
+      tx_mon_vld_d1     <= 1'b0;
+      tx_clip_d1        <= 1'b0;
+      tx_mon_vld_d2     <= 1'b0;
+      tx_clip_d2        <= 1'b0;
       rx_peak_i_reg     <= 16'd0;
       rx_peak_q_reg     <= 16'd0;
       rx_clip_cnt_reg   <= 32'd0;
@@ -878,7 +922,11 @@ module user_slot_ofdm_phy (
       rx_sample_cnt_reg <= 32'd0;
       tx_sample_cnt_reg <= 32'd0;
     end else begin
-      clr_mon_d1 <= lclk_stat_clear_pulse;
+      clr_mon_d1    <= lclk_stat_clear_pulse;
+      tx_mon_vld_d1 <= tx_cfr_valid_w;
+      tx_clip_d1    <= tx_cfr_clip_hit_w;
+      tx_mon_vld_d2 <= tx_mon_vld_d1;
+      tx_clip_d2    <= tx_clip_d1;
       if (rx_mon_vld_i_d2) rx_sample_cnt_reg <= rx_sample_cnt_reg + 32'd1;
       if (tx_cfr_valid_w)  tx_sample_cnt_reg <= tx_sample_cnt_reg + 32'd1;
 
@@ -899,13 +947,13 @@ module user_slot_ofdm_phy (
         if (rx_clip_hit_d2 && (rx_clip_cnt_reg != 32'hFFFFFFFF)) begin
           rx_clip_cnt_reg <= rx_clip_cnt_reg + 32'd1;
         end
-        if (tx_cfr_valid_w && (tx_cfr_mag_i_w > tx_peak_i_reg)) begin
-          tx_peak_i_reg <= tx_cfr_mag_i_w;
+        if (tx_mon_vld_d2 && (tx_mag_i_d2 > tx_peak_i_reg)) begin
+          tx_peak_i_reg <= tx_mag_i_d2;
         end
-        if (tx_cfr_valid_w && (tx_cfr_mag_q_w > tx_peak_q_reg)) begin
-          tx_peak_q_reg <= tx_cfr_mag_q_w;
+        if (tx_mon_vld_d2 && (tx_mag_q_d2 > tx_peak_q_reg)) begin
+          tx_peak_q_reg <= tx_mag_q_d2;
         end
-        if (tx_cfr_clip_hit_w && (tx_clip_cnt_reg != 32'hFFFFFFFF)) begin
+        if (tx_clip_d2 && (tx_clip_cnt_reg != 32'hFFFFFFFF)) begin
           tx_clip_cnt_reg <= tx_clip_cnt_reg + 32'd1;
         end
       end

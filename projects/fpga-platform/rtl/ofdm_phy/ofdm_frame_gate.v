@@ -35,7 +35,7 @@ module ofdm_frame_gate #(
 
   // Async FIFO bridge to 100 MHz ofdm_rx_decoder (l_clk -> s_axi_aclk)
   output reg                dec_wr_en,
-  output reg         [35:0] dec_wr_data,
+  output wire        [35:0] dec_wr_data,
   input  wire               dec_wr_full,
 
   // Async FIFO bridge from 100 MHz ofdm_rx_decoder (s_axi_aclk -> l_clk)
@@ -74,7 +74,7 @@ module ofdm_frame_gate #(
   // -------------------------------------------------------------------------
   // 1. Local config shadows (breaks DONT_TOUCH CSR fanout + precomputes sum)
   // -------------------------------------------------------------------------
-  reg        gate_en_r;
+  reg gate_en_r;
   reg        cfo_comp_en_r;
   reg        out_fft_en_r;
   reg        tag_en_r;
@@ -147,7 +147,8 @@ module ofdm_frame_gate #(
   // -------------------------------------------------------------------------
   // 4. Drain FSM, frame metadata latch, and 4-word frame tag generator
   // -------------------------------------------------------------------------
-  reg [2:0]            state;
+  (* MAX_FANOUT = 32 *) reg [2:0] state;
+  (* MAX_FANOUT = 32 *) reg       state_nonidle_r;
   reg [1:0]            tag_idx;
   reg [16:0]           iq_bram_rem;
   reg [16:0]           iq_rot_rem;
@@ -199,7 +200,11 @@ module ofdm_frame_gate #(
   reg signed [15:0]    tag_out_i_r;
   reg signed [15:0]    tag_out_q_r;
 
-  assign gate_busy = (state != ST_IDLE);
+  reg [3:0]            dec_wr_meta_r;
+  reg [31:0]           dec_wr_iq_r;
+  assign dec_wr_data = {dec_wr_meta_r, dec_wr_iq_r};
+
+  assign gate_busy = state_nonidle_r;
 
   // -------------------------------------------------------------------------
   // 5. Dedicated CFO derotator (ofdm_cordic20)
@@ -273,6 +278,7 @@ module ofdm_frame_gate #(
       clamped_dec_rem_p2       <= 17'd0;
       pre_ltf_ovf              <= 1'b0;
       state                    <= ST_IDLE;
+      state_nonidle_r          <= 1'b0;
       tag_idx                  <= 2'd0;
       iq_bram_rem              <= 17'd0;
       iq_rot_rem               <= 17'd0;
@@ -313,11 +319,9 @@ module ofdm_frame_gate #(
       tag_out_i_r              <= 16'sd0;
       tag_out_q_r              <= 16'sd0;
       dec_wr_en                <= 1'b0;
-      dec_wr_data              <= 36'd0;
+      dec_wr_meta_r            <= 4'd0;
       ret_drain_en_r           <= 1'b0;
       iq_out_v_r               <= 1'b0;
-      iq_out_i_r               <= 16'sd0;
-      iq_out_q_r               <= 16'sd0;
       ret_drain_v_r            <= 1'b0;
       ret_drain_i_r            <= 16'sd0;
       ret_drain_q_r            <= 16'sd0;
@@ -344,7 +348,7 @@ module ofdm_frame_gate #(
       dec_strm_done_sync1_reg  <= dec_strm_done_tog;
       dec_strm_done_sync2_reg  <= dec_strm_done_sync1_reg;
 
-      if (state != ST_IDLE) begin
+      if (state_nonidle_r) begin
         if (dec_burst_done_sync2_reg != dec_burst_done_prev_r) begin
           dec_burst_done_seen <= 1'b1;
         end
@@ -368,10 +372,11 @@ module ofdm_frame_gate #(
       inflight_one_r  <= (inflight_next_w == 6'd1);
 
       if ((!active_en_w || stat_clear) && !dec_abort_r) begin
-        if ((state != ST_IDLE) && dec_active_latched && dec_first_sent && !dec_last_sent) begin
+        if (state_nonidle_r && dec_active_latched && dec_first_sent && !dec_last_sent) begin
           // Close an open burst cleanly with is_last=1 before returning to ST_IDLE
           dec_abort_r        <= 1'b1;
           state              <= ST_WAIT_TAIL;
+          state_nonidle_r    <= 1'b1;
           state_wait_tail_r  <= 1'b1;
           iq_bram_rem        <= 17'd0;
           iq_bram_zero_r     <= 1'b1;
@@ -388,6 +393,7 @@ module ofdm_frame_gate #(
           ret_active_latched <= 1'b0;
         end else begin
           state              <= ST_IDLE;
+          state_nonidle_r    <= 1'b0;
           state_wait_tail_r  <= 1'b0;
           iq_bram_rem        <= 17'd0;
           iq_bram_zero_r     <= 1'b1;
@@ -408,6 +414,7 @@ module ofdm_frame_gate #(
       end else begin
         case (state)
           ST_IDLE: begin
+            state_nonidle_r   <= 1'b0;
             state_wait_tail_r <= 1'b0;
             ret_drain_en_r    <= 1'b0;
             dec_abort_r       <= 1'b0;
@@ -452,6 +459,7 @@ module ofdm_frame_gate #(
               nco_load_r            <= 1'b1;
               tag_idx               <= 2'd0;
               state                 <= ST_PREP1;
+              state_nonidle_r       <= 1'b1;
             end
           end
 
@@ -553,18 +561,20 @@ module ofdm_frame_gate #(
               if (dec_active_latched && !dec_last_sent) begin
                 if (!dec_wr_full) begin
                   dec_wr_en      <= 1'b1;
-                  dec_wr_data    <= {1'b1, ~dec_first_sent, he_latched, 1'b1, 32'd0};
+                  dec_wr_meta_r  <= {1'b1, ~dec_first_sent, he_latched, 1'b1};
                   dec_first_sent <= 1'b1;
                   dec_last_sent  <= 1'b1;
                 end
               end else if (!dec_wr_en) begin
                 if (!ret_active_latched || dec_abort_r) begin
                   state             <= ST_IDLE;
+                  state_nonidle_r   <= 1'b0;
                   state_wait_tail_r <= 1'b0;
                   dec_abort_r       <= 1'b0;
                 end else if (dec_strm_done_seen && ret_rd_empty && !ret_rd_valid && !ret_drain_v_r) begin
                   ret_drain_en_r    <= 1'b0;
                   state             <= ST_IDLE;
+                  state_nonidle_r   <= 1'b0;
                   state_wait_tail_r <= 1'b0;
                 end
               end
@@ -573,19 +583,18 @@ module ofdm_frame_gate #(
 
           default: begin
             state             <= ST_IDLE;
+            state_nonidle_r   <= 1'b0;
             state_wait_tail_r <= 1'b0;
           end
         endcase
       end
 
       // Handle CORDIC derotator outputs (during ST_DRAIN and ST_WAIT_TAIL)
-      if ((state != ST_IDLE) && cordic_rot_valid) begin
+      if (state_nonidle_r && cordic_rot_valid) begin
         if (active_en_w && !dec_abort_r && iq_active_latched && !iq_rot_zero_r) begin
           iq_rot_rem    <= iq_rot_rem - 17'd1;
           iq_rot_zero_r <= (iq_rot_rem == 17'd1);
           iq_out_v_r    <= 1'b1;
-          iq_out_i_r    <= {{4{cordic_rot_i[11]}}, cordic_rot_i};
-          iq_out_q_r    <= {{4{cordic_rot_q[11]}}, cordic_rot_q};
         end
 
         if (!pre_out_zero_r) begin
@@ -594,8 +603,7 @@ module ofdm_frame_gate #(
         end else if (active_en_w && !dec_abort_r && dec_active_latched && !dec_last_sent) begin
           if (!dec_wr_full) begin
             dec_wr_en      <= 1'b1;
-            dec_wr_data    <= {is_last_cordic_w, ~dec_first_sent, he_latched, 1'b0,
-                               cordic_rot_i, 4'b0000, cordic_rot_q, 4'b0000};
+            dec_wr_meta_r  <= {is_last_cordic_w, ~dec_first_sent, he_latched, 1'b0};
             dec_first_sent <= 1'b1;
             if (is_last_cordic_w) begin
               dec_last_sent <= 1'b1;
@@ -637,6 +645,16 @@ module ofdm_frame_gate #(
           gated_sample_cnt <= gated_sample_cnt + 32'd1;
         end
       end
+    end
+  end
+
+  // Reset-free datapath registers for dec_wr_iq_r / iq_out_i_r / iq_out_q_r
+  // (eliminates high-fanout /R and state-dependent /CE on 250 MHz l_clk)
+  always @(posedge clk) begin
+    dec_wr_iq_r <= {cordic_rot_i, 4'b0000, cordic_rot_q, 4'b0000};
+    if (cordic_rot_valid) begin
+      iq_out_i_r <= {{4{cordic_rot_i[11]}}, cordic_rot_i};
+      iq_out_q_r <= {{4{cordic_rot_q[11]}}, cordic_rot_q};
     end
   end
 

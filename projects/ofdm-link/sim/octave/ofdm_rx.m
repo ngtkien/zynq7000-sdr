@@ -1,11 +1,21 @@
-function [psdu, info] = ofdm_rx(rx)
+function [psdu, info] = ofdm_rx(rx, opts)
 %OFDM_RX  IEEE 802.11a/g OFDM receiver — companion to ofdm_tx.
-% rx: complex baseband at 20 MSPS, may contain noise, CFO, integer offset.
+% rx: complex baseband at 20 MSPS, may contain noise, CFO, SFO, integer offset.
+% opts: optional struct (opts.sfo_track_en, default true).
 % Returns decoded PSDU bytes (row vector) and info struct.
 % Stages: vectorized bounded Schmidl-Cox detect -> coarse CFO -> LTF fine sync ->
 % fine CFO -> channel estimate + LTF SNR -> SIGNAL parity/tail gate ->
-% per-symbol equalize + pilot derotation -> hard demap + EVM -> deinterleave ->
-% depuncturing Viterbi -> descramble + SERVICE check -> parse.
+% per-symbol equalize + CPE & Type-II SFO pilot tracking + CP slip ->
+% hard demap + EVM -> deinterleave -> depuncturing Viterbi ->
+% descramble + SERVICE check -> parse.
+
+if nargin < 2 || isempty(opts)
+  opts = struct();
+end
+sfo_track_en = true;
+if isfield(opts, 'sfo_track_en')
+  sfo_track_en = logical(opts.sfo_track_en);
+end
 
 p = params_80211a();
 polarity = pilot_polarity127();
@@ -175,7 +185,12 @@ crate = p.rates(ri).crate;
 ncbps = p.rates(ri).ncbps;
 ndbps = p.rates(ri).ndbps;
 nsym  = ceil((16 + nbytes*8 + 6) / ndbps);
-if pos + 80*(1 + nsym) - 1 > N
+% Allow +/-1-sample CP slips when SFO tracking is active
+min_sym_len = 79;
+if ~sfo_track_en
+  min_sym_len = 80;
+end
+if pos + 80 + min_sym_len * nsym - 1 > N
   info.err = 'truncated frame before end of DATA symbols';
   psdu = [];
   return;
@@ -184,13 +199,51 @@ end
 allbits = zeros(1, nsym * ncbps);
 all_eq_syms = zeros(1, nsym * 48);
 pos = pos + 80;   % move past SIGNAL
+theta_rad = 0.0;
+omega_rad = 0.0;
+sfo_slips = 0;
+pending_slip = 0;
+alpha_sfo = 0.25;
+beta_sfo  = 0.03125;
+two_pi_64 = 2 * pi / 64.0;
+pi_64     = pi / 64.0;
+
 for s = 1:nsym
-  dsym = extract_symbol(rx2, pos, H, p, polarity(mod(s,127)+1));
+  cp_len = 16;
+  if sfo_track_en && pending_slip ~= 0
+    cp_len = 16 + pending_slip;   % 15 (-1) or 17 (+1)
+  end
+  sym_len = cp_len + 64;
+  if pos + sym_len - 1 > N
+    info.err = 'truncated frame before end of DATA symbols';
+    psdu = [];
+    return;
+  end
+  [dsym, theta_meas] = extract_symbol_sfo_track(rx2, pos, cp_len, H, p, polarity(mod(s,127)+1));
+  if sfo_track_en
+    theta_pred = theta_rad + omega_rad + pending_slip * two_pi_64;
+    err_th = angle(exp(1i * (theta_meas - theta_pred)));
+    theta_rad = angle(exp(1i * (theta_pred + alpha_sfo * err_th)));
+    omega_rad = max(-0.002, min(0.002, omega_rad + beta_sfo * err_th));
+    dsym = extract_symbol_apply(rx2, pos, cp_len, H, p, polarity(mod(s,127)+1), theta_rad);
+    theta_next = theta_rad + omega_rad;
+    if theta_next > pi_64
+      pending_slip = -1;
+      sfo_slips = sfo_slips - 1;
+    elseif theta_next < -pi_64
+      pending_slip = 1;
+      sfo_slips = sfo_slips + 1;
+    else
+      pending_slip = 0;
+    end
+  end
   db = demapper80211(dsym, nbpsc);
   all_eq_syms((s-1)*48+1 : s*48) = dsym;
   allbits((s-1)*ncbps+1 : s*ncbps) = db;
-  pos = pos + 80;
+  pos = pos + sym_len;
 end
+info.sfo_ppm_est = (omega_rad / (80.0 * two_pi_64)) * 1e6;
+info.sfo_slips = sfo_slips;
 
 ideal_syms = mapper80211(demapper80211(all_eq_syms, nbpsc), nbpsc);
 evm_err = mean(abs(all_eq_syms - ideal_syms).^2);
@@ -219,19 +272,45 @@ end
 
 function dsym = extract_symbol(rx, pos, H, p, pol)
 %EXTRACT_SYMBOL Strip CP, FFT, equalize, pilot-derotate, return 48 data subcarriers.
-if pos+79 > numel(rx)
+dsym = extract_symbol_apply(rx, pos, 16, H, p, pol, 0.0);
+end
+
+function [dsym, theta_meas] = extract_symbol_sfo_track(rx, pos, cp_len, H, p, pol)
+%EXTRACT_SYMBOL_SFO_TRACK Measure CPE + equal-spacing pilot slope theta_meas.
+if pos + cp_len + 63 > numel(rx)
+  dsym = zeros(1, 48);
+  theta_meas = 0.0;
+  return;
+end
+seg = rx(pos + cp_len : pos + cp_len + 63);
+Y = fft(seg, 64);
+used = [p.idx_data, p.idx_pilot];
+Eq = Y;
+Eq(used) = Y(used) ./ H(used);
+prx = Eq(p.idx_pilot);
+pexp = [1, 1, 1, -1] .* pol;
+zp = prx .* conj(pexp);
+phi = angle(sum(zp));
+S = zp(2)*conj(zp(1)) + zp(3)*conj(zp(2)) + zp(4)*conj(zp(3));
+theta_meas = angle(S) / 14.0;
+Eq = Eq .* exp(-1i * phi);
+dsym = Eq(p.idx_data);
+end
+
+function dsym = extract_symbol_apply(rx, pos, cp_len, H, p, pol, theta_rad)
+%EXTRACT_SYMBOL_APPLY Strip CP, FFT, equalize, and remove CPE + linear SFO tilt.
+if pos + cp_len + 63 > numel(rx)
   dsym = zeros(1, 48);
   return;
 end
-seg = rx(pos+16 : pos+79);
+seg = rx(pos + cp_len : pos + cp_len + 63);
 Y = fft(seg, 64);
 Eq = Y;
 used = [p.idx_data, p.idx_pilot];
 Eq(used) = Y(used) ./ H(used);
 prx = Eq(p.idx_pilot);
-pexp = [1,1,1,-1] .* pol;
-z = sum(prx .* conj(pexp));
-phi = angle(z);
-Eq = Eq * exp(-1i*phi);
+pexp = [1, 1, 1, -1] .* pol;
+phi = angle(sum(prx .* conj(pexp)));
+Eq(p.idx_data) = Eq(p.idx_data) .* exp(-1i * (phi + p.sc_data * theta_rad));
 dsym = Eq(p.idx_data);
 end

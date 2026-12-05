@@ -1,11 +1,13 @@
-# User DSP slot — `ofdm_phy` profile v4.1 (`@0x43C00000`)
+# User DSP slot — `ofdm_phy` profile v4.2 (`@0x43C00000`)
 
-Reference for the `ofdm_phy` v4.1 profile (`VERSION = 0x00040102`) implemented in
+Reference for the `ofdm_phy` v4.2 profile (`VERSION = 0x00040202`) implemented in
 `projects/fpga-platform/rtl/ofdm_phy/`. It extends the PlutoSky 7020 `dfe_rf` v2.1
 user DSP slot with a license-free, 250 MHz-closed IEEE 802.11a/g and Wi-Fi 6
 (`802.11ax`) forward-compatible OFDM RX synchronization, CFO estimation/derotation,
 packet-gated BRAM DMA capture, and a full 100 MHz IEEE 802.11a/g hardware OFDM RX
-decoder (`6..54 Mbps`) with a 4-slot x 2 KiB AXI4-Lite packet mailbox at `0x43C0_0800`.
+decoder (`6..54 Mbps`) with Type-II pilot phase-slope SFO + integer CP sample-slip
+tracking (`0x88 OFDM_SFO_STATUS`) and a 4-slot x 2 KiB AXI4-Lite packet mailbox at
+`0x43C0_0800`.
 
 ## Architecture
 
@@ -17,9 +19,9 @@ flowchart TD
 
         subgraph SYNC["Passive / Trigger Sync & CFO Chain"]
             STF["ofdm_stf_sync: Schmidl-Cox LAG=16 + Wi-Fi 6 RL-SIG LAG=80 (17 clk)"]
-            CCORDIC["u_coarse_cordic (ofdm_cordic20): 16-clk vec -> dphi_coarse + 18-clk NCO derotate"]
+            CCORDIC["u_coarse_cordic (ofdm_cordic20 VEC_ITERATIVE=1): 30-clk vec -> dphi_coarse + 18-clk NCO derotate"]
             LTS["ofdm_lts_corr: 64-tap symmetric CSD LTF matched filter + twin-peak (24 clk + 7 smp)"]
-            FCORDIC["u_fine_cordic (ofdm_cordic20): 16-clk vec -> dphi_fine, dphi_total = c + f"]
+            FCORDIC["u_fine_cordic (ofdm_cordic20 VEC_ITERATIVE=1): 30-clk vec -> dphi_fine, dphi_total = c + f"]
         end
 
         DLY18["18-clk Raw I/Q Delay Line (matches coarse CORDIC rotation)"]
@@ -42,9 +44,9 @@ flowchart TD
 
     subgraph DEC["100 MHz Full IEEE 802.11a/g Hardware Decoder (s_axi_aclk)"]
         AFIFO_IN["u_rx_to_dec_fifo (ofdm_async_fifo 1024x36 BRAM, l_clk -> s_axi_aclk)"]
-        CPSTRIP["ofdm_rx_decoder: CP Strip (T1/T2 0 CP, L-SIG/DATA 16 CP)"]
+        CPSTRIP["ofdm_rx_decoder: CP Strip (T1/T2 0 CP, L-SIG/DATA 16+/-1 CP slip)"]
         FFT["ofdm_fft_sdf: 64-pt R2^2SDF FFT (1/64 scaling, pipelined reord_ram)"]
-        EQ["ofdm_chan_eq: T1/T2 ZF Equalizer + 4-pilot CPE CORDIC (Q3.12 X_eq)"]
+        EQ["ofdm_chan_eq: T1/T2 ZF Equalizer + 4-pilot CPE + Type-II SFO Slope/Slip (Q3.12 X_eq)"]
         DEMAP["ofdm_demap_deint: 6..54 Mbps Soft-LLR Demapper + Deinterleaver + Depuncturer"]
         VIT["ofdm_viterbi_k7: 64-state K=7 ACS + 2-RAMB36 Sliding-Window Traceback"]
         FCS["ofdm_descram_fcs: L-SIG Parser + Self-Sync Descrambler + IEEE CRC-32"]
@@ -77,8 +79,8 @@ flowchart TD
 
 ### Reset compatibility, passive hardware decoding, and DMA streaming modes
 
-Out of reset (`CTRL = 0x00000083`, `OFDM_CTRL = 0x00000101`), `RX_BYPASS = 1`, `TX_BYPASS = 1`,
-`ofdm_mon_en = 1`, `ofdm_gate_en = 0`, `dec_en = 1`, and `strm_mode = 2'b00`. In this state:
+Out of reset (`CTRL = 0x00000083`, `OFDM_CTRL = 0x00000901`), `RX_BYPASS = 1`, `TX_BYPASS = 1`,
+`ofdm_mon_en = 1`, `ofdm_gate_en = 0`, `dec_en = 1`, `strm_mode = 2'b00`, and `sfo_track_en = 1`. In this state:
 - The RX and TX data planes remain 100% bit-exact with `bypass` (and inherit all `dfe_rf` v2.1
   DC-blocker, 2x2 IQ compensation, Polar CFR, burst ramp, and EWMA power telemetry features).
 - Meanwhile, `ofdm_stf_sync`, `u_coarse_cordic`, `ofdm_lts_corr`, and `u_fine_cordic` passively
@@ -102,9 +104,10 @@ Out of reset (`CTRL = 0x00000083`, `OFDM_CTRL = 0x00000101`), `RX_BYPASS = 1`, `
 - **`pre_ltf_samples` / ring-buffer limit**: `ofdm_frame_gate` uses a `1024`-sample BRAM ring (`BUF_DEPTH = 1024`) and clamps `pre_ltf_samples + lookback_adj` to `1016` samples (safe `pre_ltf_samples <= 800`); exceeding the limit latches overflow flag `OFDM_STATUS[20]` (cleared by `STAT_CTRL[0]`).
 - `ofdm_stf_sync`: **17 `clk` cycles** from triggering `in_valid` sample to `stf_det_pulse` /
   `stf_corr_{re,im}` / `he_rlsig_pulse`.
-- `ofdm_cordic20`: **16 `clk` cycles** vectoring (`vec_in_valid -> vec_out_valid`, 20-bit BAM
-  where `2^20 = 2*pi`, `+` for `+vec_y, +vec_x`); **18 `clk` cycles** NCO + rotation
-  (`rot_in_valid -> rot_out_valid`, matched across `rot_bypass=0` and `rot_bypass=1`).
+- `ofdm_cordic20`: **30 `clk` cycles** iterative 2-subcycle vectoring when `VEC_ITERATIVE=1`
+  (`u_coarse_cordic` / `u_fine_cordic`, saving LUTs for 250 MHz closure; unrolled `VEC_ITERATIVE=0`
+  is **16 `clk` cycles**, 20-bit BAM where `2^20 = 2*pi`, `+` for `+vec_y, +vec_x`);
+  **18 `clk` cycles** NCO + rotation (`rot_in_valid -> rot_out_valid`, matched across `rot_bypass=0` and `rot_bypass=1`).
 - `ofdm_lts_corr`: **24 `clk` cycles + 7 `in_valid` samples** (`W_PK=8` peak argmax window)
   after `T2[63]` `in_valid`. Dynamically outputs `lts_lookback_to_t1` counted in `in_valid`
   samples back to `T1[0]`.
@@ -159,11 +162,11 @@ Registers `0x00..0x4C` are identical to [`dfe-rf-slot.md`](dfe-rf-slot.md) (`STA
 | Offset | Name | Access | Reset | Description |
 |---|---|---|---|---|
 | `0x00` | `MAGIC_ID` | RO | `0x44464531` | ASCII `"DFE1"` |
-| `0x04` | `VERSION` | RO | `0x00040102` | Major `0x0004`, minor `0x01`, profile `0x02` (`ofdm_phy` v4.1) |
+| `0x04` | `VERSION` | RO | `0x00040202` | Major `0x0004`, minor `0x02`, profile `0x02` (`ofdm_phy` v4.2) |
 | `0x08` | `SCRATCH` | RW | `0x00000000` | General-purpose 32-bit scratch register |
 | `0x0C` | `CTRL` | RW | `0x00000083` | `dfe_rf` v2.1 control (`[0]` `RX_BYPASS`, `[1]` `TX_BYPASS`, `[2]` `RX_DC_EN`, `[3]` `TX_CLIP_EN`, `[7:4]` `RX_DC_SHIFT`, `[8]` `RX_IQ_EN`, `[9]` `TX_CFR_MODE`, `[10]` `TX_GATE_EN`, `[11]` `TX_BURST_MUTE`) |
 | `0x10..0x4C` | `TX_CLIP_THRESH..TX_RAMP_STEP` | RW/RO/WO | same as `dfe_rf` | Preserved `dfe_rf` v2.1 clip thresholds, `STAT_CTRL` (`0x18` bit0 also clears decoder counters, `OFDM_STATUS[20]`, & packet ring), `STATUS`, peak/clip/DC/sample/power telemetry, IQ comp, and TX ramp step |
-| `0x50` | `OFDM_CTRL` | RW | `0x00000101` | `[0]` `ofdm_mon_en`, `[1]` `ofdm_gate_en`, `[2]` `ofdm_cfo_comp_en`, `[3]` `ofdm_out_fft_en`, `[4]` `ofdm_tag_en`, `[5]` `ofdm_he_detect_en`, `[7:6]` `fft_size_sel`, `[8]` `dec_en` (reset `1`), `[10:9]` `strm_mode` (`00`=IQ/FFT, `01`=equalized Q3.12 `X_eq`, `10`=decoded `0x0FD4`+PSDU) |
+| `0x50` | `OFDM_CTRL` | RW | `0x00000901` | `[0]` `ofdm_mon_en`, `[1]` `ofdm_gate_en`, `[2]` `ofdm_cfo_comp_en`, `[3]` `ofdm_out_fft_en`, `[4]` `ofdm_tag_en`, `[5]` `ofdm_he_detect_en`, `[7:6]` `fft_size_sel`, `[8]` `dec_en` (reset `1`), `[10:9]` `strm_mode` (`00`=IQ/FFT, `01`=equalized Q3.12 `X_eq`, `10`=decoded `0x0FD4`+PSDU), `[11]` `sfo_track_en` (reset `1`: Type-II SFO + CP slip; `0`=v4.1 CPE-only) |
 | `0x54` | `OFDM_THRESH` | RW | `0x0040100B` | `[7:0]` `sc_thresh_num` (`11`, `11/16 = 0.6875`), `[15:8]` `min_plateau` (`16`), `[31:16]` `pwr_floor` (`64`) |
 | `0x58` | `OFDM_FRAME_CFG` | RW | `0x00A00320` | `[15:0]` `frame_samples` (`800`), `[25:16]` `pre_ltf_samples` (`160`, safe `<= 800`; `pre_ltf_samples + lookback_adj` clamped to `1016`) |
 | `0x5C` | `OFDM_STATUS` | RO | `0x00000000` | `{11'd0, pre_ltf_ring_ovf [20], last_lts_score[15:0] [19:4], last_he_rlsig_flag [3], gate_busy [2], lts_locked [1], stf_active [0]}` |
@@ -177,17 +180,18 @@ Registers `0x00..0x4C` are identical to [`dfe-rf-slot.md`](dfe-rf-slot.md) (`STA
 | `0x7C` | `OFDM_FCS_BAD_CNT` | RO | `0x00000000` | Failed CRC-32 FCS or non-zero `SERVICE` packet counter |
 | `0x80` | `OFDM_LAST_SIG` | RO | `0x00000000` | `{last_fcs_ok [31], last_he_flag [30], 2'd0, last_rate_code [27:24], 12'd0, last_psdu_len [11:0]}` |
 | `0x84` | `OFDM_PKT_FIFO_STATUS` | RO / W1P | `0x00000000` | Read: `{cur_fcs_ok [31], cur_he_flag [30], 2'd0, cur_rate_code [27:24], pkt_overflow [23], pkt_avail_cnt[2:0] [22:20], 8'd0, cur_psdu_len [11:0]}`. Write bit `[0]=1`: pop head packet slot (`pkt_pop_pulse`). |
+| `0x88` | `OFDM_SFO_STATUS` | RO | `0x00000000` | `{total_slips[7:0] [31:24], last_net_slips[7:0] signed [23:16], last_omega_q26[15:0] signed [15:0]}` (per-symbol Q20.6 BAM20 drift rate; `ppm_est = last_omega_q26 * 1e6 / (80 * 2^20)`) |
 | `0x800..0xFFC` | `PKT_MAILBOX[0..511]` | RO | — | 1-cycle synchronous BRAM read of head packet slot 32-bit LE PSDU word (`word_idx = s_axi_araddr[10:2]`) |
 
 ## Measured verification results
 
-- **Simulation (`TC-OFDM-SIM-01..17`, `projects/fpga-platform/tests/sim/run-sim-ofdm.sh`, v4.1 `2026-12-05`)**: **17/17 PASS** (including all-rate + openofdm `tv_manifest.txt` 17-vector consumer `TC-OFDM-SIM-15`, CSI LLR deep-notch test `TC-OFDM-SIM-16`, `close_only=1` abort recovery `TC-OFDM-SIM-17`, pop-during-dropped-decode `TC-OFDM-SIM-13`, `SERVICE!=0` valid-CRC rejection `TC-OFDM-SIM-14`, `OFDM_LAST_CFO = 0x00001062` / `79994.2 Hz`, Python `refdec/validate_frames.py` `fcs_ok=True` on gated dumps, `strm_mode=10`/`01`/`out_fft_en=1`, 4-slot ring overflow + `l_clk=0` mailbox + truncation/`STAT_CLEAR`/`dec_en` recovery, and `ofdm_fft_sdf` 64-pt EVM `-63.58 dB`). Regressions: `run-sim.sh` **8/8 PASS**, `ofdm-link sim` **12/12 PASS**.
-- **Vivado 2026.1 implementation (`plutosky_7020 / ofdm_phy`, `VERSION=0x00040102`, `2026-12-05`)**:
-  - Timing (`timing_impl.log`): `no_clock=0`, `unconstrained_internal_endpoints=0`, **WNS = `+0.011 ns`**, **TNS = `0.000 ns`**, **WHS = `+0.038 ns`**, **THS = `0.000 ns`**, **WPWS = `+0.264 ns`** (`rx_clk` 250 MHz: WNS `+0.011 ns`; `clk_fpga_0` 100 MHz: WNS `+0.054 ns`; inter-clock `rx_clk->clk_fpga_0`: `+2.024 ns`, `clk_fpga_0->rx_clk`: `+0.510 ns`).
-  - Bus skew (`fpga_platform_bus_skew.rpt`, req `<= 4.000 ns`): `u_rx_to_dec_fifo` `wr_gray` `0.977 ns` / `rd_gray` `1.226 ns`; `u_dec_to_rx_fifo` `wr_gray` `1.996 ns` / `rd_gray` `1.710 ns` (all met).
-  - CDC (`system_top_routed.dcp` / `fpga_platform_cdc.rpt`): **612** `user_slot_0` CDC lines, **0** `user_slot_0` Critical/Unsafe/Unknown CDC endpoints (`12` Unsafe / `57` Unknown in chip report are exclusively inside ADI `axi_ad9361`). Zero `impl_1` XDC match warnings.
-  - Utilization: chip post-route **`40,272` LUT (`75.70%`)**, **`54,932` FF (`51.63%`)**, **`10` BRAM tiles (`7.14%`)**, **`140` DSP48E1 (`63.64%`)**; `system_user_slot_0_0` synth **`27,968` LUT (`52.57%`)**, **`32,808` FF (`30.83%`)**, **`8` BRAM tiles (`7 RAMB36E1 + 2 RAMB18E1`, `5.71%`)**, **`68` DSP48E1 (`30.91%`)**.
-- **Live PlutoSky 7020 hardware baseline (`192.168.5.200` & `192.168.5.201`, v4.0 `0x00040002`, `2026-12-04`; v4.1 `0x00040102` HW retest pending)**:
+- **Simulation (`TC-OFDM-SIM-01..20`, `projects/fpga-platform/tests/sim/run-sim-ofdm.sh`, v4.2 `2026-12-05`)**: **20/20 PASS** (including Type-II SFO + `omega_q26` on 1500 B `54 Mbps` `+-50 ppm` `TC-OFDM-SIM-18`, 800 B `6 Mbps` `+-150 ppm` multi-slip `>=2` slips `TC-OFDM-SIM-19`, `sfo_track_en=0` FAIL vs `sfo_track_en=1` PASS `TC-OFDM-SIM-20`, all-rate + openofdm + SFO `tv_manifest.txt` 21-vector consumer `TC-OFDM-SIM-15`, CSI LLR deep-notch test `TC-OFDM-SIM-16`, `close_only=1` abort recovery `TC-OFDM-SIM-17`, pop-during-dropped-decode `TC-OFDM-SIM-13`, `SERVICE!=0` valid-CRC rejection `TC-OFDM-SIM-14`, `OFDM_LAST_CFO = 0x00001062` / `79994.2 Hz`, Python `refdec/validate_frames.py` `fcs_ok=True` on gated dumps, `strm_mode=10`/`01`/`out_fft_en=1`, and `ofdm_fft_sdf` 64-pt EVM `-63.58 dB`). Regressions: `run-sim.sh` **8/8 PASS**, `ofdm-link sim` **12/12 PASS**.
+- **Vivado 2026.1 implementation (`plutosky_7020 / ofdm_phy`, `VERSION=0x00040202`, `2026-12-05`)**:
+  - Timing (`timing_impl.log`, directives `ExploreWithRemap` / `Explore` / `AggressiveExplore` route+post-route): `no_clock=0`, `unconstrained_internal_endpoints=0`, **WNS = `+0.016 ns`**, **TNS = `0.000 ns`** (`0/137624`), **WHS = `+0.015 ns`**, **THS = `0.000 ns`** (`0/136902`), **WPWS = `+0.264 ns`**, **TPWS = `0.000 ns`** (`0/57337`) (`rx_clk` 250 MHz: WNS `+0.016 ns`, WHS `+0.015 ns`, WPWS `+0.728 ns`; `clk_fpga_0` 100 MHz: WNS `+0.186 ns`, WHS `+0.039 ns`, WPWS `+3.870 ns`; `clk_fpga_1` 200 MHz: WNS `+3.700 ns`; inter-clock `rx_clk->clk_fpga_0`: `+1.948 ns`, `clk_fpga_0->rx_clk`: `+0.573 ns`).
+  - Bus skew (`fpga_platform_bus_skew.rpt`, req `<= 4.000 ns`): `u_rx_to_dec_fifo` `wr_gray` `1.025 ns` / `rd_gray` `0.851 ns`; `u_dec_to_rx_fifo` `wr_gray` `0.817 ns` / `rd_gray` `0.948 ns` (4/4 met, slacks `2.975..3.183 ns`).
+  - CDC (`fpga_platform_cdc.rpt`, `vivado-build.log`): `No ASYNC_REG = 0` across all `2,788` chip-wide endpoints (whole-design summary shows `643/645` `rx_clk->clk_fpga_0` Safe [0 Unsafe, 2 Unknown] and `2074/2140` `clk_fpga_0->rx_clk` Safe [12 Unsafe, 54 Unknown] from ADI base DMAs/IPs); `impl_1` loaded `user_slot_cdc.xdc` + `ofdm_phy_cdc.xdc` with `0` XDC match warnings and `0` new `user_slot_0` CDC crossings in v4.2.
+  - Utilization: chip post-route (`resource_utilization.csv`) **`39,089` LUT (`73.48%`)**, **`53,318` FF (`50.11%`)**, **`10` BRAM tiles (`7.14%`)**, **`149` DSP48E1 (`67.73%`)**, `1,120` control sets; `system_user_slot_0_0` synth **`26,804` LUT (`50.38%`)**, **`31,208` FF (`29.33%`)**, **`8` BRAM tiles (`7 RAMB36E1 + 2 RAMB18E1`, `5.71%`)**, **`77` DSP48E1 (`35.00%`)**, `569` control sets. `release/system_top.bit.bin`: `2,534,880` bytes.
+- **Live PlutoSky 7020 hardware baseline (`192.168.5.200` & `192.168.5.201`, v4.0 `0x00040002`, `2026-12-04`; v4.2 `0x00040202` HW retest pending)**:
   - **`.200` PASS**: `24 Mbps` gated `fcs_ok_cnt=1948/1962`, `psdu_match=true`, `pop_ok=true`, `gate_duty_ratio=0.0262`; passive `12 Mbps` (`OFDM_CTRL=0x00000101`) `out_smp_cnt=0`, `fcs_ok_cnt=982/986`, `psdu_match=true`; Wi-Fi 6 `RL-SIG` `he_cnt=976/994`.
   - **`.201` PASS**: `24 Mbps` gated `fcs_ok_cnt=1966`, `psdu_match=true`, `pop_ok=true`, `gate_duty_ratio=0.0262`; passive `12 Mbps` `out_smp_cnt=0`, `fcs_ok_cnt=1002`, `psdu_match=true`; Wi-Fi 6 `RL-SIG` `he_cnt=985`.
   - **2-board OTA decode (`.200` TX -> `.201` RX @ `2.45 GHz`, `10 MSPS`, `OFDM_CTRL=0x00000101`)**: **4/4 IEEE rates (`6, 12, 24, 36 Mbps`)** incremented `.201` `OFDM_FCS_OK_CNT` over RF and returned bit-exact transmitted PSDU bytes from `.201` `0x43C0_0800` BRAM mailbox (`6M`: 3/3, `12M`: 1/1, `24M`: 2/3, `36M`: 5/10). Direction 1 OTA file transfer (`262,144 B` @ `24 Mbps, 10 MSPS, 2.495 GHz`): `sha256_match=true`, `3.694 s`, `567.7 kbps`, `EVM=7.68% (-22.29 dB)`, `gate_duty_ratio=0.08624`.
@@ -195,10 +199,10 @@ Registers `0x00..0x4C` are identical to [`dfe-rf-slot.md`](dfe-rf-slot.md) (`STA
 ## Build, simulation, and CLI / GUI usage
 
 ```bash
-# 1. Phase C2 RTL simulation (17/17) + Octave test vectors + Python 802.11 FCS decode
+# 1. Phase C3 RTL simulation (20/20) + Octave test vectors + Python 802.11 FCS decode
 projects/fpga-platform/tests/sim/run-sim-ofdm.sh
 
-# 2. Full Vivado 2026.1 synthesis + implementation + .bit.bin packaging
+# 2. Full Vivado 2026.1 synthesis + implementation + .bit.bin packaging (auto-throttled)
 projects/fpga-platform/scripts/build.sh plutosky_7020 ofdm_phy && \
   projects/fpga-platform/scripts/package-boot.sh \
     output/fpga-platform/plutosky_7020-ofdm_phy \
@@ -210,19 +214,19 @@ BOARD_IP=192.168.5.200 projects/fpga-platform/scripts/load-bypass-fpga.sh \
 BOARD_IP=192.168.5.201 projects/fpga-platform/scripts/load-bypass-fpga.sh \
   output/fpga-platform/plutosky_7020-ofdm_phy/release/system_top.bit.bin
 
-# 4. Run live 20 MSPS internal-loopback OFDM PHY v4.1 + 0x800 mailbox verification
+# 4. Run live 20 MSPS internal-loopback OFDM PHY v4.2 + 0x800 mailbox + 0x88 SFO verification
 python3 projects/fpga-platform/tests/hw/tc-hw-ofdm-phy.py --board-ip 192.168.5.200
 
 # 5. Live telemetry & control in stage_monitor.py
 #    Open the "FPGA & RF HW" tab in projects/ofdm-link/rf-demos/qpsk-live-video/stage_monitor.py
 #
 # Quick devmem examples:
-#   Reset-default passive monitor + 100 MHz HW decode (bypass DMA path unchanged):
-#     devmem 0x43C00050 32 0x00000101
-#   Enable packet-gated DMA + CFO derotation + 4-word tag + HW decode:
-#     devmem 0x43C00050 32 0x00000117
+#   Reset-default passive monitor + 100 MHz HW decode + SFO tracking (bypass DMA path unchanged):
+#     devmem 0x43C00050 32 0x00000901
+#   Enable packet-gated DMA + CFO derotation + 4-word tag + HW decode + SFO tracking:
+#     devmem 0x43C00050 32 0x00000917
 #   Stream decoded 0x0FD4 + PSDU words over RX DMA:
-#     devmem 0x43C00050 32 0x00000507
-#   Read head packet status & first 32-bit LE PSDU word from 0x800 mailbox, then pop:
-#     devmem 0x43C00084 && devmem 0x43C00800 && devmem 0x43C00084 32 0x1
+#     devmem 0x43C00050 32 0x00000D07
+#   Read head packet status, SFO status, & first 32-bit LE PSDU word from 0x800 mailbox, then pop:
+#     devmem 0x43C00084 && devmem 0x43C00088 && devmem 0x43C00800 && devmem 0x43C00084 32 0x1
 ```

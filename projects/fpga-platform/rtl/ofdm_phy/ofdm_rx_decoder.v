@@ -15,6 +15,7 @@ module ofdm_rx_decoder (
   input  wire        dec_en,
   input  wire        out_fft_en,
   input  wire [1:0]  strm_mode,
+  input  wire        sfo_track_en,
   input  wire        clear_all,
   input  wire        pkt_pop_pulse,
 
@@ -44,12 +45,18 @@ module ofdm_rx_decoder (
   output reg  [31:0] lsig_ok_cnt,
   output reg  [31:0] fcs_ok_cnt,
   output reg  [31:0] fcs_bad_cnt,
-  output reg  [31:0] last_sig_info
+  output reg  [31:0] last_sig_info,
+  output wire [31:0] sfo_status
 );
 
   // -------------------------------------------------------------------------
   // 1. Submodule interconnect wires
   // -------------------------------------------------------------------------
+  (* DONT_TOUCH = "TRUE" *) reg pipe_rst_fft_r;
+  (* DONT_TOUCH = "TRUE" *) reg pipe_rst_eq_r;
+  (* DONT_TOUCH = "TRUE" *) reg pipe_rst_demap_r;
+  (* DONT_TOUCH = "TRUE" *) reg pipe_rst_vit_r;
+  (* DONT_TOUCH = "TRUE" *) reg pipe_rst_fcs_r;
   reg                dec_pipe_rst_r;
   wire               pipe_rst_w = rst || dec_pipe_rst_r;
 
@@ -70,7 +77,7 @@ module ofdm_rx_decoder (
     .WIDTH  (16)
   ) u_dec_fft (
     .clk           (clk),
-    .rst           (pipe_rst_w),
+    .rst           (pipe_rst_fft_r),
     .sym_start     (fft_sym_start_r),
     .in_valid      (fft_in_valid_r),
     .in_i          (fft_in_i_r),
@@ -90,22 +97,50 @@ module ofdm_rx_decoder (
   wire signed [15:0] eq_q_w;
   wire        [3:0]  eq_csi_w;
 
+  wire        [1:0]  sfo_slip_req_w;
+  reg                sfo_slip_ack_r;
+  wire signed [15:0] sfo_omega_q26_w;
+  wire               sfo_update_valid_w;
+
+  reg  [1:0]         sym_slip_q      [0:7];
+  reg  [2:0]         sym_slip_wr_ptr;
+  reg  [2:0]         sym_slip_rd_ptr;
+  reg  [1:0]         fft_in_slip_r;
+  wire [1:0]         fft_sym_slip_w = sym_slip_q[sym_slip_rd_ptr];
+
+  reg  [6:0]         cur_cp_len_r;
+  reg  [6:0]         cur_sym_last_r;
+  reg  [1:0]         cur_sym_slip_r;
+  reg  signed [7:0]  pkt_net_slips_r;
+  reg  signed [15:0] cur_pkt_omega_q26_r;
+  reg  [7:0]         total_sfo_slips_r;
+  reg  signed [7:0]  last_pkt_net_slips_r;
+  reg  signed [15:0] last_pkt_omega_q26_r;
+
+  assign sfo_status = {total_sfo_slips_r, last_pkt_net_slips_r, last_pkt_omega_q26_r};
+
   ofdm_chan_eq u_dec_eq (
-    .clk           (clk),
-    .rst           (pipe_rst_w),
-    .pkt_start     (pkt_start_r),
-    .fft_valid     (fft_out_valid_w),
-    .fft_sym_first (fft_out_sym_first_w),
-    .fft_bin_idx   (fft_out_bin_idx_w),
-    .fft_i         (fft_out_i_w),
-    .fft_q         (fft_out_q_w),
-    .eq_valid      (eq_valid_w),
-    .eq_sym_start  (eq_sym_start_w),
-    .eq_is_lsig    (eq_is_lsig_w),
-    .eq_sc_idx     (eq_sc_idx_w),
-    .eq_i          (eq_i_w),
-    .eq_q          (eq_q_w),
-    .eq_csi        (eq_csi_w)
+    .clk              (clk),
+    .rst              (pipe_rst_eq_r),
+    .pkt_start        (pkt_start_r),
+    .sfo_track_en     (sfo_track_en),
+    .fft_valid        (fft_out_valid_w),
+    .fft_sym_first    (fft_out_sym_first_w),
+    .fft_sym_slip     (fft_sym_slip_w),
+    .fft_bin_idx      (fft_out_bin_idx_w),
+    .fft_i            (fft_out_i_w),
+    .fft_q            (fft_out_q_w),
+    .sfo_slip_req     (sfo_slip_req_w),
+    .sfo_slip_ack     (sfo_slip_ack_r),
+    .sfo_omega_q26    (sfo_omega_q26_w),
+    .sfo_update_valid (sfo_update_valid_w),
+    .eq_valid         (eq_valid_w),
+    .eq_sym_start     (eq_sym_start_w),
+    .eq_is_lsig       (eq_is_lsig_w),
+    .eq_sc_idx        (eq_sc_idx_w),
+    .eq_i             (eq_i_w),
+    .eq_q             (eq_q_w),
+    .eq_csi           (eq_csi_w)
   );
 
   wire               rate_valid_w;
@@ -122,7 +157,7 @@ module ofdm_rx_decoder (
 
   ofdm_demap_deint u_dec_demap (
     .clk           (clk),
-    .rst           (pipe_rst_w),
+    .rst           (pipe_rst_demap_r),
     .pkt_start     (pkt_start_r),
     .eq_valid      (eq_valid_w),
     .eq_sym_start  (eq_sym_start_w),
@@ -149,7 +184,7 @@ module ofdm_rx_decoder (
 
   ofdm_viterbi_k7 u_dec_vit (
     .clk           (clk),
-    .rst           (pipe_rst_w),
+    .rst           (pipe_rst_vit_r),
     .pkt_start     (pkt_start_r),
     .in_valid      (vit_valid_w),
     .in_blk_start  (vit_blk_start_w),
@@ -175,7 +210,7 @@ module ofdm_rx_decoder (
 
   ofdm_descram_fcs u_dec_fcs (
     .clk            (clk),
-    .rst            (pipe_rst_w),
+    .rst            (pipe_rst_fcs_r),
     .pkt_start      (pkt_start_r),
     .in_valid       (vit_out_valid_w),
     .in_blk_start   (vit_out_blk_start_w),
@@ -377,6 +412,11 @@ module ofdm_rx_decoder (
 
   always @(posedge clk) begin
     if (rst) begin
+      pipe_rst_fft_r      <= 1'b1;
+      pipe_rst_eq_r       <= 1'b1;
+      pipe_rst_demap_r    <= 1'b1;
+      pipe_rst_vit_r      <= 1'b1;
+      pipe_rst_fcs_r      <= 1'b1;
       dec_pipe_rst_r      <= 1'b0;
       pkt_start_r         <= 1'b0;
       fft_sym_start_r     <= 1'b0;
@@ -391,10 +431,25 @@ module ofdm_rx_decoder (
       pkt_avail_cnt       <= 3'd0;
       pkt_overflow        <= 1'b0;
       lsig_ok_cnt         <= 32'd0;
-      fcs_ok_cnt          <= 32'd0;
-      fcs_bad_cnt         <= 32'd0;
-      last_sig_info       <= 32'd0;
-      pkt_seq_cnt         <= 16'd0;
+      fcs_ok_cnt           <= 32'd0;
+      fcs_bad_cnt          <= 32'd0;
+      last_sig_info        <= 32'd0;
+      total_sfo_slips_r    <= 8'd0;
+      last_pkt_net_slips_r <= 8'sd0;
+      last_pkt_omega_q26_r <= 16'sd0;
+      cur_pkt_omega_q26_r  <= 16'sd0;
+      pkt_net_slips_r      <= 8'sd0;
+      cur_cp_len_r         <= 7'd16;
+      cur_sym_last_r       <= 7'd79;
+      cur_sym_slip_r       <= 2'd0;
+      sfo_slip_ack_r       <= 1'b0;
+      fft_in_slip_r        <= 2'd0;
+      sym_slip_wr_ptr      <= 3'd0;
+      sym_slip_rd_ptr      <= 3'd0;
+      for (idx = 0; idx < 8; idx = idx + 1) begin
+        sym_slip_q[idx] <= 2'd0;
+      end
+      pkt_seq_cnt          <= 16'd0;
       for (idx = 0; idx < 4; idx = idx + 1) begin
         slot_fcs_ok[idx]   <= 1'b0;
         slot_he_flag[idx]  <= 1'b0;
@@ -446,8 +501,32 @@ module ofdm_rx_decoder (
       pkt_start_r     <= 1'b0;
       fft_sym_start_r <= 1'b0;
       fft_in_valid_r  <= 1'b0;
+      sfo_slip_ack_r  <= 1'b0;
       skid_wr_en_r    <= 1'b0;
       strm_bram_rd_en <= 1'b0;
+
+      if (pipe_rst_w) begin
+        sym_slip_wr_ptr <= 3'd0;
+        sym_slip_rd_ptr <= 3'd0;
+      end else if (pkt_start_r) begin
+        sym_slip_q[0]   <= fft_in_slip_r;
+        sym_slip_wr_ptr <= (fft_in_valid_r && fft_sym_start_r) ? 3'd1 : 3'd0;
+        sym_slip_rd_ptr <= 3'd0;
+      end else begin
+        if (fft_in_valid_r && fft_sym_start_r) begin
+          sym_slip_q[sym_slip_wr_ptr] <= fft_in_slip_r;
+          sym_slip_wr_ptr             <= sym_slip_wr_ptr + 3'd1;
+        end
+        if (fft_out_valid_w && fft_out_sym_first_w) begin
+          sym_slip_rd_ptr <= sym_slip_rd_ptr + 3'd1;
+        end
+      end
+
+      if (pkt_start_r) begin
+        cur_pkt_omega_q26_r <= 16'sd0;
+      end else if (sfo_update_valid_w) begin
+        cur_pkt_omega_q26_r <= sfo_omega_q26_w;
+      end
 
       // ---------------------------------------------------------------------
       // Counters & 4-slot Packet Ring bookkeeping
@@ -458,10 +537,18 @@ module ofdm_rx_decoder (
         pkt_avail_cnt       <= 3'd0;
         pkt_overflow        <= 1'b0;
         lsig_ok_cnt         <= 32'd0;
-        fcs_ok_cnt          <= 32'd0;
-        fcs_bad_cnt         <= 32'd0;
-        last_sig_info       <= 32'd0;
-        pkt_seq_cnt         <= 16'd0;
+        fcs_ok_cnt           <= 32'd0;
+        fcs_bad_cnt          <= 32'd0;
+        last_sig_info        <= 32'd0;
+        total_sfo_slips_r    <= 8'd0;
+        last_pkt_net_slips_r <= 8'sd0;
+        last_pkt_omega_q26_r <= 16'sd0;
+        cur_pkt_omega_q26_r  <= 16'sd0;
+        pkt_net_slips_r      <= 8'sd0;
+        cur_cp_len_r         <= 7'd16;
+        cur_sym_last_r       <= 7'd79;
+        cur_sym_slip_r       <= 2'd0;
+        pkt_seq_cnt          <= 16'd0;
         strm_state          <= STRM_IDLE;
         saved_first_v_r      <= 1'b0;
         saved_second_v_r     <= 1'b0;
@@ -478,6 +565,11 @@ module ofdm_rx_decoder (
         burst_done_sent_r   <= 1'b0;
         strm_done_pending_r <= 1'b0;
         dec_pipe_rst_r      <= 1'b1;
+        pipe_rst_fft_r      <= 1'b1;
+        pipe_rst_eq_r       <= 1'b1;
+        pipe_rst_demap_r    <= 1'b1;
+        pipe_rst_vit_r      <= 1'b1;
+        pipe_rst_fcs_r      <= 1'b1;
         rst_hold_cnt        <= 2'd1;
         rx_state            <= RX_CLEAN_PIPE;
       end else begin
@@ -491,6 +583,8 @@ module ofdm_rx_decoder (
             if (fcs_bad_cnt != 32'hFFFFFFFF) fcs_bad_cnt <= fcs_bad_cnt + 32'd1;
           end
           last_sig_info <= {pkt_good_w, cur_pkt_he_r, 2'd0, rate_code_w, 12'd0, psdu_len_w};
+          last_pkt_net_slips_r <= pkt_net_slips_r;
+          last_pkt_omega_q26_r <= cur_pkt_omega_q26_r;
           pkt_seq_cnt   <= pkt_seq_cnt + 16'd1;
 
           if (drop_pkt_w) begin
@@ -629,7 +723,12 @@ module ofdm_rx_decoder (
       if (!clear_all) begin
         case (rx_state)
           RX_IDLE: begin
-            dec_pipe_rst_r <= 1'b0;
+            dec_pipe_rst_r   <= 1'b0;
+            pipe_rst_fft_r   <= 1'b0;
+            pipe_rst_eq_r    <= 1'b0;
+            pipe_rst_demap_r <= 1'b0;
+            pipe_rst_vit_r   <= 1'b0;
+            pipe_rst_fcs_r   <= 1'b0;
             if (saved_first_v_r) begin
               saved_first_v_r <= 1'b0;
               if (dec_pipe_active_w) begin
@@ -638,6 +737,11 @@ module ofdm_rx_decoder (
                 cur_pkt_drop_r      <= ring_full_w && !do_pop_w;
                 rx_sym_idx          <= 16'd0;
                 rx_smp_in_sym       <= 7'd1;
+                cur_cp_len_r        <= 7'd16;
+                cur_sym_last_r      <= 7'd79;
+                cur_sym_slip_r      <= 2'd0;
+                pkt_net_slips_r     <= 8'sd0;
+                fft_in_slip_r       <= 2'd0;
                 fft_syms_fed        <= 16'd0;
                 fft_syms_out        <= 16'd0;
                 eq_syms_out         <= 16'd0;
@@ -660,12 +764,17 @@ module ofdm_rx_decoder (
                 saved_second_v_r     <= 1'b0;
                 saved_second_close_r <= 1'b0;
               end
-            end else if (in_fifo_rd_valid && in_is_first_w && !in_is_last_w && dec_pipe_active_w) begin
+            end else if (!pipe_rst_fft_r && in_fifo_rd_valid && in_is_first_w && !in_is_last_w && dec_pipe_active_w) begin
               pkt_start_r         <= 1'b1;
               cur_pkt_he_r        <= in_he_flag_w;
               cur_pkt_drop_r      <= ring_full_w && !do_pop_w;
               rx_sym_idx          <= 16'd0;
               rx_smp_in_sym       <= 7'd1;
+              cur_cp_len_r        <= 7'd16;
+              cur_sym_last_r      <= 7'd79;
+              cur_sym_slip_r      <= 2'd0;
+              pkt_net_slips_r     <= 8'sd0;
+              fft_in_slip_r       <= 2'd0;
               fft_syms_fed        <= 16'd0;
               fft_syms_out        <= 16'd0;
               eq_syms_out         <= 16'd0;
@@ -723,6 +832,11 @@ module ofdm_rx_decoder (
               saved_first_v_r     <= 1'b0;
               saved_second_v_r    <= 1'b0;
               dec_pipe_rst_r      <= 1'b1;
+              pipe_rst_fft_r      <= 1'b1;
+              pipe_rst_eq_r       <= 1'b1;
+              pipe_rst_demap_r    <= 1'b1;
+              pipe_rst_vit_r      <= 1'b1;
+              pipe_rst_fcs_r      <= 1'b1;
               rst_hold_cnt        <= 2'd1;
               rx_state            <= RX_CLEAN_PIPE;
             end else if (in_fifo_rd_valid) begin
@@ -733,6 +847,11 @@ module ofdm_rx_decoder (
                   saved_second_v_r     <= 1'b0;
                   saved_second_close_r <= 1'b0;
                   dec_pipe_rst_r       <= 1'b1;
+                  pipe_rst_fft_r       <= 1'b1;
+                  pipe_rst_eq_r        <= 1'b1;
+                  pipe_rst_demap_r     <= 1'b1;
+                  pipe_rst_vit_r       <= 1'b1;
+                  pipe_rst_fcs_r       <= 1'b1;
                   rst_hold_cnt         <= 2'd1;
                   rx_state             <= RX_CLEAN_PIPE;
                 end else begin
@@ -743,6 +862,11 @@ module ofdm_rx_decoder (
                   saved_second_v_r     <= 1'b0;
                   saved_second_close_r <= 1'b0;
                   dec_pipe_rst_r       <= 1'b1;
+                  pipe_rst_fft_r       <= 1'b1;
+                  pipe_rst_eq_r        <= 1'b1;
+                  pipe_rst_demap_r     <= 1'b1;
+                  pipe_rst_vit_r       <= 1'b1;
+                  pipe_rst_fcs_r       <= 1'b1;
                   rst_hold_cnt         <= 2'd1;
                   rx_state             <= RX_RESTART_PIPE;
                 end
@@ -772,25 +896,47 @@ module ofdm_rx_decoder (
                     rx_smp_in_sym <= rx_smp_in_sym + 7'd1;
                   end
                 end else begin
-                  // L-SIG (sym 2) & DATA (sym >= 3): 80 samples, strip 16-sample CP
-                  if (rx_smp_in_sym >= 7'd16) begin
+                  // L-SIG (sym 2) & DATA (sym >= 3): 79..81 samples, strip 15..17-sample CP
+                  if (rx_smp_in_sym >= cur_cp_len_r) begin
                     fft_in_valid_r  <= 1'b1;
-                    fft_sym_start_r <= (rx_smp_in_sym == 7'd16);
+                    fft_sym_start_r <= (rx_smp_in_sym == cur_cp_len_r);
+                    fft_in_slip_r   <= (rx_smp_in_sym == cur_cp_len_r) ? cur_sym_slip_r : 2'd0;
                     fft_in_i_r      <= in_i16_w;
                     fft_in_q_r      <= in_q16_w;
                   end
-                  if (rx_smp_in_sym == 7'd79) begin
+                  if (rx_smp_in_sym == cur_sym_last_r) begin
                     fft_syms_fed  <= fft_syms_fed + 16'd1;
                     rx_smp_in_sym <= 7'd0;
                     rx_sym_idx    <= rx_sym_idx + 16'd1;
                     if (pkt_lsig_done_r && pkt_lsig_ok_r && (rx_sym_idx == (16'd2 + pkt_n_data_syms_r))) begin
                       pkt_data_done_r <= 1'b1;
+                      cur_cp_len_r    <= 7'd16;
+                      cur_sym_last_r  <= 7'd79;
+                      cur_sym_slip_r  <= 2'd0;
                       if (!burst_done_sent_r) begin
                         dec_burst_done_tog <= ~dec_burst_done_tog;
                         burst_done_sent_r  <= 1'b1;
                       end
                       wait_pipe_cnt <= 12'd0;
                       rx_state      <= in_is_last_w ? RX_WAIT_PIPE : RX_DRAIN_SKIP;
+                    end else if (sfo_track_en && (sfo_slip_req_w == 2'b01)) begin
+                      cur_cp_len_r      <= 7'd15;
+                      cur_sym_last_r    <= 7'd78;
+                      cur_sym_slip_r    <= 2'b01;
+                      sfo_slip_ack_r    <= 1'b1;
+                      pkt_net_slips_r   <= pkt_net_slips_r - 8'sd1;
+                      total_sfo_slips_r <= total_sfo_slips_r + 8'd1;
+                    end else if (sfo_track_en && (sfo_slip_req_w == 2'b10)) begin
+                      cur_cp_len_r      <= 7'd17;
+                      cur_sym_last_r    <= 7'd80;
+                      cur_sym_slip_r    <= 2'b10;
+                      sfo_slip_ack_r    <= 1'b1;
+                      pkt_net_slips_r   <= pkt_net_slips_r + 8'sd1;
+                      total_sfo_slips_r <= total_sfo_slips_r + 8'd1;
+                    end else begin
+                      cur_cp_len_r   <= 7'd16;
+                      cur_sym_last_r <= 7'd79;
+                      cur_sym_slip_r <= 2'd0;
                     end
                   end else begin
                     rx_smp_in_sym <= rx_smp_in_sym + 7'd1;
@@ -799,7 +945,7 @@ module ofdm_rx_decoder (
 
                 if (in_is_last_w && !(pkt_lsig_done_r && pkt_lsig_ok_r &&
                                       (rx_sym_idx == (16'd2 + pkt_n_data_syms_r)) &&
-                                      (rx_smp_in_sym == 7'd79))) begin
+                                      (rx_smp_in_sym == cur_sym_last_r))) begin
                   pkt_trunc_r <= 1'b1;
                   if (!burst_done_sent_r) begin
                     dec_burst_done_tog <= ~dec_burst_done_tog;
@@ -827,10 +973,20 @@ module ofdm_rx_decoder (
                   saved_second_v_r     <= 1'b0;
                   saved_second_close_r <= 1'b0;
                   dec_pipe_rst_r       <= 1'b1;
+                  pipe_rst_fft_r       <= 1'b1;
+                  pipe_rst_eq_r        <= 1'b1;
+                  pipe_rst_demap_r     <= 1'b1;
+                  pipe_rst_vit_r       <= 1'b1;
+                  pipe_rst_fcs_r       <= 1'b1;
                   rst_hold_cnt         <= 2'd1;
                   rx_state             <= RX_RESTART_PIPE;
                 end else begin
                   dec_pipe_rst_r   <= 1'b1;
+                  pipe_rst_fft_r   <= 1'b1;
+                  pipe_rst_eq_r    <= 1'b1;
+                  pipe_rst_demap_r <= 1'b1;
+                  pipe_rst_vit_r   <= 1'b1;
+                  pipe_rst_fcs_r   <= 1'b1;
                   rst_hold_cnt     <= 2'd1;
                   rx_state         <= RX_CLEAN_PIPE;
                 end
@@ -859,9 +1015,14 @@ module ofdm_rx_decoder (
               end
               strm_done_pending_r <= 1'b0;
               if (pkt_trunc_r || (wait_pipe_cnt == 12'd4095) || !fft_flushed_w) begin
-                dec_pipe_rst_r <= 1'b1;
-                rst_hold_cnt   <= 2'd1;
-                rx_state       <= RX_CLEAN_PIPE;
+                dec_pipe_rst_r   <= 1'b1;
+                pipe_rst_fft_r   <= 1'b1;
+                pipe_rst_eq_r    <= 1'b1;
+                pipe_rst_demap_r <= 1'b1;
+                pipe_rst_vit_r   <= 1'b1;
+                pipe_rst_fcs_r   <= 1'b1;
+                rst_hold_cnt     <= 2'd1;
+                rx_state         <= RX_CLEAN_PIPE;
               end else begin
                 rx_state <= RX_IDLE;
               end
@@ -878,8 +1039,13 @@ module ofdm_rx_decoder (
               saved_second_q_r     <= in_q16_w;
             end
             if (rst_hold_cnt == 2'd0) begin
-              dec_pipe_rst_r <= 1'b0;
-              rx_state       <= RX_IDLE;
+              dec_pipe_rst_r   <= 1'b0;
+              pipe_rst_fft_r   <= 1'b0;
+              pipe_rst_eq_r    <= 1'b0;
+              pipe_rst_demap_r <= 1'b0;
+              pipe_rst_vit_r   <= 1'b0;
+              pipe_rst_fcs_r   <= 1'b0;
+              rx_state         <= RX_IDLE;
             end else begin
               rst_hold_cnt <= rst_hold_cnt - 2'd1;
             end
@@ -903,14 +1069,27 @@ module ofdm_rx_decoder (
               saved_second_q_r     <= in_q16_w;
             end
             if (rst_hold_cnt == 2'd0) begin
-              dec_pipe_rst_r <= 1'b0;
-              rx_state       <= RX_IDLE;
+              dec_pipe_rst_r   <= 1'b0;
+              pipe_rst_fft_r   <= 1'b0;
+              pipe_rst_eq_r    <= 1'b0;
+              pipe_rst_demap_r <= 1'b0;
+              pipe_rst_vit_r   <= 1'b0;
+              pipe_rst_fcs_r   <= 1'b0;
+              rx_state         <= RX_IDLE;
             end else begin
               rst_hold_cnt <= rst_hold_cnt - 2'd1;
             end
           end
 
-          default: rx_state <= RX_IDLE;
+          default: begin
+            rx_state         <= RX_IDLE;
+            dec_pipe_rst_r   <= 1'b0;
+            pipe_rst_fft_r   <= 1'b0;
+            pipe_rst_eq_r    <= 1'b0;
+            pipe_rst_demap_r <= 1'b0;
+            pipe_rst_vit_r   <= 1'b0;
+            pipe_rst_fcs_r   <= 1'b0;
+          end
         endcase
       end
     end

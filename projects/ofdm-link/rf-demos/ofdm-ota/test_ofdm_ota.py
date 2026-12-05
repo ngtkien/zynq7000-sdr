@@ -485,6 +485,48 @@ class TestPhyCrossCheck(unittest.TestCase):
                 oct_rx_psdu = (td / f'oct_rx_{rate}.bin').read_bytes()
                 self.assertEqual(oct_rx_psdu, expected[rate])
 
+    def test_c_codec_sfo_long_frames(self):
+        """Verify C99 Type-II SFO + CP slip across 1500B 54Mbps +-50ppm and 800B 6Mbps +-150ppm."""
+        rng = np.random.default_rng(20261205)
+        cases = (
+            (54, 1496, +50e-6, +122500.0),
+            (54, 1496, -50e-6, -122500.0),
+            (6, 796, +150e-6, +45000.0),
+            (6, 796, -150e-6, -45000.0),
+        )
+        for rate, nbytes, ppm, resid_cfo_hz in cases:
+            msg = rng.integers(0, 256, nbytes, dtype=np.uint8).tobytes()
+            fcs = (zlib.crc32(msg) & 0xFFFFFFFF).to_bytes(4, 'little')
+            expected_psdu = msg + fcs
+            c_wf, _, _, _ = phy.build_frame(msg, rate=rate, scrambler_seed=0b1010101, with_fcs=True, pad_samples=320)
+            c_wf_pad = np.concatenate([c_wf, np.zeros(256, dtype=np.complex64)])
+            n_in = np.arange(len(c_wf_pad), dtype=np.float64)
+            t_rx = n_in * (1.0 + ppm)
+            try:
+                from scipy.interpolate import CubicSpline
+                cs_r = CubicSpline(n_in, c_wf_pad.real, extrapolate=False)
+                cs_i = CubicSpline(n_in, c_wf_pad.imag, extrapolate=False)
+                wf_sfo = np.nan_to_num(cs_r(t_rx), 0.0) + 1j * np.nan_to_num(cs_i(t_rx), 0.0)
+            except ImportError:
+                half = 8
+                taps = np.arange(-half + 1, half + 1, dtype=np.float64)
+                win = np.hanning(2 * half + 1)[1:]
+                idx0 = np.floor(t_rx).astype(np.int64)
+                frac = t_rx - idx0
+                wf_sfo = np.zeros(len(t_rx), dtype=np.complex128)
+                for ti, k_off in enumerate(taps):
+                    src_idx = idx0 + int(k_off)
+                    valid = (src_idx >= 0) & (src_idx < len(c_wf_pad))
+                    w = np.sinc(frac - k_off) * win[ti]
+                    wf_sfo[valid] += c_wf_pad[src_idx[valid]] * w[valid]
+            wf_sfo = (wf_sfo * np.exp(1j * 2.0 * np.pi * (resid_cfo_hz / 20e6) * n_in)).astype(np.complex64)
+            res = phy.decode_gated_frame(wf_sfo, pre_ltf_samples=192, cfo_comp_done=False)
+            self.assertIsNotNone(res, f'C codec returned None for rate={rate}, ppm={ppm*1e6:+.0f}')
+            self.assertEqual(res['rate'], rate)
+            self.assertTrue(res['service_ok'], f'service_ok=False for rate={rate}, ppm={ppm*1e6:+.0f}')
+            self.assertTrue(res['fcs_ok'], f'fcs_ok=False for rate={rate}, ppm={ppm*1e6:+.0f}')
+            self.assertEqual(res['psdu'], expected_psdu)
+
     def test_openofdm_golden_captures_if_available(self):
         cap_dir = REPO_ROOT / 'thirdparty' / 'open-sdr' / 'openofdm' / 'testing_inputs' / 'conducted'
         if not cap_dir.is_dir():

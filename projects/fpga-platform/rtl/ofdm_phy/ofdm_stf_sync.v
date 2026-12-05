@@ -515,16 +515,19 @@ module ofdm_stf_sync #(
   (* use_dsp = "yes" *) reg [31:0] thresh16_s13;
   (* use_dsp = "yes" *) reg [31:0] thresh80_s13;
 
-  reg        v_s13, stf_rdy_s13, rl_rdy_s13, rl_win_s13;
+  reg v_s13;
+  reg        stf_rdy_s13, rl_rdy_s13, rl_win_s13;
   reg        e16_ok_s13, e80_ok_s13;
   reg [31:0] c16_x16_s13;
   reg [31:0] c80_x16_s13;
   reg signed [27:0] sum16_re_s13, sum16_im_s13;
 
-  reg        v_s14, stf_cond_s14, rl_cond_s14, rl_win_s14;
+  reg v_s14;
+  reg stf_cond_s14;
+  reg        rl_cond_s14, rl_win_s14;
   reg signed [27:0] sum16_re_s14, sum16_im_s14;
 
-  reg        stf_active_r;
+  reg stf_active_r;
   reg        stf_det_pulse_r;
   reg signed [27:0] stf_corr_re_r, stf_corr_im_r;
   reg [7:0]  stf_plat_cnt;
@@ -548,6 +551,13 @@ module ofdm_stf_sync #(
       thresh16_s13 <= sc_thresh_num_r * e16_pipe[6];
       thresh80_s13 <= sc_thresh_num_r * e80_pipe[4][23:0];
     end
+    // Reset-free datapath pipeline stages (matches e16_pipe / sum16_re_pipe)
+    c16_x16_s13  <= {2'b00, c16_mag_s12, 4'b0000};
+    c80_x16_s13  <= {2'b00, c80_mag_s12, 4'b0000};
+    sum16_re_s13 <= sum16_re_pipe[6];
+    sum16_im_s13 <= sum16_im_pipe[6];
+    sum16_re_s14 <= sum16_re_s13;
+    sum16_im_s14 <= sum16_im_s13;
   end
 
   always @(posedge clk) begin
@@ -558,16 +568,10 @@ module ofdm_stf_sync #(
       rl_win_s13       <= 1'b0;
       e16_ok_s13       <= 1'b0;
       e80_ok_s13       <= 1'b0;
-      c16_x16_s13      <= 32'd0;
-      c80_x16_s13      <= 32'd0;
-      sum16_re_s13     <= 28'sd0;
-      sum16_im_s13     <= 28'sd0;
       v_s14            <= 1'b0;
       stf_cond_s14     <= 1'b0;
       rl_cond_s14      <= 1'b0;
       rl_win_s14       <= 1'b0;
-      sum16_re_s14     <= 28'sd0;
-      sum16_im_s14     <= 28'sd0;
       stf_active_r     <= 1'b0;
       stf_det_pulse_r  <= 1'b0;
       stf_corr_re_r    <= 28'sd0;
@@ -620,18 +624,12 @@ module ofdm_stf_sync #(
         rl_win_s13   <= rl_win_pipe[6];
         e16_ok_s13   <= (e16_pipe[6] >= {8'd0, pwr_floor_r});
         e80_ok_s13   <= (e80_pipe[4] >= {9'd0, pwr_floor_r});
-        c16_x16_s13  <= {2'b00, c16_mag_s12, 4'b0000};
-        c80_x16_s13  <= {2'b00, c80_mag_s12, 4'b0000};
-        sum16_re_s13 <= sum16_re_pipe[6];
-        sum16_im_s13 <= sum16_im_pipe[6];
 
         // Stage 14
         v_s14        <= v_s13;
         stf_cond_s14 <= stf_rdy_s13 && e16_ok_s13 && (c16_x16_s13 >= thresh16_s13);
         rl_cond_s14  <= rl_rdy_s13  && e80_ok_s13 && (c80_x16_s13 >= thresh80_s13);
         rl_win_s14   <= rl_win_s13;
-        sum16_re_s14 <= sum16_re_s13;
-        sum16_im_s14 <= sum16_im_s13;
 
         if (lts_locked_r) begin
           he_fired_r  <= 1'b0;

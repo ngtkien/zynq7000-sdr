@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """TC-HW-OFDM-PHY: Live hardware verification for user_slot_ofdm_phy (@0x43C00000).
 
-Verifies on a PlutoSky 7020 board loaded with the ofdm_phy v4.1 PL profile:
-  1. CSR identity: MAGIC_ID=0x44464531, VERSION=0x00040102, l_clk_alive=1.
+Verifies on a PlutoSky 7020 board loaded with the ofdm_phy v4.2 PL profile:
+  1. CSR identity: MAGIC_ID=0x44464531, VERSION=0x00040202, l_clk_alive=1.
   2. AD9361 internal digital loopback=1 at 20 MSPS (rx_fir_decimator bypassed).
   3. Idle-noise gating: OFDM_OUT_SMP_CNT, OFDM_LSIG_CNT, OFDM_FCS_OK_CNT stay 0.
   4. 802.11a 24 Mbps gated frame + RX DMA decode + HW OFDM_FCS_OK_CNT & 0x800
      mailbox PSDU readout & pop verification.
-  5. Passive-mode (gate_en=0, dec_en=1) 12 Mbps QPSK HW decode & 0x800 readout.
+  5. Passive-mode (gate_en=0, dec_en=1, sfo_track_en=1) 12 Mbps QPSK HW decode & 0x800 readout.
   6. Wi-Fi 6 (802.11ax) synthetic RL-SIG burst: OFDM_HE_CNT increments.
-  7. Safe cleanup in finally: CTRL=0x00000083, OFDM_CTRL=0x00000101, loopback=0.
+  7. Safe cleanup in finally: CTRL=0x00000083, OFDM_CTRL=0x00000901, loopback=0.
 """
 import argparse
 import cmath
@@ -30,7 +30,7 @@ from board_ssh import bsh, cleanup_askpass, ensure_askpass
 
 BASE = 0x43C00000
 EXPECTED_MAGIC = 0x44464531
-EXPECTED_VERSION = 0x00040102
+EXPECTED_VERSION = 0x00040202
 
 # IEEE 802.11a 20 MHz PHY constants
 SUBCARRIERS = list(range(-26, 0)) + list(range(1, 27))
@@ -493,7 +493,7 @@ def run_test(ip, user, password, sample_rate, freq_hz):
 
         devmem_w(ip, user, env, 0x0C, 0x00000083)        # Safe bypass on DFE path
         devmem_w(ip, user, env, 0x58, 0x00A00320)        # pre_ltf=160, frame_samples=800
-        devmem_w(ip, user, env, 0x50, 0x00000127)        # mon | gate | cfo_comp | he_detect | dec_en
+        devmem_w(ip, user, env, 0x50, 0x00000927)        # mon | gate | cfo_comp | he_detect | dec_en | sfo_track_en
 
         rng = np.random.default_rng(0x0FD3C101)
         buf_len = 16384
@@ -535,6 +535,7 @@ def run_test(ip, user, password, sample_rate, freq_hz):
         hw_fcs_bad_cnt = devmem_r(ip, user, env, 0x7C)
         hw_last_sig = devmem_r(ip, user, env, 0x80)
         hw_fifo_stat = devmem_r(ip, user, env, 0x84)
+        hw_sfo_stat = devmem_r(ip, user, env, 0x88)
         stop_cyclic_tx(tb)
         tb = None
 
@@ -570,8 +571,8 @@ def run_test(ip, user, password, sample_rate, freq_hz):
                 }
                 break
 
-        # 3) Passive-mode (gate_en=0, dec_en=1) 12 Mbps QPSK HW decode + 0x800 mailbox check
-        devmem_w(ip, user, env, 0x50, 0x00000101)        # mon_en | dec_en (passive DMA bypass)
+        # 3) Passive-mode (gate_en=0, dec_en=1, sfo_track_en=1) 12 Mbps QPSK HW decode + 0x800 mailbox check
+        devmem_w(ip, user, env, 0x50, 0x00000901)        # mon_en | dec_en | sfo_track_en (passive DMA bypass)
         payload_12m = b'PLUTOSKY_PASSIVE_12M_QPSK_V4'
         wf_12m, expected_psdu_12m = build_80211a_frame(payload_12m, rate=12, with_fcs=True)
         tx_12m_c = scale_to_tx_complex64(wf_12m, peak_lsb=1400.0)
@@ -605,7 +606,7 @@ def run_test(ip, user, password, sample_rate, freq_hz):
         )
 
         # 4) Wi-Fi 6 (802.11ax) RL-SIG burst -> OFDM_HE_CNT increments
-        devmem_w(ip, user, env, 0x50, 0x00000127)
+        devmem_w(ip, user, env, 0x50, 0x00000927)
         wf_he = build_he_rlsig_burst()
         tx_he_c = scale_to_tx_complex64(wf_he, peak_lsb=1400.0)
         noise_he = (4.0 * (rng.standard_normal(buf_len) + 1j * rng.standard_normal(buf_len)) / 2048.0).astype(np.complex64)
@@ -675,6 +676,10 @@ def run_test(ip, user, password, sample_rate, freq_hz):
                     'fcs_bad_cnt': hw_fcs_bad_cnt,
                     'last_sig': f'0x{hw_last_sig:08X}',
                     'fifo_status': f'0x{hw_fifo_stat:08X}',
+                    'sfo_status': f'0x{hw_sfo_stat:08X}',
+                    'sfo_total_slips': (hw_sfo_stat >> 24) & 0xFF,
+                    'sfo_last_net_slips': ((hw_sfo_stat >> 16) & 0xFF) - (0x100 if (hw_sfo_stat & 0x00800000) else 0),
+                    'sfo_last_omega_q26': (hw_sfo_stat & 0xFFFF) - (0x10000 if (hw_sfo_stat & 0x8000) else 0),
                     'psdu_match': hw_24_match,
                     'pop_ok': hw_pop_ok,
                 },
@@ -699,7 +704,7 @@ def run_test(ip, user, password, sample_rate, freq_hz):
         stop_cyclic_tx(tb)
         try:
             devmem_w(ip, user, env, 0x0C, 0x00000083)
-            devmem_w(ip, user, env, 0x50, 0x00000101)
+            devmem_w(ip, user, env, 0x50, 0x00000901)
             devmem_w(ip, user, env, 0x58, 0x00A00320)
         except Exception:
             pass

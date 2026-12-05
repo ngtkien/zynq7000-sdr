@@ -2,24 +2,31 @@
 // IEEE 802.11a/g Channel Estimator, 4-Pilot CPE Tracker, and ZF Equalizer (100 MHz).
 // Verilog-2001 only.
 //
-// Area-optimized architecture for Zynq-7020:
+// Area-optimized architecture for Zynq-7020 (Phase C3 v4.2):
 //   - Sym 0 (T1) & Sym 1 (T2): averages (T1[k]+T2[k])>>>1 * LTS_REF[k], computes
 //     mag2=|H|^2 and 1/mag2 for the 48 data bins via 4 compact 8-cycle Radix-4 engines.
 //   - Sym >= 2 (ofdm_sym_idx = sym-2; 0=L-SIG, 1+=DATA): buffers 64 Y bins into
-//     4-bank RAMB18E1 (y_ram), accumulates 4-pilot correlation against p_base*pol
-//     (x^7+x^4+1 LFSR seeded 7'b1111111 at ofdm_sym_idx==0), estimates cpe_ang_bam20
-//     via ofdm_cordic20, computes (cos, sin) via a 14-cycle iterative CORDIC,
-//     derotates & equalizes to signed Q3.12 (4096 = +1.0), and streams 48 data
-//     subcarriers in IEEE order (eq_sc_idx 0..47).
+//     4-bank RAMB18E1 (y_ram), accumulates 4-pilot correlation + equal-spacing
+//     (dk=14) conjugate slope sum S_n, extracts CPE and slope via u_cpe_cordic,
+//     runs Type-II alpha-beta SFO tracking + BAM20 CP slip requests, computes
+//     initial (cos0, sin0) and step (cos1, sin1) via parallel 14-cycle CORDICs,
+//     incrementally derotates & equalizes to Q3.12 (4096 = +1.0), and streams 48
+//     data subcarriers in IEEE order (eq_sc_idx 0..47).
 module ofdm_chan_eq (
   input  wire               clk,
   input  wire               rst,
   input  wire               pkt_start,
+  input  wire               sfo_track_en,
   input  wire               fft_valid,
   input  wire               fft_sym_first,
+  input  wire        [1:0]  fft_sym_slip,
   input  wire        [5:0]  fft_bin_idx,
   input  wire signed [15:0] fft_i,
   input  wire signed [15:0] fft_q,
+  output reg         [1:0]  sfo_slip_req,
+  input  wire               sfo_slip_ack,
+  output reg  signed [15:0] sfo_omega_q26,
+  output reg                sfo_update_valid,
   output reg                eq_valid,
   output reg                eq_sym_start,
   output reg                eq_is_lsig,
@@ -498,50 +505,197 @@ module ofdm_chan_eq (
   wire pilot_neg    = pol_is_neg ^ p_base_neg;
 
   reg               p_v_s1, p_clr_s1;
+  reg        [5:0]  p_bin_s1;
   reg signed [16:0] p_yi_s1, p_yq_s1;
   reg signed [15:0] p_hi_s1, p_hq_s1;
 
   reg               p_v_s2, p_clr_s2;
+  reg        [5:0]  p_bin_s2;
   reg signed [33:0] p_zre_s2, p_zim_s2;
 
   reg signed [35:0] pilot_acc_re, pilot_acc_im;
 
-  reg        p63_v_d1, p63_v_d2, p63_v_d3;
+  // Latched 4 pilots in IEEE subcarrier order: 0=-21(43), 1=-7(57), 2=+7(7), 3=+21(21)
+  reg signed [33:0] zp_re [0:3];
+  reg signed [33:0] zp_im [0:3];
+  reg        [2:0]  sfo_calc_state;
+  reg        [4:0]  sfo_norm_sh_r;
+  reg signed [35:0] sfo_p_re, sfo_p_im;
+  reg signed [35:0] sfo_acc_re, sfo_acc_im;
+  reg        [1:0]  cur_sym_slip_r;
+
+  reg        p63_v_d1, p63_v_d2, p63_v_d3, p63_v_d4;
   reg [1:0]  p63_bank_d1, p63_bank_d2, p63_bank_d3;
   reg        p63_lsig_d1, p63_lsig_d2, p63_lsig_d3;
+  reg [1:0]  p63_slip_d1, p63_slip_d2, p63_slip_d3;
+  reg        sfo_expect_vec_r;
 
-  wire acc_fits_28 = ((&pilot_acc_re[35:27]) || (~|pilot_acc_re[35:27])) &&
+  wire cpe_fits_28 = ((&pilot_acc_re[35:27]) || (~|pilot_acc_re[35:27])) &&
                      ((&pilot_acc_im[35:27]) || (~|pilot_acc_im[35:27]));
-  wire signed [27:0] cordic_vec_x = acc_fits_28 ? pilot_acc_re[27:0] : pilot_acc_re[35:8];
-  wire signed [27:0] cordic_vec_y = acc_fits_28 ? pilot_acc_im[27:0] : pilot_acc_im[35:8];
+  wire signed [27:0] cpe_vx_w = cpe_fits_28 ? pilot_acc_re[27:0] : pilot_acc_re[35:8];
+  wire signed [27:0] cpe_vy_w = cpe_fits_28 ? pilot_acc_im[27:0] : pilot_acc_im[35:8];
 
-  wire               cordic_vec_out_valid;
-  wire signed [19:0] cordic_vec_angle;
+  wire sfo_fits_28 = ((&sfo_acc_re[35:27]) || (~|sfo_acc_re[35:27])) &&
+                     ((&sfo_acc_im[35:27]) || (~|sfo_acc_im[35:27]));
+  wire signed [27:0] sfo_vx_w = sfo_fits_28 ? sfo_acc_re[27:0] : sfo_acc_re[35:8];
+  wire signed [27:0] sfo_vy_w = sfo_fits_28 ? sfo_acc_im[27:0] : sfo_acc_im[35:8];
 
-  ofdm_cordic20 u_cpe_cordic (
-    .clk             (clk),
-    .rst             (rst),
-    .vec_in_valid    (p63_v_d3),
-    .vec_x           (cordic_vec_x),
-    .vec_y           (cordic_vec_y),
-    .vec_out_valid   (cordic_vec_out_valid),
-    .vec_angle_bam20 (cordic_vec_angle),
-    .nco_load        (1'b0),
-    .nco_step_bam20  (20'sd0),
-    .rot_bypass      (1'b1),
-    .rot_in_valid    (1'b0),
-    .rot_in_i        (12'sd0),
-    .rot_in_q        (12'sd0),
-    .rot_out_valid   (),
-    .rot_out_i       (),
-    .rot_out_q       ()
-  );
+  // 2-pass 14-step iterative 20-bit BAM vectoring FSM (Pass 0 = CPE, Pass 1 = SFO)
+  reg               vec_active_r;
+  reg               vec_pass_r;
+  reg        [3:0]  vec_step_r;
+  reg               vec_zero_r;
+  reg               cordic_vec_out_valid_r;
+  reg signed [33:0] vec_x_r, vec_y_r;
+  reg signed [19:0] vec_a_r;
+  reg signed [27:0] sfo_vx_pend_r, sfo_vy_pend_r;
+  reg signed [19:0] cordic_vec_angle_r;
+
+  wire signed [33:0] cpe_vx_sc_w = {{2{cpe_vx_w[27]}}, cpe_vx_w, 4'b0000};
+  wire signed [33:0] cpe_vy_sc_w = {{2{cpe_vy_w[27]}}, cpe_vy_w, 4'b0000};
+  wire signed [33:0] sfo_vx_sc_w = {{2{sfo_vx_pend_r[27]}}, sfo_vx_pend_r, 4'b0000};
+  wire signed [33:0] sfo_vy_sc_w = {{2{sfo_vy_pend_r[27]}}, sfo_vy_pend_r, 4'b0000};
+
+  wire signed [33:0] vec_nx_w = vec_y_r[33] ? (vec_x_r - (vec_y_r >>> vec_step_r)) : (vec_x_r + (vec_y_r >>> vec_step_r));
+  wire signed [33:0] vec_ny_w = vec_y_r[33] ? (vec_y_r + (vec_x_r >>> vec_step_r)) : (vec_y_r - (vec_x_r >>> vec_step_r));
+  wire signed [19:0] vec_na_w = vec_y_r[33] ? (vec_a_r - atan_bam20(vec_step_r)) : (vec_a_r + atan_bam20(vec_step_r));
+
+  wire               cordic_vec_out_valid = cordic_vec_out_valid_r;
+  wire signed [19:0] cordic_vec_angle     = cordic_vec_angle_r;
+
+  always @(posedge clk) begin
+    if (p63_v_d3) begin
+      if (!cpe_vx_w[27]) begin
+        vec_x_r <= cpe_vx_sc_w;
+        vec_y_r <= cpe_vy_sc_w;
+        vec_a_r <= 20'sd0;
+      end else if (!cpe_vy_w[27]) begin
+        vec_x_r <= cpe_vy_sc_w;
+        vec_y_r <= -cpe_vx_sc_w;
+        vec_a_r <= 20'sd262144;
+      end else begin
+        vec_x_r <= -cpe_vy_sc_w;
+        vec_y_r <= cpe_vx_sc_w;
+        vec_a_r <= -20'sd262144;
+      end
+    end else if (vec_active_r) begin
+      if (vec_step_r == 4'd13) begin
+        cordic_vec_angle_r <= vec_zero_r ? 20'sd0 : vec_na_w;
+        if (!vec_pass_r) begin
+          if (!sfo_vx_pend_r[27]) begin
+            vec_x_r <= sfo_vx_sc_w;
+            vec_y_r <= sfo_vy_sc_w;
+            vec_a_r <= 20'sd0;
+          end else if (!sfo_vy_pend_r[27]) begin
+            vec_x_r <= sfo_vy_sc_w;
+            vec_y_r <= -sfo_vx_sc_w;
+            vec_a_r <= 20'sd262144;
+          end else begin
+            vec_x_r <= -sfo_vy_sc_w;
+            vec_y_r <= sfo_vx_sc_w;
+            vec_a_r <= -20'sd262144;
+          end
+        end
+      end else begin
+        vec_x_r <= vec_nx_w;
+        vec_y_r <= vec_ny_w;
+        vec_a_r <= vec_na_w;
+      end
+    end
+
+    if (p63_v_d4) begin
+      sfo_vx_pend_r <= sfo_vx_w;
+      sfo_vy_pend_r <= sfo_vy_w;
+    end
+  end
+
+  always @(posedge clk) begin
+    if (rst || pkt_start) begin
+      vec_active_r           <= 1'b0;
+      vec_pass_r             <= 1'b0;
+      vec_step_r             <= 4'd0;
+      vec_zero_r             <= 1'b0;
+      cordic_vec_out_valid_r <= 1'b0;
+    end else begin
+      cordic_vec_out_valid_r <= 1'b0;
+      if (p63_v_d3) begin
+        vec_zero_r   <= (cpe_vx_w == 28'sd0) && (cpe_vy_w == 28'sd0);
+        vec_active_r <= 1'b1;
+        vec_pass_r   <= 1'b0;
+        vec_step_r   <= 4'd0;
+      end else if (vec_active_r) begin
+        if (vec_step_r == 4'd13) begin
+          cordic_vec_out_valid_r <= 1'b1;
+          if (!vec_pass_r) begin
+            vec_zero_r <= (sfo_vx_pend_r == 28'sd0) && (sfo_vy_pend_r == 28'sd0);
+            vec_pass_r <= 1'b1;
+            vec_step_r <= 4'd0;
+          end else begin
+            vec_active_r <= 1'b0;
+            vec_pass_r   <= 1'b0;
+            vec_step_r   <= 4'd0;
+          end
+        end else begin
+          vec_step_r <= vec_step_r + 4'd1;
+        end
+      end
+    end
+  end
 
   reg [1:0] pend_bank_q [0:3];
   reg       pend_lsig_q [0:3];
+  reg [1:0] pend_slip_q [0:3];
   reg [1:0] pend_wr_ptr, pend_rd_ptr;
   reg [2:0] pend_cnt;
 
+  wire [33:0] zp_abs_or_w = (zp_re[0] ^ {34{zp_re[0][33]}}) | (zp_im[0] ^ {34{zp_im[0][33]}}) |
+                            (zp_re[1] ^ {34{zp_re[1][33]}}) | (zp_im[1] ^ {34{zp_im[1][33]}}) |
+                            (zp_re[2] ^ {34{zp_re[2][33]}}) | (zp_im[2] ^ {34{zp_im[2][33]}}) |
+                            (zp_re[3] ^ {34{zp_re[3][33]}}) | (zp_im[3] ^ {34{zp_im[3][33]}});
+  wire [4:0] sfo_norm_sh_w = (|zp_abs_or_w[33:30]) ? 5'd18 :
+                             (|zp_abs_or_w[29:26]) ? 5'd14 :
+                             (|zp_abs_or_w[25:22]) ? 5'd10 :
+                             (|zp_abs_or_w[21:18]) ? 5'd6  :
+                             (|zp_abs_or_w[17:16]) ? 5'd2  : 5'd0;
+
+  reg signed [17:0] cmul_a_re, cmul_a_im, cmul_b_re, cmul_b_im;
+
+  wire signed [33:0] zp_mux_re_w = (sfo_calc_state == 3'd2) ? zp_re[1] :
+                                   ((sfo_calc_state == 3'd3) ? zp_re[2] : zp_re[3]);
+  wire signed [33:0] zp_mux_im_w = (sfo_calc_state == 3'd2) ? zp_im[1] :
+                                   ((sfo_calc_state == 3'd3) ? zp_im[2] : zp_im[3]);
+
+  // Reset-free datapath registers for pilot/SFO multiply stages (eliminates /R and /CE bloat)
+  always @(posedge clk) begin
+    if (pilot_neg) begin
+      p_yi_s1 <= -$signed({fft_i[15], fft_i});
+      p_yq_s1 <= -$signed({fft_q[15], fft_q});
+    end else begin
+      p_yi_s1 <= $signed({fft_i[15], fft_i});
+      p_yq_s1 <= $signed({fft_q[15], fft_q});
+    end
+    p_hi_s1 <= hp_rd_i;
+    p_hq_s1 <= hp_rd_q;
+
+    p_zre_s2 <= (p_yi_s1 * p_hi_s1) + (p_yq_s1 * p_hq_s1);
+    p_zim_s2 <= (p_yq_s1 * p_hi_s1) - (p_yi_s1 * p_hq_s1);
+
+    if (sfo_calc_state == 3'd2) begin
+      cmul_a_re <= zp_mux_re_w >>> sfo_norm_sh_r;
+      cmul_a_im <= zp_mux_im_w >>> sfo_norm_sh_r;
+      cmul_b_re <= zp_re[0]    >>> sfo_norm_sh_r;
+      cmul_b_im <= zp_im[0]    >>> sfo_norm_sh_r;
+    end else if ((sfo_calc_state == 3'd3) || (sfo_calc_state == 3'd4)) begin
+      cmul_a_re <= zp_mux_re_w >>> sfo_norm_sh_r;
+      cmul_a_im <= zp_mux_im_w >>> sfo_norm_sh_r;
+      cmul_b_re <= cmul_a_re;
+      cmul_b_im <= cmul_a_im;
+    end
+    sfo_p_re <= (cmul_a_re * cmul_b_re) + (cmul_a_im * cmul_b_im);
+    sfo_p_im <= (cmul_a_im * cmul_b_re) - (cmul_a_re * cmul_b_im);
+  end
+
+  integer pi_idx;
   always @(posedge clk) begin
     if (rst) begin
       first_sym_seen <= 1'b0;
@@ -549,25 +703,33 @@ module ofdm_chan_eq (
       active_sym_r   <= 16'd0;
       pilot_sr       <= 7'b1111111;
       y_wr_bank      <= 2'd0;
-      p_v_s1         <= 1'b0; p_clr_s1 <= 1'b0;
-      p_yi_s1        <= 17'sd0; p_yq_s1 <= 17'sd0;
-      p_hi_s1        <= 16'sd0; p_hq_s1 <= 16'sd0;
-      p_v_s2         <= 1'b0; p_clr_s2 <= 1'b0;
-      p_zre_s2       <= 34'sd0; p_zim_s2 <= 34'sd0;
+      p_v_s1         <= 1'b0; p_clr_s1 <= 1'b0; p_bin_s1 <= 6'd0;
+      p_v_s2         <= 1'b0; p_clr_s2 <= 1'b0; p_bin_s2 <= 6'd0;
       pilot_acc_re   <= 36'sd0; pilot_acc_im <= 36'sd0;
-      p63_v_d1       <= 1'b0; p63_v_d2 <= 1'b0; p63_v_d3 <= 1'b0;
+      for (pi_idx = 0; pi_idx < 4; pi_idx = pi_idx + 1) begin
+        zp_re[pi_idx] <= 34'sd0; zp_im[pi_idx] <= 34'sd0;
+      end
+      sfo_calc_state <= 3'd0;
+      sfo_norm_sh_r  <= 5'd0;
+      sfo_acc_re     <= 36'sd0; sfo_acc_im <= 36'sd0;
+      cur_sym_slip_r <= 2'd0;
+      p63_v_d1       <= 1'b0; p63_v_d2 <= 1'b0; p63_v_d3 <= 1'b0; p63_v_d4 <= 1'b0;
       p63_bank_d1    <= 2'd0; p63_bank_d2 <= 2'd0; p63_bank_d3 <= 2'd0;
       p63_lsig_d1    <= 1'b0; p63_lsig_d2 <= 1'b0; p63_lsig_d3 <= 1'b0;
+      p63_slip_d1    <= 2'd0; p63_slip_d2 <= 2'd0; p63_slip_d3 <= 2'd0;
       pend_wr_ptr    <= 2'd0; pend_rd_ptr <= 2'd0; pend_cnt <= 3'd0;
       pend_bank_q[0] <= 2'd0; pend_bank_q[1] <= 2'd0; pend_bank_q[2] <= 2'd0; pend_bank_q[3] <= 2'd0;
       pend_lsig_q[0] <= 1'b0; pend_lsig_q[1] <= 1'b0; pend_lsig_q[2] <= 1'b0; pend_lsig_q[3] <= 1'b0;
+      pend_slip_q[0] <= 2'd0; pend_slip_q[1] <= 2'd0; pend_slip_q[2] <= 2'd0; pend_slip_q[3] <= 2'd0;
     end else begin
       if (pkt_start) begin
-        pilot_sr    <= 7'b1111111;
-        y_wr_bank   <= 2'd0;
-        p63_v_d1    <= 1'b0; p63_v_d2 <= 1'b0; p63_v_d3 <= 1'b0;
-        p_v_s1      <= 1'b0; p_v_s2   <= 1'b0;
-        pend_wr_ptr <= 2'd0; pend_rd_ptr <= 2'd0; pend_cnt <= 3'd0;
+        pilot_sr       <= 7'b1111111;
+        y_wr_bank      <= 2'd0;
+        p63_v_d1       <= 1'b0; p63_v_d2 <= 1'b0; p63_v_d3 <= 1'b0; p63_v_d4 <= 1'b0;
+        p_v_s1         <= 1'b0; p_v_s2   <= 1'b0;
+        sfo_calc_state <= 3'd0;
+        cur_sym_slip_r <= 2'd0;
+        pend_wr_ptr    <= 2'd0; pend_rd_ptr <= 2'd0; pend_cnt <= 3'd0;
         if (fft_valid && fft_sym_first) begin
           first_sym_seen <= 1'b1;
           sym_idx_r      <= 16'd0;
@@ -585,25 +747,19 @@ module ofdm_chan_eq (
         end else begin
           sym_idx_r    <= sym_idx_r + 16'd1;
           active_sym_r <= sym_idx_r + 16'd1;
+          if ((sym_idx_r + 16'd1) >= 16'd2) begin
+            cur_sym_slip_r <= fft_sym_slip;
+          end
         end
       end
 
       p_clr_s1 <= !pkt_start && is_sym_ge2 && fft_sym_first;
       p_v_s1   <= !pkt_start && is_sym_ge2 && is_pilot_bin;
-      if (pilot_neg) begin
-        p_yi_s1 <= -$signed({fft_i[15], fft_i});
-        p_yq_s1 <= -$signed({fft_q[15], fft_q});
-      end else begin
-        p_yi_s1 <= $signed({fft_i[15], fft_i});
-        p_yq_s1 <= $signed({fft_q[15], fft_q});
-      end
-      p_hi_s1 <= hp_rd_i;
-      p_hq_s1 <= hp_rd_q;
+      p_bin_s1 <= fft_bin_idx;
 
       p_clr_s2 <= !pkt_start && p_clr_s1;
       p_v_s2   <= !pkt_start && p_v_s1;
-      p_zre_s2 <= (p_yi_s1 * p_hi_s1) + (p_yq_s1 * p_hq_s1);
-      p_zim_s2 <= (p_yq_s1 * p_hi_s1) - (p_yi_s1 * p_hq_s1);
+      p_bin_s2 <= p_bin_s1;
 
       if (pkt_start || p_clr_s2) begin
         if (p_v_s2 && !pkt_start) begin
@@ -619,9 +775,54 @@ module ofdm_chan_eq (
       end
 
       if (!pkt_start) begin
+        if (p_v_s2) begin
+          case (p_bin_s2)
+            6'd43: begin zp_re[0] <= p_zre_s2; zp_im[0] <= p_zim_s2; end
+            6'd57: begin zp_re[1] <= p_zre_s2; zp_im[1] <= p_zim_s2; end
+            6'd7:  begin zp_re[2] <= p_zre_s2; zp_im[2] <= p_zim_s2; end
+            6'd21: begin zp_re[3] <= p_zre_s2; zp_im[3] <= p_zim_s2; end
+            default: ;
+          endcase
+        end
+
+        case (sfo_calc_state)
+          3'd0: begin
+            if (p_v_s2 && (p_bin_s2 == 6'd57)) begin
+              sfo_calc_state <= 3'd1;
+            end
+          end
+          3'd1: begin
+            sfo_norm_sh_r  <= sfo_norm_sh_w;
+            sfo_calc_state <= 3'd2;
+          end
+          3'd2: begin
+            sfo_calc_state <= 3'd3;
+          end
+          3'd3: begin
+            sfo_calc_state <= 3'd4;
+          end
+          3'd4: begin
+            sfo_acc_re     <= sfo_p_re;
+            sfo_acc_im     <= sfo_p_im;
+            sfo_calc_state <= 3'd5;
+          end
+          3'd5: begin
+            sfo_acc_re     <= sfo_acc_re + sfo_p_re;
+            sfo_acc_im     <= sfo_acc_im + sfo_p_im;
+            sfo_calc_state <= 3'd6;
+          end
+          3'd6: begin
+            sfo_acc_re     <= sfo_acc_re + sfo_p_re;
+            sfo_acc_im     <= sfo_acc_im + sfo_p_im;
+            sfo_calc_state <= 3'd0;
+          end
+          default: sfo_calc_state <= 3'd0;
+        endcase
+
         p63_v_d1    <= is_sym_ge2 && (fft_bin_idx == 6'd63);
         p63_bank_d1 <= y_wr_bank;
         p63_lsig_d1 <= (cur_sym_w == 16'd2);
+        p63_slip_d1 <= cur_sym_slip_r;
 
         if (is_sym_ge2 && (fft_bin_idx == 6'd63)) begin
           y_wr_bank <= y_wr_bank + 2'd1;
@@ -631,20 +832,25 @@ module ofdm_chan_eq (
         p63_v_d2    <= p63_v_d1;
         p63_bank_d2 <= p63_bank_d1;
         p63_lsig_d2 <= p63_lsig_d1;
+        p63_slip_d2 <= p63_slip_d1;
 
         p63_v_d3    <= p63_v_d2;
         p63_bank_d3 <= p63_bank_d2;
         p63_lsig_d3 <= p63_lsig_d2;
+        p63_slip_d3 <= p63_slip_d2;
+
+        p63_v_d4    <= p63_v_d3;
 
         if (p63_v_d3) begin
           pend_bank_q[pend_wr_ptr] <= p63_bank_d3;
           pend_lsig_q[pend_wr_ptr] <= p63_lsig_d3;
+          pend_slip_q[pend_wr_ptr] <= p63_slip_d3;
           pend_wr_ptr              <= pend_wr_ptr + 2'd1;
         end
-        if (cordic_vec_out_valid && (pend_cnt != 3'd0)) begin
+        if (cordic_vec_out_valid && !sfo_expect_vec_r && (pend_cnt != 3'd0)) begin
           pend_rd_ptr <= pend_rd_ptr + 2'd1;
         end
-        case ({p63_v_d3, (cordic_vec_out_valid && (pend_cnt != 3'd0))})
+        case ({p63_v_d3, (cordic_vec_out_valid && !sfo_expect_vec_r && (pend_cnt != 3'd0))})
           2'b10:   pend_cnt <= pend_cnt + 3'd1;
           2'b01:   pend_cnt <= pend_cnt - 3'd1;
           default: pend_cnt <= pend_cnt;
@@ -654,23 +860,105 @@ module ofdm_chan_eq (
   end
 
   // -------------------------------------------------------------------------
-  // 5. Iterative 14-Cycle CORDIC (cos, sin) + Complex Derotate + ZF Equalize
+  // 5. Pipelined Type-II SFO Loop + Sequential 14-Cycle CORDIC + 2-Step EQ
   // -------------------------------------------------------------------------
   localparam signed [18:0] K_GAIN_Q17 = 19'sd79594;
 
+  // Type-II (alpha=1/4, beta=1/32) SFO loop filter state (5-stage pipeline)
+  reg signed [19:0] cpe_neg_r;
+  reg [1:0]         cur_eq_bank_r;
+  reg               cur_eq_lsig_r;
+  reg [1:0]         cur_eq_slip_r;
+  reg signed [19:0] sfo_vec_ang_r;
+  reg signed [19:0] theta_pred_s0_r;
+  reg               sfo_mul_v;
+  reg signed [37:0] sfo_prod38_r;
+  reg signed [19:0] theta_pred_r;
+  reg               sfo_loop_s1;
+  reg signed [19:0] sfo_err_r;
+  reg               sfo_loop_s2;
+  reg signed [19:0] theta_next_r;
+  reg signed [22:0] omega_raw_r;
+  reg               sfo_loop_s3;
+  reg signed [19:0] theta_la_r;
+  reg               sfo_loop_s4;
+  reg signed [19:0] theta_x26_r, theta_x25_r, theta_x3_r;
+  reg signed [19:0] ang0_init_r, ang1_init_r, ang2_step_r, ang3_step_r;
+  reg               cs_launch_r;
+  reg signed [19:0] theta_state_r;
+  reg signed [21:0] omega_q26_r;
+  reg signed [19:0] theta_use_r;
+  reg               slip_in_flight_r;
+
+  wire signed [37:0] sfo_prod38_rnd_w = sfo_prod38_r + 38'sd131072;
+  wire signed [19:0] sfo_meas_bam20_w = sfo_prod38_rnd_w[37:18];
+
+  wire signed [19:0] slip_off_bam20_w   = (cur_eq_slip_r == 2'b01) ? -20'sd16384 :
+                                          ((cur_eq_slip_r == 2'b10) ?  20'sd16384 : 20'sd0);
+  wire signed [21:0] omega_step_rnd_w   = omega_q26_r + 22'sd32;
+  wire signed [19:0] omega_step_bam20_w = {{4{omega_step_rnd_w[21]}}, omega_step_rnd_w[21:6]};
+  wire signed [20:0] sfo_err_rnd_w      = {sfo_err_r[19], sfo_err_r} + 21'sd2;
+  wire signed [19:0] theta_upd_step_w   = {{1{sfo_err_rnd_w[20]}}, sfo_err_rnd_w[20:2]};
+  wire signed [21:0] omega_clamped_w    = (omega_raw_r >  23'sd24576) ?  22'sd24576 :
+                                          ((omega_raw_r < -23'sd24576) ? -22'sd24576 : omega_raw_r[21:0]);
+  wire signed [21:0] omega_next_rnd_w   = omega_clamped_w + 22'sd32;
+  wire signed [19:0] omega_la_step_w    = {{4{omega_next_rnd_w[21]}}, omega_next_rnd_w[21:6]};
+
   reg               cs_active;
+  reg               cs_done_r;
+  reg [1:0]         cs_pass;
   reg [3:0]         cs_step;
   reg signed [18:0] cs_x, cs_y;
   reg signed [19:0] cs_a;
   reg [1:0]         cs_bank_r;
   reg               cs_lsig_r;
-  reg signed [15:0] cos_q14_r, sin_q14_r;
+  reg               cs_sfo_en_r;
+  reg signed [15:0] cs_cos0_r, cs_sin0_r;
+  reg signed [15:0] cs_cos1_r, cs_sin1_r;
+  reg signed [15:0] cs_st2_cos_r, cs_st2_sin_r;
+  reg signed [15:0] cs_st3_cos_r, cs_st3_sin_r;
+  reg signed [15:0] nxt_cos_q15_r, nxt_sin_q15_r;
+  reg signed [15:0] step2_cos_q15_r, step2_sin_q15_r;
+  reg signed [15:0] step3_cos_q15_r, step3_sin_q15_r;
+  reg signed [15:0] st_m_cos_r, st_m_sin_r;
+  reg signed [15:0] cur_cos_q15_r, cur_sin_q15_r;
+  reg signed [15:0] cos_q14_s1, sin_q14_s1;
 
   reg               stream_pending;
   reg               stream_active;
   reg [5:0]         stream_sc;
   reg [1:0]         stream_bank_r;
   reg               stream_lsig_r;
+  reg               stream_sfo_en_r;
+
+  wire signed [19:0] cs_init_ang_w = cs_launch_r ? ang0_init_r :
+                                     ((cs_pass == 2'd0) ? ang1_init_r :
+                                      ((cs_pass == 2'd1) ? ang2_step_r : ang3_step_r));
+  wire               cs_gt_pi2_w   = (cs_init_ang_w[19:18] == 2'b01) && (|cs_init_ang_w[17:0]);
+  wire               cs_lt_npi2_w  = (cs_init_ang_w[19:18] == 2'b10);
+
+  function signed [15:0] sat16_from_18;
+    input signed [17:0] v;
+    begin
+      if (v > 18'sd32767)       sat16_from_18 = 16'sd32767;
+      else if (v < -18'sd32768) sat16_from_18 = -16'sd32768;
+      else                      sat16_from_18 = v[15:0];
+    end
+  endfunction
+
+  wire signed [15:0] cs_fin_cos_w = !cs_a[19] ?
+                                    sat16_from_18(((cs_x - (cs_y >>> 4'd13)) + 19'sd2) >>> 2) :
+                                    sat16_from_18(((cs_x + (cs_y >>> 4'd13)) + 19'sd2) >>> 2);
+  wire signed [15:0] cs_fin_sin_w = !cs_a[19] ?
+                                    sat16_from_18(((cs_y + (cs_x >>> 4'd13)) + 19'sd2) >>> 2) :
+                                    sat16_from_18(((cs_y - (cs_x >>> 4'd13)) + 19'sd2) >>> 2);
+
+  // Registered DSP MREGs for 2-step pipelined 1-subcarrier/cycle phasor update
+  (* use_dsp = "yes" *) reg signed [31:0] rot_m_cc_r, rot_m_ss_r, rot_m_cs_r, rot_m_sc_r;
+  wire signed [32:0] rot_nxt_re_w   = (rot_m_cc_r - rot_m_ss_r) + 33'sd16384;
+  wire signed [32:0] rot_nxt_im_w   = (rot_m_cs_r + rot_m_sc_r) + 33'sd16384;
+  wire signed [17:0] rot_nxt_re18_w = rot_nxt_re_w >>> 15;
+  wire signed [17:0] rot_nxt_im18_w = rot_nxt_im_w >>> 15;
 
   wire [5:0]  stream_bin_w  = data_sc_to_bin(stream_sc);
   wire [31:0] eq_h_word_w   = h_ram_eq[stream_bin_w];
@@ -741,10 +1029,6 @@ module ofdm_chan_eq (
   reg signed [25:0] c_re_s6, c_im_s6;
   reg [3:0]         csi_s6;
 
-  wire signed [19:0] cpe_neg_w   = -cordic_vec_angle;
-  wire               cpe_gt_pi2  = (cpe_neg_w[19:18] == 2'b01) && (|cpe_neg_w[17:0]);
-  wire               cpe_lt_npi2 = (cpe_neg_w[19:18] == 2'b10);
-
   wire signed [15:0] y_s1_i = y_rd_word_s1[31:16];
   wire signed [15:0] y_s1_q = y_rd_word_s1[15:0];
 
@@ -806,13 +1090,55 @@ module ofdm_chan_eq (
 
   always @(posedge clk) begin
     if (rst || pkt_start) begin
-      cs_active     <= 1'b0; cs_step     <= 4'd0;
-      cs_x          <= 19'sd0; cs_y      <= 19'sd0; cs_a <= 20'sd0;
-      cs_bank_r     <= 2'd0; cs_lsig_r   <= 1'b0;
-      cos_q14_r     <= 16'sd16384; sin_q14_r <= 16'sd0;
-      stream_pending <= 1'b0;
-      stream_active <= 1'b0; stream_sc   <= 6'd0;
-      stream_bank_r <= 2'd0; stream_lsig_r <= 1'b0;
+      sfo_slip_req     <= 2'd0;
+      sfo_omega_q26    <= 16'sd0;
+      sfo_update_valid <= 1'b0;
+      sfo_expect_vec_r <= 1'b0;
+      cpe_neg_r        <= 20'sd0;
+      cur_eq_bank_r    <= 2'd0;
+      cur_eq_lsig_r    <= 1'b0;
+      cur_eq_slip_r    <= 2'd0;
+      sfo_vec_ang_r    <= 20'sd0;
+      theta_pred_s0_r  <= 20'sd0;
+      sfo_mul_v        <= 1'b0;
+      sfo_prod38_r     <= 38'sd0;
+      theta_pred_r     <= 20'sd0;
+      sfo_loop_s1      <= 1'b0;
+      sfo_err_r        <= 20'sd0;
+      sfo_loop_s2      <= 1'b0;
+      theta_next_r     <= 20'sd0;
+      omega_raw_r      <= 23'sd0;
+      sfo_loop_s3      <= 1'b0;
+      theta_la_r       <= 20'sd0;
+      sfo_loop_s4      <= 1'b0;
+      theta_x26_r      <= 20'sd0; theta_x25_r <= 20'sd0; theta_x3_r <= 20'sd0;
+      ang0_init_r      <= 20'sd0; ang1_init_r <= 20'sd0; ang2_step_r <= 20'sd0; ang3_step_r <= 20'sd0;
+      cs_launch_r      <= 1'b0;
+      theta_state_r    <= 20'sd0;
+      omega_q26_r      <= 22'sd0;
+      theta_use_r      <= 20'sd0;
+      slip_in_flight_r <= 1'b0;
+      cs_active        <= 1'b0;
+      cs_done_r        <= 1'b0;
+      cs_pass          <= 2'd0;
+      cs_step          <= 4'd0;
+      cs_x             <= 19'sd0; cs_y <= 19'sd0; cs_a <= 20'sd0;
+      cs_bank_r        <= 2'd0; cs_lsig_r <= 1'b0; cs_sfo_en_r <= 1'b0;
+      cs_cos0_r        <= 16'sd32767; cs_sin0_r <= 16'sd0;
+      cs_cos1_r        <= 16'sd32767; cs_sin1_r <= 16'sd0;
+      cs_st2_cos_r     <= 16'sd32767; cs_st2_sin_r <= 16'sd0;
+      cs_st3_cos_r     <= 16'sd32767; cs_st3_sin_r <= 16'sd0;
+      nxt_cos_q15_r    <= 16'sd32767; nxt_sin_q15_r <= 16'sd0;
+      step2_cos_q15_r  <= 16'sd32767; step2_sin_q15_r <= 16'sd0;
+      step3_cos_q15_r  <= 16'sd32767; step3_sin_q15_r <= 16'sd0;
+      st_m_cos_r       <= 16'sd32767; st_m_sin_r <= 16'sd0;
+      cur_cos_q15_r    <= 16'sd32767; cur_sin_q15_r <= 16'sd0;
+      cos_q14_s1       <= 16'sd16384; sin_q14_s1 <= 16'sd0;
+      rot_m_cc_r       <= 32'sd0; rot_m_ss_r <= 32'sd0;
+      rot_m_cs_r       <= 32'sd0; rot_m_sc_r <= 32'sd0;
+      stream_pending   <= 1'b0;
+      stream_active    <= 1'b0; stream_sc <= 6'd0;
+      stream_bank_r    <= 2'd0; stream_lsig_r <= 1'b0; stream_sfo_en_r <= 1'b0;
       eq_v_s1 <= 1'b0; eq_lsig_s1 <= 1'b0; eq_sc_s1 <= 6'd0;
       eq_hi_s1 <= 16'sd0; eq_hq_s1 <= 16'sd0; eq_sh_s1 <= 6'd0; eq_mant_s1 <= 16'd0;
       csi_zero_s1 <= 1'b0; csi_clz_s1 <= 5'd0; csi_m_s1 <= 4'd8;
@@ -841,66 +1167,227 @@ module ofdm_chan_eq (
       eq_q         <= 16'sd0;
       eq_csi       <= 4'd8;
     end else begin
-      // 14-cycle iterative CORDIC for cos(-cpe) & sin(-cpe)
-      if (cordic_vec_out_valid && (pend_cnt != 3'd0)) begin
-        cs_active <= 1'b1;
-        cs_step   <= 4'd0;
-        cs_bank_r <= pend_bank_q[pend_rd_ptr];
-        cs_lsig_r <= pend_lsig_q[pend_rd_ptr];
-        if (cpe_gt_pi2) begin
-          cs_x <= 19'sd0;
-          cs_y <= K_GAIN_Q17;
-          cs_a <= cpe_neg_w - 20'sd262144;
-        end else if (cpe_lt_npi2) begin
-          cs_x <= 19'sd0;
-          cs_y <= -K_GAIN_Q17;
-          cs_a <= cpe_neg_w + 20'sd262144;
+      sfo_mul_v        <= 1'b0;
+      sfo_loop_s1      <= 1'b0;
+      sfo_loop_s2      <= 1'b0;
+      sfo_loop_s3      <= 1'b0;
+      sfo_loop_s4      <= 1'b0;
+      cs_launch_r      <= 1'b0;
+      cs_done_r        <= 1'b0;
+      sfo_update_valid <= 1'b0;
+      if (sfo_slip_ack) begin
+        sfo_slip_req <= 2'd0;
+      end
+
+      // Back-to-back CPE + SFO vectoring outputs from u_cpe_cordic
+      if (cordic_vec_out_valid) begin
+        if (!sfo_expect_vec_r) begin
+          if (pend_cnt != 3'd0) begin
+            cpe_neg_r        <= -cordic_vec_angle;
+            cur_eq_bank_r    <= pend_bank_q[pend_rd_ptr];
+            cur_eq_lsig_r    <= pend_lsig_q[pend_rd_ptr];
+            cur_eq_slip_r    <= pend_slip_q[pend_rd_ptr];
+            sfo_expect_vec_r <= 1'b1;
+          end
         end else begin
-          cs_x <= K_GAIN_Q17;
-          cs_y <= 19'sd0;
-          cs_a <= cpe_neg_w;
+          sfo_expect_vec_r <= 1'b0;
+          sfo_vec_ang_r    <= cordic_vec_angle;
+          theta_pred_s0_r  <= theta_state_r + omega_step_bam20_w;
+          sfo_mul_v        <= 1'b1;
+        end
+      end
+
+      // 5-stage pipelined Type-II (alpha=1/4, beta=1/32) SFO loop filter
+      if (sfo_mul_v) begin
+        sfo_prod38_r <= $signed(sfo_vec_ang_r) * $signed(18'sd18725);
+        theta_pred_r <= theta_pred_s0_r + slip_off_bam20_w;
+        sfo_loop_s1  <= 1'b1;
+      end
+
+      if (sfo_loop_s1) begin
+        sfo_err_r   <= sfo_meas_bam20_w - theta_pred_r;
+        sfo_loop_s2 <= 1'b1;
+      end
+
+      if (sfo_loop_s2) begin
+        theta_next_r <= theta_pred_r + theta_upd_step_w;
+        omega_raw_r  <= {omega_q26_r[21], omega_q26_r} + {{2{sfo_err_r[19]}}, sfo_err_r, 1'b0};
+        sfo_loop_s3  <= 1'b1;
+      end
+
+      if (sfo_loop_s3) begin
+        sfo_loop_s4 <= 1'b1;
+        if (!sfo_track_en || cur_eq_lsig_r) begin
+          theta_use_r <= 20'sd0;
+          theta_x26_r <= 20'sd0;
+          theta_x25_r <= 20'sd0;
+          theta_x3_r  <= 20'sd0;
+        end else begin
+          theta_state_r    <= theta_next_r;
+          omega_q26_r      <= omega_clamped_w;
+          theta_use_r      <= theta_next_r;
+          theta_x26_r      <= (theta_next_r <<< 4) + ((theta_next_r <<< 3) + (theta_next_r <<< 1));
+          theta_x25_r      <= (theta_next_r <<< 4) + ((theta_next_r <<< 3) + theta_next_r);
+          theta_x3_r       <= (theta_next_r <<< 1) + theta_next_r;
+          sfo_omega_q26    <= omega_clamped_w[15:0];
+          sfo_update_valid <= 1'b1;
+          theta_la_r       <= theta_next_r + omega_la_step_w;
+        end
+      end
+
+      if (sfo_loop_s4) begin
+        ang0_init_r <= cpe_neg_r + theta_x26_r;
+        ang1_init_r <= cpe_neg_r + theta_x25_r;
+        ang2_step_r <= -(theta_use_r <<< 1);
+        ang3_step_r <= -theta_x3_r;
+        cs_launch_r <= 1'b1;
+        if (sfo_track_en && !cur_eq_lsig_r) begin
+          if (cur_eq_slip_r != 2'd0) begin
+            slip_in_flight_r <= 1'b0;
+          end else if (!slip_in_flight_r) begin
+            if (theta_la_r > 20'sd8192) begin
+              sfo_slip_req     <= 2'b01; // -1 sample (15-sample CP)
+              slip_in_flight_r <= 1'b1;
+            end else if (theta_la_r < -20'sd8192) begin
+              sfo_slip_req     <= 2'b10; // +1 sample (17-sample CP)
+              slip_in_flight_r <= 1'b1;
+            end
+          end
+        end
+      end
+
+      // Single sequential 14-cycle CORDIC: 1 pass for CPE-only / L-SIG, 4 passes for SFO DATA
+      if (cs_launch_r) begin
+        cs_active   <= 1'b1;
+        cs_pass     <= 2'd0;
+        cs_step     <= 4'd0;
+        cs_bank_r   <= cur_eq_bank_r;
+        cs_lsig_r   <= cur_eq_lsig_r;
+        cs_sfo_en_r <= sfo_track_en && !cur_eq_lsig_r;
+        if (cs_gt_pi2_w) begin
+          cs_x <= 19'sd0; cs_y <= K_GAIN_Q17; cs_a <= cs_init_ang_w - 20'sd262144;
+        end else if (cs_lt_npi2_w) begin
+          cs_x <= 19'sd0; cs_y <= -K_GAIN_Q17; cs_a <= cs_init_ang_w + 20'sd262144;
+        end else begin
+          cs_x <= K_GAIN_Q17; cs_y <= 19'sd0; cs_a <= cs_init_ang_w;
         end
       end else if (cs_active) begin
-        if (!cs_a[19]) begin
-          cs_x <= cs_x - (cs_y >>> cs_step);
-          cs_y <= cs_y + (cs_x >>> cs_step);
-          cs_a <= cs_a - atan_bam20(cs_step);
-        end else begin
-          cs_x <= cs_x + (cs_y >>> cs_step);
-          cs_y <= cs_y - (cs_x >>> cs_step);
-          cs_a <= cs_a + atan_bam20(cs_step);
-        end
         if (cs_step == 4'd13) begin
-          cs_active     <= 1'b0;
-          if (!div_busy_w) begin
-            stream_active <= 1'b1;
-            stream_sc     <= 6'd0;
-          end else begin
-            stream_pending <= 1'b1;
-          end
-          stream_bank_r <= cs_bank_r;
-          stream_lsig_r <= cs_lsig_r;
-          // Latch final Q1.14 cos/sin from next-cycle values
-          if (!cs_a[19]) begin
-            cos_q14_r <= ((cs_x - (cs_y >>> 4'd13)) + 19'sd4) >>> 3;
-            sin_q14_r <= ((cs_y + (cs_x >>> 4'd13)) + 19'sd4) >>> 3;
-          end else begin
-            cos_q14_r <= ((cs_x + (cs_y >>> 4'd13)) + 19'sd4) >>> 3;
-            sin_q14_r <= ((cs_y - (cs_x >>> 4'd13)) + 19'sd4) >>> 3;
-          end
+          case (cs_pass)
+            2'd0: begin
+              cs_cos0_r <= cs_fin_cos_w;
+              cs_sin0_r <= cs_fin_sin_w;
+              if (!cs_sfo_en_r) begin
+                cs_active <= 1'b0;
+                cs_done_r <= 1'b1;
+              end else begin
+                cs_pass <= 2'd1;
+                cs_step <= 4'd0;
+                if (cs_gt_pi2_w) begin
+                  cs_x <= 19'sd0; cs_y <= K_GAIN_Q17; cs_a <= cs_init_ang_w - 20'sd262144;
+                end else if (cs_lt_npi2_w) begin
+                  cs_x <= 19'sd0; cs_y <= -K_GAIN_Q17; cs_a <= cs_init_ang_w + 20'sd262144;
+                end else begin
+                  cs_x <= K_GAIN_Q17; cs_y <= 19'sd0; cs_a <= cs_init_ang_w;
+                end
+              end
+            end
+            2'd1: begin
+              cs_cos1_r <= cs_fin_cos_w;
+              cs_sin1_r <= cs_fin_sin_w;
+              cs_pass   <= 2'd2;
+              cs_step   <= 4'd0;
+              if (cs_gt_pi2_w) begin
+                cs_x <= 19'sd0; cs_y <= K_GAIN_Q17; cs_a <= cs_init_ang_w - 20'sd262144;
+              end else if (cs_lt_npi2_w) begin
+                cs_x <= 19'sd0; cs_y <= -K_GAIN_Q17; cs_a <= cs_init_ang_w + 20'sd262144;
+              end else begin
+                cs_x <= K_GAIN_Q17; cs_y <= 19'sd0; cs_a <= cs_init_ang_w;
+              end
+            end
+            2'd2: begin
+              cs_st2_cos_r <= cs_fin_cos_w;
+              cs_st2_sin_r <= cs_fin_sin_w;
+              cs_pass      <= 2'd3;
+              cs_step      <= 4'd0;
+              if (cs_gt_pi2_w) begin
+                cs_x <= 19'sd0; cs_y <= K_GAIN_Q17; cs_a <= cs_init_ang_w - 20'sd262144;
+              end else if (cs_lt_npi2_w) begin
+                cs_x <= 19'sd0; cs_y <= -K_GAIN_Q17; cs_a <= cs_init_ang_w + 20'sd262144;
+              end else begin
+                cs_x <= K_GAIN_Q17; cs_y <= 19'sd0; cs_a <= cs_init_ang_w;
+              end
+            end
+            default: begin
+              cs_st3_cos_r <= cs_fin_cos_w;
+              cs_st3_sin_r <= cs_fin_sin_w;
+              cs_active    <= 1'b0;
+              cs_done_r    <= 1'b1;
+            end
+          endcase
         end else begin
+          if (!cs_a[19]) begin
+            cs_x <= cs_x - (cs_y >>> cs_step);
+            cs_y <= cs_y + (cs_x >>> cs_step);
+            cs_a <= cs_a - atan_bam20(cs_step);
+          end else begin
+            cs_x <= cs_x + (cs_y >>> cs_step);
+            cs_y <= cs_y - (cs_x >>> cs_step);
+            cs_a <= cs_a + atan_bam20(cs_step);
+          end
           cs_step <= cs_step + 4'd1;
         end
       end
 
-      if (stream_pending && !div_busy_w) begin
-        stream_pending <= 1'b0;
-        stream_active  <= 1'b1;
-        stream_sc      <= 6'd0;
+      if ((cs_done_r || stream_pending) && !div_busy_w && !stream_active) begin
+        stream_pending  <= 1'b0;
+        cur_cos_q15_r   <= cs_cos0_r;
+        cur_sin_q15_r   <= cs_sin0_r;
+        nxt_cos_q15_r   <= cs_cos1_r;
+        nxt_sin_q15_r   <= cs_sin1_r;
+        step2_cos_q15_r <= cs_st2_cos_r;
+        step2_sin_q15_r <= cs_st2_sin_r;
+        step3_cos_q15_r <= cs_st3_cos_r;
+        step3_sin_q15_r <= cs_st3_sin_r;
+        st_m_cos_r      <= cs_st2_cos_r;
+        st_m_sin_r      <= cs_st2_sin_r;
+        stream_bank_r   <= cs_bank_r;
+        stream_lsig_r   <= cs_lsig_r;
+        stream_sfo_en_r <= cs_sfo_en_r;
+        stream_active   <= 1'b1;
+        stream_sc       <= 6'd0;
+      end else if (cs_done_r) begin
+        stream_pending <= 1'b1;
       end
 
-      // Stream 48 subcarriers
+      // Stream 48 subcarriers (2-step DSP-pipelined Q1.15 recurrence: P_{n+2} = P_n * W_{dk})
       if (stream_active) begin
+        cos_q14_s1 <= (cur_cos_q15_r + 17'sd1) >>> 1;
+        sin_q14_s1 <= (cur_sin_q15_r + 17'sd1) >>> 1;
+        if (stream_sfo_en_r) begin
+          rot_m_cc_r <= cur_cos_q15_r * st_m_cos_r;
+          rot_m_ss_r <= cur_sin_q15_r * st_m_sin_r;
+          rot_m_cs_r <= cur_cos_q15_r * st_m_sin_r;
+          rot_m_sc_r <= cur_sin_q15_r * st_m_cos_r;
+          if (stream_sc == 6'd0) begin
+            cur_cos_q15_r <= nxt_cos_q15_r;
+            cur_sin_q15_r <= nxt_sin_q15_r;
+          end else begin
+            cur_cos_q15_r <= sat16_from_18(rot_nxt_re18_w);
+            cur_sin_q15_r <= sat16_from_18(rot_nxt_im18_w);
+          end
+          if ((stream_sc == 6'd2)  || (stream_sc == 6'd3)  ||
+              (stream_sc == 6'd15) || (stream_sc == 6'd16) ||
+              (stream_sc == 6'd21) || (stream_sc == 6'd22) ||
+              (stream_sc == 6'd27) || (stream_sc == 6'd28) ||
+              (stream_sc == 6'd40) || (stream_sc == 6'd41)) begin
+            st_m_cos_r <= step3_cos_q15_r;
+            st_m_sin_r <= step3_sin_q15_r;
+          end else begin
+            st_m_cos_r <= step2_cos_q15_r;
+            st_m_sin_r <= step2_sin_q15_r;
+          end
+        end
         if (stream_sc == 6'd47) begin
           stream_active <= 1'b0;
           stream_sc     <= 6'd0;
@@ -929,8 +1416,8 @@ module ofdm_chan_eq (
       eq_hq_s2   <= eq_hq_s1;
       eq_sh_s2   <= eq_sh_s1;
       eq_mant_s2 <= eq_mant_s1;
-      rot_re_s2  <= (y_s1_i * cos_q14_r) - (y_s1_q * sin_q14_r);
-      rot_im_s2  <= (y_s1_i * sin_q14_r) + (y_s1_q * cos_q14_r);
+      rot_re_s2  <= (y_s1_i * cos_q14_s1) - (y_s1_q * sin_q14_s1);
+      rot_im_s2  <= (y_s1_i * sin_q14_s1) + (y_s1_q * cos_q14_s1);
       csi_zero_s2  <= csi_zero_s1;
       csi_prod_s2  <= csi_m_s1 * mean_inv_r;
       csi_cdiff_s2 <= $signed({1'b0, mean_clz_r}) - $signed({1'b0, csi_clz_s1});

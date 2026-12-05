@@ -1,14 +1,13 @@
 `timescale 1ns/1ps
 // CDC-safe AXI4-Lite CSR slave for user_slot_ofdm_phy (base 0x43C0_0000, 4 KiB).
-// Version 4.1 (0x00040102): preserves 100% of dfe_rf v2.1 (0x00..0x4C) and
-// ofdm_phy v3.2/v4.0 (0x50..0x84, 0x800..0xFFC), adds heartbeat l_clk_alive
-// watchdog, l_rst-to-lclk_* config resync, unified two-domain FIFO reset
-// handshake, pre_ltf_ovf status bit, and pop-vs-read mailbox serialization.
+// Version 4.2 (0x00040202): preserves 100% of dfe_rf v2.1 (0x00020101) and
+// ofdm_phy v3.2..v4.1 (0x50..0x84, 0x800..0xFFC), adds OFDM_CTRL[11] sfo_track_en
+// and read-only 0x88 OFDM_SFO_STATUS ({total_slips, last_net_slips, last_omega_q26}).
 // AXI read/write handshakes always complete on s_axi_aclk and never stall when
 // AD9361 l_clk is stopped at 0 Hz.
 module ofdm_phy_csr #(
   parameter [31:0] MAGIC_ID = 32'h44464531, // "DFE1"
-  parameter [31:0] VERSION  = 32'h00040102  // v4.1, profile 0x02 (ofdm_phy)
+  parameter [31:0] VERSION  = 32'h00040202  // v4.2, profile 0x02 (ofdm_phy)
 ) (
   // AXI4-Lite slave interface (100 MHz CPU clock domain)
   input  wire        s_axi_aclk,
@@ -102,10 +101,11 @@ module ofdm_phy_csr #(
   output reg         axi_fifo_rst,
   output reg         lclk_fifo_rst,
 
-  // Phase C2 RX decoder control & telemetry in s_axi_aclk domain
+  // Phase C2/C3 RX decoder control & telemetry in s_axi_aclk domain
   output wire        axi_dec_en,
   output wire        axi_out_fft_en,
   output wire [1:0]  axi_strm_mode,
+  output wire        axi_sfo_track_en,
   output reg         axi_dec_clear_pulse,
   output reg         axi_pkt_pop_pulse,
   input  wire [31:0] axi_lsig_cnt,
@@ -113,6 +113,7 @@ module ofdm_phy_csr #(
   input  wire [31:0] axi_fcs_bad_cnt,
   input  wire [31:0] axi_last_sig,
   input  wire [31:0] axi_pkt_fifo_status,
+  input  wire [31:0] axi_sfo_status,
   output reg  [8:0]  axi_pkt_rd_word_addr,
   input  wire [31:0] axi_pkt_rd_word_data
 );
@@ -124,7 +125,7 @@ module ofdm_phy_csr #(
   localparam [31:0] IQ_GAIN_Q_DEFAULT      = 32'h00004000; // gain_q=1.0 (+16384)
   localparam [31:0] TX_RAMP_STEP_DEFAULT   = 32'h00000100; // 256 -> 64-sample ramp
 
-  localparam [31:0] OFDM_CTRL_DEFAULT      = 32'h00000101; // ofdm_mon_en=1, gate_en=0, dec_en=1
+  localparam [31:0] OFDM_CTRL_DEFAULT      = 32'h00000901; // mon_en=1, gate_en=0, dec_en=1, sfo_track_en=1
   localparam [31:0] OFDM_THRESH_DEFAULT    = 32'h0040100B; // pwr_floor=64, min_plateau=16, sc_thresh_num=11
   localparam [31:0] OFDM_FRAME_CFG_DEFAULT = 32'h00A00320; // pre_ltf_samples=160, frame_samples=800
 
@@ -266,9 +267,10 @@ module ofdm_phy_csr #(
   wire axi_wr_fire = aw_seen && w_seen && ~s_axi_bvalid && ~pop_bvalid_wait &&
                      !(is_pop_wr_w && read_inflight_w);
 
-  assign axi_dec_en     = reg_ofdm_ctrl[8];
-  assign axi_out_fft_en = reg_ofdm_ctrl[3];
-  assign axi_strm_mode  = reg_ofdm_ctrl[10:9];
+  assign axi_dec_en       = reg_ofdm_ctrl[8];
+  assign axi_out_fft_en   = reg_ofdm_ctrl[3];
+  assign axi_strm_mode    = reg_ofdm_ctrl[10:9];
+  assign axi_sfo_track_en = reg_ofdm_ctrl[11];
 
   // Write channel + closed-loop config/clear CDC launcher + two-domain reset handshake
   always @(posedge s_axi_aclk) begin
@@ -467,7 +469,7 @@ module ofdm_phy_csr #(
               cfg_dirty_reg    <= 1'b1;
             end
             6'h14: begin // 0x50 OFDM_CTRL
-              reg_ofdm_ctrl <= apply_wstrb(reg_ofdm_ctrl, wdata_latched, wstrb_latched) & 32'h000007FF;
+              reg_ofdm_ctrl <= apply_wstrb(reg_ofdm_ctrl, wdata_latched, wstrb_latched) & 32'h00000FFF;
               cfg_dirty_reg <= 1'b1;
             end
             6'h15: begin // 0x54 OFDM_THRESH
@@ -614,6 +616,7 @@ module ofdm_phy_csr #(
               6'h1F:   s_axi_rdata <= axi_fcs_bad_cnt;
               6'h20:   s_axi_rdata <= axi_last_sig;
               6'h21:   s_axi_rdata <= axi_pkt_fifo_status;
+              6'h22:   s_axi_rdata <= axi_sfo_status;
               default: s_axi_rdata <= 32'd0;
             endcase
           end

@@ -37,7 +37,7 @@
 
 - Octave regression: `./projects/ofdm-link/ofdm-link sim` (or `cd projects/ofdm-link/sim/octave && flatpak run org.octave.Octave --no-gui --quiet test_loopback.m`) — expect `== 12/12 gates passed ==`
 - Full Octave + Python `refdec` validation: `./projects/ofdm-link/ofdm-link sim all && ./projects/ofdm-link/ofdm-link refdec` (7/7 conducted golden captures)
-- `fpga-platform` RTL simulation (`xsim` / Vivado): `projects/fpga-platform/tests/sim/run-sim.sh` (`dfe_rf`) and `projects/fpga-platform/tests/sim/run-sim-ofdm.sh` (`ofdm_phy`)
+- `fpga-platform` RTL simulation (`xsim` / Vivado): `projects/fpga-platform/tests/sim/run-sim.sh` (`dfe_rf`, 8/8) and `projects/fpga-platform/tests/sim/run-sim-ofdm.sh` (`ofdm_phy`, 20/20)
 - Octave runs via flatpak (user scope): `flatpak run org.octave.Octave`
 
 ## Hardware access
@@ -55,11 +55,13 @@
   power-cycles — restore with `ip addr add …/24 dev eth0` over Digilent UART
   `:1.1` by-path).
 - **PL:** both boards support custom `fpga-platform` bitstreams (`bypass`,
-  `dfe_rf` v2.0 `0x00020001`, and `ofdm_phy` v3.2→v4.0 `0x00040002`, closed
-  at 250 MHz) via FPGA manager (`projects/fpga-platform/scripts/load-bypass-fpga.sh`)
+  `dfe_rf` v2.0 `0x00020001` / v2.1 `0x00020101` sim, and `ofdm_phy`
+  v3.2→v4.2 `0x00040202`, closed at 250 MHz `WNS +0.016 ns`) via FPGA manager
+  (`projects/fpga-platform/scripts/load-bypass-fpga.sh`)
   or repacked SD `BOOT.bin`. Fingerprint: DDS core `9.01.b` (vendor) → `9.02.b`
   (custom PL). Reboot restores boot PL; `/lib/firmware` is RAM — recopy
-  `bit.bin` after reboot.
+  `bit.bin` after reboot. Default v4.2 `OFDM_CTRL = 0x00000901` (`bit[11]`
+  `sfo_track_en=1`), telemetry at `0x88 OFDM_SFO_STATUS`.
   Docs: `projects/fpga-platform/docs/{runtime-load,block-design,dfe-rf-slot,ofdm-phy-slot,test-plan}.md`.
 - Both boards expose the same Digilent USB serial string. Never rely on ttyUSB
   numbers or by-id; use `/dev/serial/by-path/` and do not run two readers on

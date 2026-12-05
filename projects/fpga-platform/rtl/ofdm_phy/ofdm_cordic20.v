@@ -5,7 +5,9 @@
 // - Rotation path latency : 18 clk cycles (rot_in_valid -> rot_out_valid).
 // - CFO convention: positive dphi gives positive vec_angle_bam20; pass -dphi
 //   into nco_step_bam20 to derotate.
-module ofdm_cordic20 (
+module ofdm_cordic20 #(
+  parameter integer VEC_ITERATIVE = 0
+) (
   input  wire               clk,
   input  wire               rst,
   input  wire               vec_in_valid,
@@ -68,75 +70,167 @@ module ofdm_cordic20 (
   reg               vec_in_v_r;
   reg signed [27:0] vec_in_x_r, vec_in_y_r;
 
-  reg               vec_v_s    [0:14];
-  reg               vec_zero_s [0:14];
-  reg signed [33:0] vec_x_s    [0:14];
-  reg signed [33:0] vec_y_s    [0:14];
-  reg signed [19:0] vec_a_s    [0:14];
-
   wire signed [33:0] vx_scaled   = {{2{vec_in_x_r[27]}}, vec_in_x_r, 4'b0000};
   wire signed [33:0] vy_scaled   = {{2{vec_in_y_r[27]}}, vec_in_y_r, 4'b0000};
   wire               vec_is_zero = (vec_in_x_r == 28'sd0) && (vec_in_y_r == 28'sd0);
 
-  integer vi;
-  // Reset-free datapath FFs eliminate /R pin routing and speed up 250 MHz closure
-  always @(posedge clk) begin
-    if (vec_in_valid) begin
-      vec_in_x_r <= vec_x;
-      vec_in_y_r <= vec_y;
-    end
+  generate
+    if (VEC_ITERATIVE != 0) begin : gen_vec_iter
+      reg               it_active_r;
+      reg               it_phase_r;
+      reg        [3:0]  it_step_r;
+      reg               it_zero_r;
+      reg               it_out_v_r;
+      reg signed [33:0] it_x_r, it_y_r;
+      reg signed [19:0] it_a_r;
+      reg signed [19:0] it_out_a_r;
+      reg signed [33:0] it_sx_r, it_sy_r;
+      reg signed [19:0] it_da_r;
+      (* MAX_FANOUT = 16 *) reg it_neg_r;
 
-    if (vec_in_v_r) begin
-      if (!vec_in_x_r[27]) begin
-        vec_x_s[0] <= vx_scaled;
-        vec_y_s[0] <= vy_scaled;
-        vec_a_s[0] <= 20'sd0;
-      end else if (!vec_in_y_r[27]) begin
-        vec_x_s[0] <= vy_scaled;
-        vec_y_s[0] <= -vx_scaled;
-        vec_a_s[0] <= 20'sd262144;   // +pi/2
-      end else begin
-        vec_x_s[0] <= -vy_scaled;
-        vec_y_s[0] <= vx_scaled;
-        vec_a_s[0] <= -20'sd262144;  // -pi/2
-      end
-    end
+      wire signed [33:0] it_nx_w = it_neg_r ? (it_x_r - it_sy_r) : (it_x_r + it_sy_r);
+      wire signed [33:0] it_ny_w = it_neg_r ? (it_y_r + it_sx_r) : (it_y_r - it_sx_r);
+      wire signed [19:0] it_na_w = it_neg_r ? (it_a_r - it_da_r) : (it_a_r + it_da_r);
 
-    for (vi = 0; vi < 14; vi = vi + 1) begin
-      if (vec_v_s[vi]) begin
-        if (vec_y_s[vi][33]) begin
-          vec_x_s[vi + 1] <= vec_x_s[vi] - (vec_y_s[vi] >>> vi);
-          vec_y_s[vi + 1] <= vec_y_s[vi] + (vec_x_s[vi] >>> vi);
-          vec_a_s[vi + 1] <= vec_a_s[vi] - atan_bam20(vi);
-        end else begin
-          vec_x_s[vi + 1] <= vec_x_s[vi] + (vec_y_s[vi] >>> vi);
-          vec_y_s[vi + 1] <= vec_y_s[vi] - (vec_x_s[vi] >>> vi);
-          vec_a_s[vi + 1] <= vec_a_s[vi] + atan_bam20(vi);
+      // Reset-free 2-subcycle datapath pipeline eliminates barrel-shift+add critical path at 250 MHz
+      always @(posedge clk) begin
+        if (vec_in_valid) begin
+          vec_in_x_r <= vec_x;
+          vec_in_y_r <= vec_y;
+        end
+
+        it_sx_r  <= it_x_r >>> it_step_r;
+        it_sy_r  <= it_y_r >>> it_step_r;
+        it_da_r  <= atan_bam20(it_step_r);
+        it_neg_r <= it_y_r[33];
+
+        if (vec_in_v_r) begin
+          if (!vec_in_x_r[27]) begin
+            it_x_r <= vx_scaled;
+            it_y_r <= vy_scaled;
+            it_a_r <= 20'sd0;
+          end else if (!vec_in_y_r[27]) begin
+            it_x_r <= vy_scaled;
+            it_y_r <= -vx_scaled;
+            it_a_r <= 20'sd262144;   // +pi/2
+          end else begin
+            it_x_r <= -vy_scaled;
+            it_y_r <= vx_scaled;
+            it_a_r <= -20'sd262144;  // -pi/2
+          end
+        end else if (it_active_r && it_phase_r) begin
+          if (it_step_r == 4'd13) begin
+            it_out_a_r <= it_zero_r ? 20'sd0 : it_na_w;
+          end else begin
+            it_x_r <= it_nx_w;
+            it_y_r <= it_ny_w;
+            it_a_r <= it_na_w;
+          end
         end
       end
-    end
-  end
 
-  always @(posedge clk) begin
-    if (rst) begin
-      vec_in_v_r <= 1'b0;
-      for (vi = 0; vi <= 14; vi = vi + 1) begin
-        vec_v_s[vi]    <= 1'b0;
-        vec_zero_s[vi] <= 1'b0;
+      always @(posedge clk) begin
+        if (rst) begin
+          vec_in_v_r  <= 1'b0;
+          it_active_r <= 1'b0;
+          it_phase_r  <= 1'b0;
+          it_step_r   <= 4'd0;
+          it_zero_r   <= 1'b0;
+          it_out_v_r  <= 1'b0;
+        end else begin
+          vec_in_v_r <= vec_in_valid;
+          it_out_v_r <= 1'b0;
+          if (vec_in_v_r) begin
+            it_zero_r   <= vec_is_zero;
+            it_step_r   <= 4'd0;
+            it_phase_r  <= 1'b0;
+            it_active_r <= 1'b1;
+          end else if (it_active_r) begin
+            if (!it_phase_r) begin
+              it_phase_r <= 1'b1;
+            end else if (it_step_r == 4'd13) begin
+              it_out_v_r  <= 1'b1;
+              it_active_r <= 1'b0;
+              it_phase_r  <= 1'b0;
+              it_step_r   <= 4'd0;
+            end else begin
+              it_step_r  <= it_step_r + 4'd1;
+              it_phase_r <= 1'b0;
+            end
+          end
+        end
       end
-    end else begin
-      vec_in_v_r    <= vec_in_valid;
-      vec_v_s[0]    <= vec_in_v_r;
-      vec_zero_s[0] <= vec_is_zero;
-      for (vi = 0; vi < 14; vi = vi + 1) begin
-        vec_v_s[vi + 1]    <= vec_v_s[vi];
-        vec_zero_s[vi + 1] <= vec_zero_s[vi];
-      end
-    end
-  end
 
-  assign vec_out_valid   = vec_v_s[14];
-  assign vec_angle_bam20 = vec_zero_s[14] ? 20'sd0 : vec_a_s[14];
+      assign vec_out_valid   = it_out_v_r;
+      assign vec_angle_bam20 = it_out_a_r;
+    end else begin : gen_vec_pipe
+      reg               vec_v_s    [0:14];
+      reg               vec_zero_s [0:14];
+      reg signed [33:0] vec_x_s    [0:14];
+      reg signed [33:0] vec_y_s    [0:14];
+      reg signed [19:0] vec_a_s    [0:14];
+
+      integer vi;
+      // Reset-free datapath FFs eliminate /R pin routing and speed up 250 MHz closure
+      always @(posedge clk) begin
+        if (vec_in_valid) begin
+          vec_in_x_r <= vec_x;
+          vec_in_y_r <= vec_y;
+        end
+
+        if (vec_in_v_r) begin
+          if (!vec_in_x_r[27]) begin
+            vec_x_s[0] <= vx_scaled;
+            vec_y_s[0] <= vy_scaled;
+            vec_a_s[0] <= 20'sd0;
+          end else if (!vec_in_y_r[27]) begin
+            vec_x_s[0] <= vy_scaled;
+            vec_y_s[0] <= -vx_scaled;
+            vec_a_s[0] <= 20'sd262144;   // +pi/2
+          end else begin
+            vec_x_s[0] <= -vy_scaled;
+            vec_y_s[0] <= vx_scaled;
+            vec_a_s[0] <= -20'sd262144;  // -pi/2
+          end
+        end
+
+        for (vi = 0; vi < 14; vi = vi + 1) begin
+          if (vec_v_s[vi]) begin
+            if (vec_y_s[vi][33]) begin
+              vec_x_s[vi + 1] <= vec_x_s[vi] - (vec_y_s[vi] >>> vi);
+              vec_y_s[vi + 1] <= vec_y_s[vi] + (vec_x_s[vi] >>> vi);
+              vec_a_s[vi + 1] <= vec_a_s[vi] - atan_bam20(vi);
+            end else begin
+              vec_x_s[vi + 1] <= vec_x_s[vi] + (vec_y_s[vi] >>> vi);
+              vec_y_s[vi + 1] <= vec_y_s[vi] - (vec_x_s[vi] >>> vi);
+              vec_a_s[vi + 1] <= vec_a_s[vi] + atan_bam20(vi);
+            end
+          end
+        end
+      end
+
+      always @(posedge clk) begin
+        if (rst) begin
+          vec_in_v_r <= 1'b0;
+          for (vi = 0; vi <= 14; vi = vi + 1) begin
+            vec_v_s[vi]    <= 1'b0;
+            vec_zero_s[vi] <= 1'b0;
+          end
+        end else begin
+          vec_in_v_r    <= vec_in_valid;
+          vec_v_s[0]    <= vec_in_v_r;
+          vec_zero_s[0] <= vec_is_zero;
+          for (vi = 0; vi < 14; vi = vi + 1) begin
+            vec_v_s[vi + 1]    <= vec_v_s[vi];
+            vec_zero_s[vi + 1] <= vec_zero_s[vi];
+          end
+        end
+      end
+
+      assign vec_out_valid   = vec_v_s[14];
+      assign vec_angle_bam20 = vec_zero_s[14] ? 20'sd0 : vec_a_s[14];
+    end
+  endgenerate
 
   // -------------------------------------------------------------------------
   // 2. NCO + Rotation CORDIC (Stage 0..14 + Stage 15 DSP MREG + Stage 16 PREG + Stage 17 out)

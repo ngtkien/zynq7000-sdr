@@ -46,7 +46,7 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[!]` blocked
 | 14 | M-F0 — `fpga-platform` `bypass` shell (`xc7z020clg400-2`) | Vivado 2026.1 clean TCL/RTL build (`WNS +0.139 ns`, `no_clock=0`); FPGA-manager & `BOOT.bin` load (`9.01.b -> 9.02.b`); `TC-HW-01..05a` (`101.6 Mbits` 0 err) + QPSK video parity | [x] | [fpga-platform test-plan](../fpga-platform/docs/test-plan.md), [block-design](../fpga-platform/docs/block-design.md) |
 | 15 | M-F1 — `dfe_rf` v2.0 (`VERSION = 0x00020001`) | Closed-loop CDC, RX DC blocker, 2x2 Q2.14 IQ comp (`IRR +80.82/+80.56 dB`), TX Polar CFR + smooth ramp, EWMA telemetry; `TC-SIM-01..08` 8/8; Vivado `WNS +0.132 ns`; `TC-E2E-03` A/B QPSK video (97.89% / 7.81 fps / 162.96 ms) | [x] | [dfe-rf-slot](../fpga-platform/docs/dfe-rf-slot.md), [fpga-platform test-plan](../fpga-platform/docs/test-plan.md) |
 | 16 | M-F2 — Pre-Phase-C Octave fixed-point signoff & `ofdm_phy` v3.2 (`0x00030002`) | `test_dfe_rf` 5/5, `test_golden_11a_fcs` 7/7, `test_phase_c_sync_fxp` 20/20; `ofdm_phy` v3.2 sync/CFO/gate/FFT; `TC-OFDM-SIM-01..08` 8/8; Vivado 250 MHz timing closure (`WNS +0.014 ns`, `no_clock=0`); `.200` 20 MSPS loopback PASS | [x] | [fpga-platform test-plan](../fpga-platform/docs/test-plan.md), [fpga-platform-plan](../../docs/ofdm-link/fpga-platform-plan.md) |
-| 17 | M-F3 — `ofdm_phy` v4.0 (`0x00040002`, v4.x workstream) | Dual-clock 250 MHz sync/gate + `ofdm_async_fifo` -> 100 MHz full 6..54 Mbps HW RX decoder + 4-slot x 2 KiB `@0x800` mailbox; `TC-OFDM-SIM-01..12` 12/12; Vivado 250 MHz timing closure (`WNS +0.011 ns`, `WHS +0.027 ns`, 0 user CDC Unsafe/Unknown); `.200`/`.201` 20 MSPS loopback + 2-board OTA HW decode (`6/12/24/36 Mbps` exact PSDU); v4.x hardening underway | [~] | [ofdm-phy-slot](../fpga-platform/docs/ofdm-phy-slot.md) |
+| 17 | M-F3 — `ofdm_phy` v4.0→v4.2 (`0x00040202`, v4.x workstream) | Dual-clock 250 MHz sync/gate + `ofdm_async_fifo` -> 100 MHz full 6..54 Mbps HW RX decoder + Type-II SFO & CP-slip tracking (`0x88 OFDM_SFO_STATUS`, `OFDM_CTRL=0x901`) + 4-slot x 2 KiB `@0x800` mailbox; `TC-OFDM-SIM-01..20` 20/20; Vivado 2026.1 v4.2 250 MHz timing closure (`WNS +0.016 ns`, `WHS +0.015 ns`, `TNS=0`, 4/4 Gray bus-skew met); `.200`/`.201` v4.0 baseline OTA PASS (`6/12/24/36 Mbps` exact PSDU); v4.2 live HW A/B pending | [~] | [ofdm-phy-slot](../fpga-platform/docs/ofdm-phy-slot.md) |
 | 18 | M-D2-OFDM — Two-board hybrid FPGA+Host 802.11a OFDM OTA (`ofdm-ota`) | C99/libiio + NumPy host PHY (`6..54 Mbps`) over `ofdm_phy`: 6..36 Mbps OTA benchmark (`gate_duty_ratio < 0.023`), 256 KiB SHA-256 file transfer (3/3 stress PASS; 413.6 kbps on v3.2, 567.7 kbps on v4.0), and 720p MJPEG live video (`202/202` frames, `13.45 fps`, 0 CRC err, `4.398 Mbps` goodput @ `2.495 GHz`) | [x] | [ofdm-ota-2board.md](reports/rf-demos/ofdm-ota-2board.md), [ofdm-phy-slot](../fpga-platform/docs/ofdm-phy-slot.md) |
 
 ## Archived / deferred paths
@@ -79,9 +79,9 @@ M-D0, and M-D1 gates.
 
 In parallel with the vendor GNU Radio QPSK baseline, `projects/fpga-platform/`
 now delivers a pure TCL/RTL custom PL (`xc7z020clg400-2`) loaded over vendor
-Linux `v0.38` (`bypass`, `dfe_rf` v2.0 `0x00020001`, and `ofdm_phy`
-v3.2→v4.0 `0x00040002` with 250 MHz timing closure and a 100 MHz 6..54 Mbps
-hardware RX decoder). Paired with `projects/ofdm-link/rf-demos/ofdm-ota/`,
+Linux `v0.38` (`bypass`, `dfe_rf` v2.0 `0x00020001` / v2.1 `0x00020101`, and `ofdm_phy`
+v3.2→v4.2 `0x00040202` with 250 MHz timing closure and a 100 MHz 6..54 Mbps
+hardware RX decoder with Type-II SFO + CP-slip tracking). Paired with `projects/ofdm-link/rf-demos/ofdm-ota/`,
 this enables a live two-board hybrid FPGA+Host IEEE 802.11a OFDM OTA link
 (multi-rate 6..36 Mbps, 256 KiB SHA-256 file transfer, and 720p MJPEG live
 video).
@@ -89,7 +89,7 @@ video).
 ## Decision documents
 
 - [System specification](../../docs/ofdm-link/system-specification.md) — architecture, boot, device tree, PS/PL datapath, RF front end, OFDM PHY, operation
-- [fpga-platform Implementation Plan](../../docs/ofdm-link/fpga-platform-plan.md) — phases P0–P6, `dfe_rf` v2.0, `ofdm_phy` v3.2→v4.0
+- [fpga-platform Implementation Plan](../../docs/ofdm-link/fpga-platform-plan.md) — phases P0–P6, `dfe_rf` v2.0→v2.1, `ofdm_phy` v3.2→v4.2 (`0x00040202`)
 - [Simulation-before-FPGA evaluation standard](../../docs/ofdm-link/simulation-before-fpga-evaluation.md) — S0–S6 metrics, PASS thresholds, scorecard (blocks FPGA/RF claims until filled)
 - [Two-board 802.11a OFDM OTA report](reports/rf-demos/ofdm-ota-2board.md) — `ofdm_phy` + C99/libiio host PHY benchmark, file transfer, 720p live video
 - [Architecture comparison: software OFDM vs openwifi](reports/hardware-openwifi/architecture-comparison.md) — read before choosing the link architecture for D0/D1

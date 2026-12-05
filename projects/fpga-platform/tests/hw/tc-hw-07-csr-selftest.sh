@@ -43,7 +43,7 @@ echo "== TC-HW-07 user_slot CSR selftest against $BOARD_IP (base $BASE, profile=
 version_for_profile() {
   case "$1" in
     dfe_rf)   echo "0X00020101" ;;
-    ofdm_phy) echo "0X00040102" ;;
+    ofdm_phy) echo "0X00040202" ;;
     *)        return 1 ;;
   esac
 }
@@ -51,7 +51,7 @@ version_for_profile() {
 profile_for_version() {
   case "${1^^}" in
     0X00020101) echo "dfe_rf" ;;
-    0X00040102) echo "ofdm_phy" ;;
+    0X00040202) echo "ofdm_phy" ;;
     *)          return 1 ;;
   esac
 }
@@ -103,8 +103,8 @@ else
     expected_ver=${ver^^}
     pass "VERSION == $ver (detected profile=$detected_profile)"
   else
-    expected_ver="0X00020101_OR_0X00040102"
-    fail "VERSION matches known profile (dfe_rf=0x00020101, ofdm_phy=0x00040102; got $ver)"
+    expected_ver="0X00020101_OR_0X00040202"
+    fail "VERSION matches known profile (dfe_rf=0x00020101, ofdm_phy=0x00040202; got $ver)"
   fi
 fi
 
@@ -171,7 +171,8 @@ if [[ "$detected_profile" == "ofdm_phy" ]]; then
   ofdm_ctrl=$(rd32 0x50)
   ofdm_status=$(rd32 0x5C)
   ofdm_fifo=$(rd32 0x84)
-  echo "info: OFDM_CTRL=$ofdm_ctrl OFDM_STATUS=$ofdm_status OFDM_PKT_FIFO_STATUS=$ofdm_fifo"
+  ofdm_sfo=$(rd32 0x88)
+  echo "info: OFDM_CTRL=$ofdm_ctrl OFDM_STATUS=$ofdm_status OFDM_PKT_FIFO_STATUS=$ofdm_fifo OFDM_SFO_STATUS=$ofdm_sfo"
 fi
 
 # STAT_CTRL clear pulse (clears clip/peak registers cleanly)
