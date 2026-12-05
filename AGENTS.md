@@ -55,15 +55,22 @@
   power-cycles — restore with `ip addr add …/24 dev eth0` over Digilent UART
   `:1.1` by-path).
 - **PL:** both boards support custom `fpga-platform` bitstreams (`bypass`,
-  `dfe_rf` v2.0 `0x00020001` / v2.1 `0x00020101` sim, and `ofdm_phy`
-  v4.2 `0x00040202`, closed at 250 MHz `WNS +0.016 ns` and live-verified on
-  `.200`/`.201` incl. Stage 4 OTA SFO A/B, `calibrate-rx-iq.py`, `902.7 kbps`
-  256 KiB file transfer, and standalone Cortex-A9 `pluto_ofdm_rx_daemon`) via
-  FPGA manager (`projects/fpga-platform/scripts/load-bypass-fpga.sh`)
-  or repacked SD `BOOT.bin`. Fingerprint: DDS core `9.01.b` (vendor) → `9.02.b`
-  (custom PL). Reboot restores boot PL; `/lib/firmware` is RAM — recopy
-  `bit.bin` after reboot. Default v4.2 `OFDM_CTRL = 0x00000901` (`bit[11]`
-  `sfo_track_en=1`), telemetry at `0x88 OFDM_SFO_STATUS`.
+  `dfe_rf` v2.1 `0x00020101` closed at `WNS +0.120 ns`, `ofdm_phy` v4.2
+  `0x00040202` `WNS +0.016 ns`, `ofdm_trx_siso` v5.0 `0x00050002` closed at
+  `WNS +0.047 ns`, and `ofdm_rx_mimo` v5.1 `0x00050103` closed at `WNS +0.013 ns`)
+  via FPGA manager (`projects/fpga-platform/scripts/load-bypass-fpga.sh`) or
+  repacked SD `BOOT.bin`. Both `.200` and `.201` were restored to `ofdm_trx_siso`
+  `0x00050002` at Stage 3D (`CTRL=0x00000083`, `OFDM_CTRL=0x00001901`,
+  `OFDM_TX_CTRL=0x04005D24`). Live-verified Wave 3 runs include `dfe_rf` v2.1
+  on both boards, `ofdm_trx_siso` standalone `6..72 Mbps` loopback (`180/180`)
+  & OTA (`4,716.3 kbps` 256 KiB `OFTA` @ 54M, `3,075.5 kbps` @ 72M,
+  `6.052%`/`-24.36 dB` 72M OTA EVM; standalone PL TX without `libiio` DMA
+  requires `DAC_DDS_SEL=2`: `0x79024418=2`, `0x79024458=2`; Test 3B.3 host
+  inbound UDP `9900` blocked by `/etc/nftables.conf` after `.200` sent `4,874`
+  OVID pkts), and `ofdm_rx_mimo` 2R2T loopback (`11/11`, deep-fade + Alamouti)
+  & live OTA (`+1.78 / +1.65 dB` MRC gain). Fingerprint: DDS core `9.01.b`
+  (vendor) -> `9.02.b` (custom PL). Reboot restores boot PL; `/lib/firmware` is
+  RAM — recopy `bit.bin` after reboot.
   Docs: `projects/fpga-platform/docs/{runtime-load,block-design,dfe-rf-slot,ofdm-phy-slot,test-plan}.md`.
 - Both boards expose the same Digilent USB serial string. Never rely on ttyUSB
   numbers or by-id; use `/dev/serial/by-path/` and do not run two readers on

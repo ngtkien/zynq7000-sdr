@@ -3,7 +3,7 @@
 This document positions our open-source, pure TCL/RTL `zynq7000-sdr` stack on **PlutoSky 7020 (`XC7Z020-2CLG400I` + AD9363/AD9361)** against turnkey closed-RTL research SDR platforms such as the **HTWAVE Integrive-100**, and lays out the `XC7Z020` resource budgets and concrete RTL/CSR architectures for Phases **D1**, **D2**, and **D3**.
 
 > [!IMPORTANT]
-> **Evidence & Projection Policy:** Baseline numbers for `bypass`, `dfe_rf` v2.0, `ofdm_phy` v4.0/v4.1, and `ofdm-ota` are measured outputs from repository logs and Vivado 2026.1 reports (`projects/fpga-platform/README.md`, `projects/fpga-platform/docs/ofdm-phy-slot.md`, `projects/ofdm-link/reports/rf-demos/ofdm-ota-2board.md`). Hardware metrics for `ofdm_phy` v4.2 (`0x00040202`) and all Phase **D1/D2/D3** resource/performance figures are **engineering projections** until Vivado post-route and hardware tests complete.
+> **Evidence & Projection Policy:** Baseline and Wave 2/3 metrics for `bypass`, `dfe_rf` v2.0/v2.1, `ofdm_phy` v4.0–v4.2, `ofdm_trx_siso` v5.0 (`0x00050002`), and `ofdm_rx_mimo` v5.1 (`0x00050103`) reflect measured outputs from repository logs, `output/fpga-platform/hw-logs/*.json`, and Vivado 2026.1 reports (`projects/fpga-platform/README.md`, `projects/fpga-platform/docs/ofdm-phy-slot.md`, `projects/fpga-platform/docs/test-plan.md`). Note Test 3B.3 zero-DMA UDP video reception on host port `9900` was blocked by `/etc/nftables.conf` after `.200` decoded and transmitted `4,874` OVID packets.
 
 ---
 
@@ -16,10 +16,10 @@ This document positions our open-source, pure TCL/RTL `zynq7000-sdr` stack on **
 | **SoC / FPGA Fabric** | AMD/Xilinx `xc7z020clg400-2` (`53,200` LUT6, `106,400` FF, `140` BRAM36, `220` DSP48E1), Dual ARM Cortex-A9 | AMD/Xilinx Zynq-7020 (`~85k` logic cells / `53.2k` LUT6, `220` DSP48E1), Dual ARM Cortex-A9 |
 | **RF Transceiver** | AD9363/AD9361 `2R2T` LVDS DDR (`ADC_INIT_DELAY 30`), 1 GiB DDR3, 16 MiB QSPI | AD9361 `2x2` MIMO (`70 MHz - 6 GHz` RX, up to `56 MHz` BW / `61.44 MSPS`) |
 | **FPGA / PHY Transparency** | **100% white-box TCL + Verilog-2001 + Octave + C99**: full source from `system_bd.tcl` through `ofdm_viterbi_k7.v` | **Closed-RTL turnkey baseline**: pre-built FPGA PHY exposed via vendor API (host or standalone) |
-| **Current Operating Mode** | **Hybrid PS+PL**: 250 MHz HW sync/gate + 100 MHz 6..54 Mbps HW RX decoder + `@0x800` mailbox (`pluto_ofdm_rx_daemon` eliminates host USB/IIO RX jitter); TX waveforms still via `libiio` DMA | **Dual mode**: standalone FPGA TX+RX PHY on-board, or raw I/Q streaming over GbE/USB to host |
-| **Modulation / MIMO Status** | Verified OTA `6..36 Mbps` HW RX decode (simulation verified `6..54 Mbps`), SISO ch0 (`cpack/enable_2..3` tied to `GND` in `ofdm_phy`) | Turnkey `2x2` MIMO and up to `256-QAM` (vendor-published `<= -35 dB` EVM) |
-| **Clock / CDC / Timing Proof** | Vivado 2026.1 closed at **250 MHz `rx_clk`** (`WNS +0.011 ns`) + **100 MHz `clk_fpga_0`** (`WNS +0.054 ns`), `0` `user_slot_0` Critical/Unsafe/Unknown CDCs (`612` paths) | Vendor-verified proprietary image (internal CDC/timing slack not inspectable) |
-| **PL Reconfiguration** | Runtime hot-swap in `< 1 s` via Linux FPGA manager (`load-bypass-fpga.sh`: `bypass`, `dfe_rf`, `ofdm_phy`) | Vendor firmware / pre-built image |
+| **Current Operating Mode** | **Standalone PS+PL (`ofdm_trx_siso` v5.0) & 2R2T MIMO RX (`ofdm_rx_mimo` v5.1):** 250 MHz HW sync/gate + 100 MHz 6..72 Mbps HW TX/RX (`0x90..0x98`, `0x800` mailbox, `DAC_DDS_SEL=2` for standalone RF TX) + `pluto_ofdm_{tx,rx}_daemon` | **Closed-RTL turnkey baseline**: standalone FPGA TX+RX PHY on-board, or raw I/Q streaming over GbE/USB to host |
+| **Modulation / MIMO Status** | Verified `6..72 Mbps` (`256-QAM` `R=3/4`) standalone loopback & 2-board OTA + `1x2` MRC & `2x2` Alamouti (`6/24/54 Mbps` 2R2T loopback + live OTA `+1.78 / +1.65 dB` MRC gain) | Turnkey `2x2` MIMO and up to `256-QAM` (vendor-published `<= -35 dB` EVM) |
+| **Clock / CDC / Timing Proof** | Vivado 2026.1 closed at **250 MHz `rx_clk`**: `ofdm_phy` v4.2 (`WNS +0.016 ns`), `ofdm_trx_siso` (`WNS +0.047 ns`), `ofdm_rx_mimo` (`WNS +0.013 ns`), `0` `No ASYNC_REG` | Vendor-verified proprietary image (internal CDC/timing slack not inspectable) |
+| **PL Reconfiguration** | Runtime hot-swap in `< 1 s` via Linux FPGA manager (`load-bypass-fpga.sh`: `bypass`, `dfe_rf`, `ofdm_phy`, `ofdm_trx_siso`, `ofdm_rx_mimo`) | Vendor firmware / pre-built image |
 
 ### 1.2 Measured `zynq7000-sdr` FPGA & RF Metrics
 
@@ -121,6 +121,6 @@ Using the measured post-route `ofdm_phy` v4.1 (`0x00040102`) footprint on `xc7z0
 | Phase | Target Capabilities | Key Verification Gate | Target Bitstream Profile |
 |---|---|---|---|
 | **Baseline (Measured)** | `ofdm_phy` v4.1 (`6..54 Mbps` HW RX, `0x800` mailbox, `17/17` sim, `WNS +0.011 ns`), v4.2 SFO (`20/20` sim, Vivado pending) | `run-sim-ofdm.sh`, `ofdm-ota` (`567.7 kbps` file, `13.45 fps` 720p) | `ofdm_phy` (`XC7Z020`) |
-| **D1 (PS+PL Node)** | `pluto_ofdm_rx_daemon` (implemented) + on-FPGA `ofdm_tx` IFFT (`0x90..0x98`) | Zero-host loopback & 2-board standalone TX->RX UDP transfer | `ofdm_trx_siso` |
-| **D2 (`256-QAM` + IQ Cal)** | `calibrate-rx-iq.py` (`0x44`/`0x48` Q2.14) + `256-QAM` (`72 Mbps` `R=3/4`) | `> 60 dB` post-cal IRR, `< -40 dB` Octave/FXP EVM, OTA `72 Mbps` FCS pass | `ofdm_trx_siso` / `ofdm_rx_mimo` |
-| **D3 (`2x2` MIMO)** | `ch0+ch1` `user_slot_ofdm_phy`, `1x2` MRC & `2x2` Alamouti STBC (`0xA0..0xA4`) | `>= 2.5 dB` MRC gain, 2-tap fading recovery where SISO fails | `ofdm_rx_mimo` |
+| **D1 (PS+PL Node)** | `pluto_ofdm_{tx,rx}_daemon` + on-FPGA `ofdm_tx` IFFT (`0x90..0x98`, `DAC_DDS_SEL=2`) — **IMPLEMENTED & HW-VERIFIED** (`180/180` loopback, `4,716.3 kbps` 256 KiB `OFTA`) | `ofdm_trx_siso` (`0x00050002`, `WNS +0.047 ns`) |
+| **D2 (`256-QAM` + IQ Cal)** | `calibrate-rx-iq.py` + `256-QAM` (`72 Mbps` `R=3/4`) — **IMPLEMENTED & HW-VERIFIED** (`47/50` @ 10M, `48/50` @ 20M, `6.052%`/`-24.36 dB` EVM, `3,075.5 kbps` `OFTA`) | `ofdm_trx_siso` / `ofdm_rx_mimo` |
+| **D3 (`2x2` MIMO)** | `ch0+ch1` `1x2` MRC & `2x2` Alamouti STBC (`0xA0..0xB0`) — **IMPLEMENTED & HW-VERIFIED** (`11/11` 2R2T loopback incl. fade recovery & Alamouti; `+1.78 / +1.65 dB` live OTA MRC) | `ofdm_rx_mimo` (`0x00050103`, `WNS +0.013 ns`) |

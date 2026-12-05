@@ -119,3 +119,11 @@ python3 projects/fpga-platform/tests/hw/tc-hw-dfe-dsp.py --board-ip 192.168.5.20
 #   Return to bit-exact bypass:
 #     devmem 0x43C0000C 32 0x00000083
 ```
+
+## Measured v2.1 (`0x00020101`) verification (2026-12-05)
+
+- **RTL simulation (`TC-SIM-01..08`, `projects/fpga-platform/tests/sim/run-sim.sh`):** **8/8 PASS**.
+- **Vivado 2026.1 (`plutosky_7020 / dfe_rf`, `0x00020101`):** `WNS = +0.120 ns`, `TNS = 0.000 ns` (`0/61123`), `WHS = +0.023 ns`, `THS = 0.000 ns` (`0/60683`), `WPWS = +0.264 ns`; `14,028` LUT (`26.37%`), `25,784` FF (`24.23%`), `2.5` BRAM (`1.79%`), `84` DSP (`38.18%`), `system_top.bit.bin` `2,448,496` bytes.
+- **Live PlutoSky 7020 hardware (`.200` and `.201` via `load-bypass-fpga.sh`, `9.02.b`):**
+  - `TC-HW-01` `5/5`, `TC-HW-02` `4/4`, `TC-HW-07` `8/8` (`VER=0x00020101`), `TC-HW-04` `0` bit errors across `101,606,784` bits on both boards, `TC-HW-05a` (`SOAK_MINUTES=2`) `0` DMA overflows/underruns on both boards.
+  - `tc-hw-dfe-dsp.py` **PASS** on both boards (`output/fpga-platform/hw-logs/tc_hw_dfe_v21_{200,201}.json`): DC blocker `mean=(0.0, 0.0)`, Polar CFR `phase_rms=0.062 deg` vs `11.298 deg` rectangular clip, burst mute `0` -> `1400`, RX IQ `IRR +80.53 dB` (`.200`, `16.69 -> 97.22 dB`) and `+80.59 dB` (`.201`, `16.69 -> 97.28 dB`).

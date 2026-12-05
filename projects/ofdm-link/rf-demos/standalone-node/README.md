@@ -62,16 +62,23 @@ Note: Do not commit compiled binaries; run `make clean` before staging changes.
 
 ## Measured PlutoSky 7020 OTA verification (2026-12-05)
 
-Verified live over RF (`192.168.5.201` TX -> `192.168.5.200` RX, `2.495 GHz`, `10 MSPS`, `ofdm_phy` v4.2 `0x00040202`, `OFDM_CTRL = 0x00000901`, `loopback = 0`) with **zero host RX `libiio` DMA streaming** (`output/fpga-platform/hw-logs/standalone_daemon_ota_200.json`):
-
-- Running `/tmp/pluto_ofdm_rx_daemon --out-dir /tmp/ofdm_rx_pkts --poll-us 1000 --max-polls 3000` on `.200` Cortex-A9 received and popped **`10 / 10`** live OTA frames across `6, 12, 24, 36, 54 Mbps` (`400` and `600` B PSDUs, `4,800` B total, `0` dropped FCS, `0` overflow events, `last_rate_mbps = 54`, `0x88` SFO telemetry active).
-- All `10 / 10` written `/tmp/ofdm_rx_pkts/pkt_*.bin` files on `.200` matched the transmitted IEEE 802.11a PSDUs byte-for-byte.
+- **`ofdm_phy` v4.2 (`0x00040202`, RX daemon only, `10 MSPS`):** Verified live over RF (`192.168.5.201` TX -> `192.168.5.200` RX, `2.495 GHz`, `OFDM_CTRL = 0x00000901`, `loopback = 0`) with zero host RX `libiio` DMA streaming (`output/fpga-platform/hw-logs/standalone_daemon_ota_200.json`): `/tmp/pluto_ofdm_rx_daemon` received and popped **`10 / 10`** live OTA frames across `6, 12, 24, 36, 54 Mbps` (`4,800` B total, `10/10` byte-exact PSDUs).
+- **`ofdm_trx_siso` v5.0 (`0x00050002`, standalone TX+RX daemons):**
+  - **20 MSPS digital loopback on `.200` (`standalone_loopback_v50.json`):** With `axi_ad9361` `DAC_DDS_SEL = 2` (`0x79024418 = 2`, `0x79024458 = 2`), all **9** rates (`6, 9, 12, 18, 24, 36, 48, 54, 72 Mbps`) passed **`20 / 20` TX -> `20 / 20` RX, `0` FCS bad, `20 / 20` byte-exact** (`180 / 180` frames total).
+  - **100% standalone `.201` TX -> `.200` RX RF OTA (`2.495 GHz`, zero host DMA, `standalone_ota_rates_v50.json`):** At `10 MSPS` (`tx_atten=10 dB`, `rx_gain=35 dB`): `6..54 Mbps` **`50 / 50`** (`0.000 PER`), `72 Mbps` (`256-QAM`) **`47 / 50`** (`0.060 PER`). At `20 MSPS` (`tx_atten=14 dB`, `rx_gain=30 dB`): `54 Mbps` **`50 / 50`** (`0.000 PER`), `72 Mbps` **`48 / 50`** (`0.040 PER`), with host `OfdmBurstRx` capture measuring `72 Mbps` OTA `mean_evm_pct = 6.052%` (`-24.36 dB`, `ota_72mbps_evm_v50.json`).
+  - **Standalone `OFTA` `256 KiB` (`262,144 B`) binary transfers (`standalone_ota_file_v50.json`, exact `sha256_match = true`):** `20 MSPS 54 Mbps` (`repeats=2`) completed in **`0.445 s` (`4,716.3 kbps`)**; `20 MSPS 72 Mbps` (`repeats=4`) completed in **`0.682 s` (`3,075.5 kbps`)**; `20 MSPS 36 Mbps` (`repeats=4`) in `0.867 s` (`2,418.55 kbps`); `10 MSPS 54 Mbps` (`repeats=4`) in `0.867 s` (`2,419.63 kbps`).
+  - **720p UDP video RX (`video_720p_udp_v50.json`):** At `20 MSPS 54 Mbps`, `.200` `pluto_ofdm_rx_daemon --udp-dest 192.168.5.198:9900` decoded and forwarded **`4,874`** OVID PSDUs (`5,646,012 B`, `udp_sent=4874`, `udp_errors=0`) over RF from `.201`; `tshark` confirmed packets arriving on host `enp1s0`, where host `/etc/nftables.conf` (`policy drop`, `admin-prohibited`) blocked unsolicited inbound UDP port `9900`.
 
 ## PlutoSky `/dev/mem` usage
 
 1. Load an `ofdm_phy` v4.x (RX) or `ofdm_trx_siso` v5.x (TX+RX) bitstream on the PlutoSky board and ensure passive hardware decoding is enabled (`0x00000901` on `ofdm_phy` v4.2, or `0x00001901` on `ofdm_trx_siso` for 256-QAM 72 Mbps):
    ```sh
    devmem 0x43C00050 32 0x00001901
+   ```
+   When running `pluto_ofdm_tx_daemon` standalone **without** opening a host `libiio` TX DMA buffer, also switch `axi_ad9361` DAC ch0 I/Q `REG_CHAN_CNTRL_7` (`DAC_DDS_SEL`) from boot DDS (`0`) to external DMA/slot input (`2`) so `user_slot_0/tx_out_data_{i0,q0}` drives the DAC:
+   ```sh
+   devmem 0x79024418 32 2
+   devmem 0x79024458 32 2
    ```
 2. Copy the cross-compiled binaries to the boards (e.g., `/tmp/pluto_ofdm_rx_daemon`, `/tmp/pluto_ofdm_tx_daemon`) and run:
    ```sh

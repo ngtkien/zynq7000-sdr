@@ -1,13 +1,9 @@
-# User DSP slot — `ofdm_phy` profile v4.2 (`@0x43C00000`)
+# User DSP slots — `ofdm_phy` v4.2, `ofdm_trx_siso` v5.0, and `ofdm_rx_mimo` v5.1 (`@0x43C00000`)
 
-Reference for the `ofdm_phy` v4.2 profile (`VERSION = 0x00040202`) implemented in
-`projects/fpga-platform/rtl/ofdm_phy/`. It extends the PlutoSky 7020 `dfe_rf` v2.1
-user DSP slot with a license-free, 250 MHz-closed IEEE 802.11a/g and Wi-Fi 6
-(`802.11ax`) forward-compatible OFDM RX synchronization, CFO estimation/derotation,
-packet-gated BRAM DMA capture, and a full 100 MHz IEEE 802.11a/g hardware OFDM RX
-decoder (`6..54 Mbps`) with Type-II pilot phase-slope SFO + integer CP sample-slip
-tracking (`0x88 OFDM_SFO_STATUS`) and a 4-slot x 2 KiB AXI4-Lite packet mailbox at
-`0x43C0_0800`.
+Reference for the OFDM user DSP slot family implemented in `projects/fpga-platform/rtl/ofdm_phy/` and `projects/fpga-platform/rtl/ofdm_mimo/`:
+- **`ofdm_phy` v4.2 (`VERSION = 0x00040202`)**: single-channel (`ch0`) 250 MHz-closed IEEE 802.11a/g and Wi-Fi 6 (`802.11ax`) forward-compatible OFDM RX sync, CFO derotation, packet-gated DMA, and 100 MHz `6..54 Mbps` hardware RX decoder with Type-II SFO + CP-slip tracking (`0x88`) and 4-slot x 2 KiB `@0x800` mailbox.
+- **`ofdm_trx_siso` v5.0 (`VERSION = 0x00050002`)**: extends `ofdm_phy` v4.2 with on-FPGA 802.11a/g TX modulator (`ofdm_tx` IFFT @ `0x90..0x98`, sharing `0x800..0xFFC` write mailbox -> DAC ch0) and research `256-QAM` `R=3/4` `72 Mbps` RX/TX (`OFDM_CTRL[12] research_256qam_en`, reset `1`, rate code `0x5`).
+- **`ofdm_rx_mimo` v5.1 (`VERSION = 0x00050103`)**: dual-channel (`ch0 + ch1` 2R2T) MIMO receiver supporting `mimo_mode` `0` (SISO `ch0`), `1` (`1x2` MRC), and `2` (`2x2` Alamouti STBC) at `6..54 Mbps` + `256-QAM` (`0xA0..0xB0` MIMO CSRs & `ch1` DFE front-end).
 
 ## Architecture
 
@@ -181,7 +177,16 @@ Registers `0x00..0x4C` are identical to [`dfe-rf-slot.md`](dfe-rf-slot.md) (`STA
 | `0x80` | `OFDM_LAST_SIG` | RO | `0x00000000` | `{last_fcs_ok [31], last_he_flag [30], 2'd0, last_rate_code [27:24], 12'd0, last_psdu_len [11:0]}` |
 | `0x84` | `OFDM_PKT_FIFO_STATUS` | RO / W1P | `0x00000000` | Read: `{cur_fcs_ok [31], cur_he_flag [30], 2'd0, cur_rate_code [27:24], pkt_overflow [23], pkt_avail_cnt[2:0] [22:20], 8'd0, cur_psdu_len [11:0]}`. Write bit `[0]=1`: pop head packet slot (`pkt_pop_pulse`). |
 | `0x88` | `OFDM_SFO_STATUS` | RO | `0x00000000` | `{total_slips[7:0] [31:24], last_net_slips[7:0] signed [23:16], last_omega_q26[15:0] signed [15:0]}` (per-symbol Q20.6 BAM20 drift rate; `ppm_est = last_omega_q26 * 1e6 / (80 * 2^20)`) |
-| `0x800..0xFFC` | `PKT_MAILBOX[0..511]` | RO | — | 1-cycle synchronous BRAM read of head packet slot 32-bit LE PSDU word (`word_idx = s_axi_araddr[10:2]`) |
+| `0x90` | `OFDM_TX_CTRL` (`v5.0`) | RW | `0x04005D24` | `[0]` `tx_phy_en`, `[1]` `tx_start` (W1P), `[5:2]` `tx_rate_code` (`0x5`=72M), `[14:8]` `tx_scram_seed` (`0x5D`), `[27:16]` `tx_gain_q10` (`1024=1.0x`) |
+| `0x94` | `OFDM_TX_LEN` (`v5.0`) | RW | `0x02000044` | `[11:0]` `tx_psdu_len` (`4..2044` incl. 4B FCS), `[27:16]` `tx_inter_gap` (`64..4095`) |
+| `0x98` | `OFDM_TX_STATUS` (`v5.0`) | RO | `0x00000000` | `[0]` `tx_busy`, `[1]` `tx_fifo_afull`, `[31:16]` `tx_pkt_done_cnt` |
+| `0xA0` | `OFDM_MIMO_CTRL` (`v5.1`) | RW | `0x00000001` | `[1:0]` `mimo_mode` (`0`=SISO `ch0`, `1`=`1x2` MRC, `2`=`2x2` Alamouti), `[2]` `rx1_dc_en`, `[3]` `rx1_iq_en` |
+| `0xA4` | `OFDM_RX1_PWR_AVG` (`v5.1`) | RO | `0x00000000` | Ch1 post-DFE EWMA power |
+| `0xA8` | `OFDM_MIMO_SNR_STATUS` (`v5.1`) | RO | `0x00000000` | `{last_mrc_gain_q8[31:16], ch1_h_pwr_avg[15:0]}` |
+| `0xAC..0xB0` | `RX1_IQ_GAIN_PHS/Q` (`v5.1`) | RW | `0x00004000` | Ch1 Q2.14 RX IQ imbalance compensation (`phase_c`/`gain_i`, `gain_q`) |
+| `0x800..0xFFC` | `PKT_MAILBOX[0..511]` | RO/RW | — | Reads: head RX slot 32-bit LE PSDU word; writes (`v5.0`): TX PSDU BRAM words |
+
+Note for standalone PL TX (`ofdm_trx_siso` without `libiio` TX DMA): boot defaults leave `axi_ad9361` DAC ch0 `REG_CHAN_CNTRL_7` (`DAC_DDS_SEL`) at `0` (DDS); write `devmem 0x79024418 32 2; devmem 0x79024458 32 2` so `axi_ad9361` routes `user_slot_0/tx_out_data_{i0,q0}` to the DAC.
 
 ## Measured verification results
 
@@ -200,6 +205,12 @@ Registers `0x00..0x4C` are identical to [`dfe-rf-slot.md`](dfe-rf-slot.md) (`STA
     - Worst-case `+40 ppm @ 36 Mbps 1500B` (`10 MSPS`): HW FCS OK **`0/15 -> 14/15`** (`sfo_ppm_est=+41.94`). `-40 ppm @ 54 Mbps 1500B` (`10 MSPS`): **`0/15 -> 15/15`** (`-38.48 ppm`, `EVM -28.30 dB`). `+40 ppm @ 54 Mbps 1500B` (`20 MSPS`): **`0/15 -> 12/15`** (`+41.41 ppm`).
     - Multi-slip `+100 ppm @ 6 Mbps 1200B`: **`0/12 -> 12/12`** (`sfo_total_slips=36`, `last_net_slips=-3`, `+104.83 ppm`). `-100 ppm @ 12 Mbps 1200B`: **`0/12 -> 12/12`** (`sfo_total_slips=26`, `last_net_slips=+2`, `-110.94 ppm`).
   - **End-to-end 256 KiB OTA file transfer & standalone Cortex-A9 daemon (`2.495 GHz`, `10 MSPS`)**: `262,144 B` at `24 Mbps` transferred in `2.323 s` (**`902.7 kbps`**, `sha256_match=true`, HW `lsig_cnt=353`, `fcs_ok_cnt=352`, `fcs_bad_cnt=1`, `sfo_ppm_est=-3.08`). Static ARM `pluto_ofdm_rx_daemon` on `.200` (zero host RX IIO DMA) decoded **`10/10`** live OTA packets across `6, 12, 24, 36, 54 Mbps` (`4,800 B`, `10/10` byte-exact PSDUs). (Prior `v4.0 0x00040002` baseline on `2026-12-04` also passed 4/4 OTA rates and `567.7 kbps`.)
+- **`ofdm_trx_siso` v5.0 (`0x00050002`, `2026-12-05`):**
+  - **Sim + Vivado 2026.1:** `run-sim-ofdm.sh` **`24/24` PASS** (`TC-OFDM-SIM-01..24`, `validate_frames.py` `5/5`, Octave `qam256_research.m`); Vivado **WNS `+0.047 ns`**, **WHS `+0.040 ns`**, TNS/THS `0.000 ns`, `41,522` LUT (`78.05%`), `55,739` FF (`52.39%`), `13.5` BRAM (`9.64%`), `163` DSP (`74.09%`), `system_top.bit.bin` `2,547,660` bytes.
+  - **Live HW `.200`/`.201`:** `TC-HW-07` `8/8` & `tc-hw-ofdm-phy.py` PASS both boards; 20 MSPS digital loopback on `.200` (`DAC_DDS_SEL=2`: `0x79024418=2, 0x79024458=2`) **`180/180`** byte-exact (`20/20` at each of `6, 9, 12, 18, 24, 36, 48, 54, 72 Mbps`); 100% standalone `.201 -> .200` RF OTA (`2.495 GHz`, zero host DMA): `10 MSPS` (`10/35 dB`) `6..54 Mbps` **`50/50`**, `72 Mbps` **`47/50`**; `20 MSPS` (`14/30 dB`) `54 Mbps` **`50/50`**, `72 Mbps` **`48/50`** (`OfdmBurstRx` `mean_evm_pct = 6.052%` / `-24.36 dB`); `256 KiB` `OFTA` SHA-256 exact **`4,716.3 kbps`** (`20M 54M`, `0.445 s`) & **`3,075.5 kbps`** (`20M 72M`, `0.682 s`); Test 3B.3 `20M 54M` video UDP forwarding sent **`4,874`** OVID pkts (`5,646,012 B`, `udp_errors=0`) from `.200`, blocked on host `enp1s0:9900` by `/etc/nftables.conf` (`rx_frames_ok=0`).
+- **`ofdm_rx_mimo` v5.1 (`0x00050103`, `2026-12-05`):**
+  - **Sim + Vivado 2026.1:** `run-sim-mimo.sh` **`7/7` PASS** (`TC-MIMO-01..07`); Vivado **WNS `+0.013 ns`**, **WHS `+0.041 ns`**, TNS/THS `0.000 ns`, `39,403` LUT (`74.07%`), `49,778` FF (`46.78%`), `18` BRAM (`12.86%`), `183` DSP (`83.18%`), `system_top.bit.bin` `2,542,536` bytes.
+  - **Live HW `.200`:** `TC-HW-07` `8/8` PASS; 20 MSPS 2R2T loopback **11/11** cases (`110/110` byte-exact across `SISO`, `1x2 MRC` `+2.87 / +3.0 dB`, `ch1`-only deep-fade recovery `0/10 -> 10/10`, `2x2 Alamouti` `6/24/54 Mbps`); 2-board live RF OTA (`.201` `ofdm_trx_siso` -> `.200` `ofdm_rx_mimo`, `2.495 GHz`, `20 MSPS`, `14/30 dB`): `24 & 54 Mbps` **`50/50`**, `0` bad FCS, with **`+1.78 dB`** (`24M`) and **`+1.65 dB`** (`54M`) live MRC diversity gain (`0xA8`).
 
 ## Build, simulation, and CLI / GUI usage
 
