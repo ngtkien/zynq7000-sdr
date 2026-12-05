@@ -1,25 +1,14 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "ofdm_standalone_common.h"
+
 #include <arpa/inet.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <inttypes.h>
 #include <netinet/in.h>
-#include <signal.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/mman.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <time.h>
-#include <unistd.h>
 
 /*
  * Standalone Cortex-A9 PS+PL OFDM RX mailbox daemon for PlutoSky 7020
- * (user_slot_ofdm_phy @ 0x43C0_0000, 4 KiB AXI4-Lite window).
+ * (user_slot_ofdm_phy / user_slot_ofdm_trx_siso @ 0x43C0_0000, 4 KiB window).
  *
  * Register bitfields match projects/fpga-platform/rtl/ofdm_phy/ofdm_rx_decoder.v
  * and projects/fpga-platform/docs/ofdm-phy-slot.md:
@@ -32,7 +21,7 @@
  *   0x84 OFDM_PKT_FIFO_STATUS : RO/W1P
  *          [31]    cur_fcs_ok
  *          [30]    cur_he_flag
- *          [27:24] cur_rate_code
+ *          [27:24] cur_rate_code (0x5 = 72 Mbps 256-QAM)
  *          [23]    pkt_overflow
  *          [22:20] pkt_avail_cnt[2:0] (0..4)
  *          [19:12] reserved (0)
@@ -45,25 +34,6 @@
  *   0x800..0xFFC PKT_MAILBOX  : 512 x 32-bit little-endian PSDU words
  */
 
-#define OFDM_DEFAULT_PHYS_ADDR    0x43C00000UL
-#define OFDM_MMIO_WINDOW_BYTES    4096U
-#define OFDM_MAGIC_EXPECTED       0x44464531U
-#define OFDM_MIN_VERSION          0x00040002U
-#define OFDM_SFO_MIN_VERSION      0x00040202U
-
-#define REG_MAGIC_ID              0x00U
-#define REG_VERSION               0x04U
-#define REG_OFDM_LSIG_CNT         0x74U
-#define REG_OFDM_FCS_OK_CNT       0x78U
-#define REG_OFDM_FCS_BAD_CNT      0x7CU
-#define REG_OFDM_LAST_SIG         0x80U
-#define REG_OFDM_PKT_FIFO_STATUS  0x84U
-#define REG_OFDM_SFO_STATUS       0x88U
-#define REG_PKT_MAILBOX_BASE      0x800U
-
-#define PSDU_MIN_BYTES            4U
-#define PSDU_MAX_BYTES            2044U
-
 static volatile sig_atomic_t g_stop = 0;
 
 static void handle_signal(int sig) {
@@ -75,6 +45,7 @@ typedef struct {
     const char *mmio_file;
     const char *udp_dest;
     const char *out_dir;
+    const char *reassemble_dir;
     uint64_t phys_addr;
     uint64_t max_polls;
     unsigned int poll_us;
@@ -92,6 +63,14 @@ typedef struct {
     uint64_t udp_errors;
     uint64_t files_written;
     uint64_t file_errors;
+    uint64_t files_reassembled;
+    uint64_t sha256_fail;
+    uint64_t unsafe_filenames_rejected;
+    uint64_t ofta_meta_rx;
+    uint64_t ofta_data_rx;
+    uint64_t ofta_dup_rx;
+    uint64_t ofta_beacons_rx;
+    char reassembled_file[4096];
     uint64_t overflow_events;
     int overflow_latched;
     int prev_overflow;
@@ -110,52 +89,20 @@ typedef struct {
     double ppm_est;
 } daemon_stats_t;
 
-static uint32_t mmio_read32(const volatile uint32_t *mmio32, uint32_t byte_off) {
-    return mmio32[byte_off >> 2];
-}
-
-static void mmio_write32(volatile uint32_t *mmio32, uint32_t byte_off, uint32_t val) {
-    mmio32[byte_off >> 2] = val;
-}
-
-static int rate_code_to_mbps(uint32_t rc) {
-    switch (rc & 0xFU) {
-        case 0xBU: return 6;
-        case 0xFU: return 9;
-        case 0xAU: return 12;
-        case 0xEU: return 18;
-        case 0x9U: return 24;
-        case 0xDU: return 36;
-        case 0x8U: return 48;
-        case 0xCU: return 54;
-        default:   return 0;
-    }
-}
-
-static void sleep_us(unsigned int us) {
-    if (us == 0U) {
-        return;
-    }
-    struct timespec req;
-    req.tv_sec = (time_t)(us / 1000000U);
-    req.tv_nsec = (long)((us % 1000000U) * 1000U);
-    while (nanosleep(&req, &req) == -1 && errno == EINTR && !g_stop) {
-    }
-}
-
-static int parse_u64(const char *s, int base, uint64_t *out) {
-    if (!s || s[0] == '\0') {
-        return -1;
-    }
-    char *end = NULL;
-    errno = 0;
-    unsigned long long v = strtoull(s, &end, base);
-    if (errno != 0 || end == s || *end != '\0') {
-        return -1;
-    }
-    *out = (uint64_t)v;
-    return 0;
-}
+typedef struct {
+    int active;
+    int done;
+    uint16_t session_id;
+    uint32_t total_bytes;
+    uint32_t total_chunks;
+    uint32_t chunks_received;
+    int has_expected_sha256;
+    uint8_t expected_sha256[32];
+    char filename[1200];
+    uint8_t *buf;
+    size_t buf_size;
+    uint8_t *chunk_seen;
+} ofta_reasm_t;
 
 static int parse_udp_dest(const char *arg, struct sockaddr_in *addr_out) {
     const char *colon = strrchr(arg, ':');
@@ -198,19 +145,14 @@ static int ensure_out_dir(const char *dir) {
     return -1;
 }
 
-static int write_psdu_file(const char *out_dir, uint64_t seq, const uint8_t *buf, uint32_t len) {
-    char path[4096];
-    int n = snprintf(path, sizeof(path), "%s/pkt_%06" PRIu64 ".bin", out_dir, seq);
-    if (n < 0 || (size_t)n >= sizeof(path)) {
-        return -1;
-    }
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+static int write_file_bytes(const char *path, const uint8_t *buf, size_t len) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
     if (fd < 0) {
         return -1;
     }
     size_t off = 0;
-    while (off < (size_t)len) {
-        ssize_t wr = write(fd, buf + off, (size_t)len - off);
+    while (off < len) {
+        ssize_t wr = write(fd, buf + off, len - off);
         if (wr < 0) {
             if (errno == EINTR) {
                 continue;
@@ -224,6 +166,254 @@ static int write_psdu_file(const char *out_dir, uint64_t seq, const uint8_t *buf
         return -1;
     }
     return 0;
+}
+
+static int write_psdu_file(const char *out_dir, uint64_t seq, const uint8_t *buf, uint32_t len) {
+    char path[4096];
+    int n = snprintf(path, sizeof(path), "%s/pkt_%06" PRIu64 ".bin", out_dir, seq);
+    if (n < 0 || (size_t)n >= sizeof(path)) {
+        return -1;
+    }
+    return write_file_bytes(path, buf, (size_t)len);
+}
+
+static int is_ascii_space(uint8_t c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+}
+
+/*
+ * Validate an untrusted META filename and extract a safe basename matching
+ * ofdm_file_transfer.py:sanitize_basename (rejecting NUL, empty, '.', '..',
+ * any '..' path component or substring, and ASCII control characters).
+ */
+static int sanitize_basename(const uint8_t *raw, size_t raw_len, char *out, size_t out_cap) {
+    if (raw == NULL || raw_len == 0U || out == NULL || out_cap < 2U) {
+        return -1;
+    }
+    for (size_t i = 0; i < raw_len; i++) {
+        if (raw[i] == 0U) {
+            return -1;
+        }
+    }
+
+    size_t start = 0U;
+    size_t end = raw_len;
+    while (start < end && is_ascii_space(raw[start])) {
+        start++;
+    }
+    while (end > start && is_ascii_space(raw[end - 1U])) {
+        end--;
+    }
+    if (start == end) {
+        return -1;
+    }
+
+    size_t seg_start = start;
+    size_t last_start = start;
+    for (size_t i = start; i <= end; i++) {
+        if (i == end || raw[i] == '/' || raw[i] == '\\') {
+            size_t seg_len = i - seg_start;
+            if (seg_len == 2U && raw[seg_start] == '.' && raw[seg_start + 1U] == '.') {
+                return -1;
+            }
+            if (i < end) {
+                seg_start = i + 1U;
+                last_start = seg_start;
+            }
+        }
+    }
+
+    size_t b_start = last_start;
+    size_t b_end = end;
+    while (b_start < b_end && is_ascii_space(raw[b_start])) {
+        b_start++;
+    }
+    while (b_end > b_start && is_ascii_space(raw[b_end - 1U])) {
+        b_end--;
+    }
+
+    size_t blen = b_end - b_start;
+    if (blen == 0U || blen >= out_cap) {
+        return -1;
+    }
+    if (blen == 1U && raw[b_start] == '.') {
+        return -1;
+    }
+    for (size_t i = b_start; i + 1U < b_end; i++) {
+        if (raw[i] == '.' && raw[i + 1U] == '.') {
+            return -1;
+        }
+    }
+    for (size_t i = b_start; i < b_end; i++) {
+        if (raw[i] < 32U || raw[i] == 127U) {
+            return -1;
+        }
+    }
+
+    memcpy(out, raw + b_start, blen);
+    out[blen] = '\0';
+    return 0;
+}
+
+static void ofta_reasm_free(ofta_reasm_t *r) {
+    free(r->buf);
+    free(r->chunk_seen);
+    memset(r, 0, sizeof(*r));
+}
+
+static int ofta_reasm_start(ofta_reasm_t *r,
+                            uint16_t session_id,
+                            uint32_t total_bytes,
+                            uint32_t total_chunks) {
+    ofta_reasm_free(r);
+    size_t buf_sz = (size_t)total_chunks * (size_t)OFTA_MAX_CHUNK;
+    if (buf_sz == 0U) {
+        buf_sz = 1U;
+    }
+    r->buf = (uint8_t *)calloc(1U, buf_sz);
+    r->chunk_seen = (uint8_t *)calloc((size_t)total_chunks, 1U);
+    if (r->buf == NULL || r->chunk_seen == NULL) {
+        ofta_reasm_free(r);
+        return -1;
+    }
+    r->active = 1;
+    r->done = 0;
+    r->session_id = session_id;
+    r->total_bytes = total_bytes;
+    r->total_chunks = total_chunks;
+    r->buf_size = buf_sz;
+    snprintf(r->filename, sizeof(r->filename), "received.bin");
+    return 0;
+}
+
+static void ofta_reasm_check_complete(ofta_reasm_t *r,
+                                      const char *reassemble_dir,
+                                      daemon_stats_t *st) {
+    if (!r->active || r->done || !r->has_expected_sha256 || r->chunks_received < r->total_chunks) {
+        return;
+    }
+
+    uint8_t digest[32];
+    ofdm_sha256_compute(r->buf, (size_t)r->total_bytes, digest);
+    if (memcmp(digest, r->expected_sha256, 32U) == 0) {
+        char out_path[4096];
+        int n = snprintf(out_path, sizeof(out_path), "%s/%s", reassemble_dir, r->filename);
+        if (n > 0 && (size_t)n < sizeof(out_path) &&
+            write_file_bytes(out_path, r->buf, (size_t)r->total_bytes) == 0) {
+            st->files_reassembled++;
+            memcpy(st->reassembled_file, out_path, (size_t)n + 1U);
+        } else {
+            st->file_errors++;
+        }
+    } else {
+        st->sha256_fail++;
+    }
+    r->done = 1;
+}
+
+static void ofta_reasm_feed(ofta_reasm_t *r,
+                            const char *reassemble_dir,
+                            const uint8_t *psdu,
+                            uint32_t psdu_len,
+                            daemon_stats_t *st) {
+    if (psdu_len < PSDU_MIN_BYTES) {
+        return;
+    }
+    uint32_t payload_len = psdu_len - 4U;
+
+    if (payload_len == 17U && memcmp(psdu, "OFDM_FLUSH_BEACON", 17U) == 0) {
+        st->ofta_beacons_rx++;
+        return;
+    }
+    if (payload_len < OFTA_HDR_BYTES) {
+        return;
+    }
+    if (psdu[0] != (uint8_t)OFTA_MAGIC_0 || psdu[1] != (uint8_t)OFTA_MAGIC_1 ||
+        psdu[2] != (uint8_t)OFTA_MAGIC_2 || psdu[3] != (uint8_t)OFTA_MAGIC_3) {
+        return;
+    }
+
+    uint8_t pkt_type = psdu[4];
+    uint16_t sess_id = be16_read(psdu + 6);
+    uint32_t total_bytes = be32_read(psdu + 8);
+    uint32_t total_chunks = be32_read(psdu + 12);
+    uint32_t chunk_idx = be32_read(psdu + 16);
+    uint16_t chunk_len = be16_read(psdu + 20);
+
+    if (OFTA_HDR_BYTES + (uint32_t)chunk_len > payload_len) {
+        return;
+    }
+
+    if (pkt_type == OFTA_PKT_BEACON) {
+        st->ofta_beacons_rx++;
+        return;
+    }
+    if (pkt_type != OFTA_PKT_META && pkt_type != OFTA_PKT_DATA) {
+        return;
+    }
+    if (total_chunks == 0U || total_chunks > OFTA_MAX_CHUNKS_LIMIT) {
+        return;
+    }
+    if ((uint64_t)total_bytes > (uint64_t)total_chunks * (uint64_t)OFTA_MAX_CHUNK) {
+        return;
+    }
+
+    if (!r->active) {
+        if (ofta_reasm_start(r, sess_id, total_bytes, total_chunks) != 0) {
+            st->file_errors++;
+            return;
+        }
+    } else if (r->session_id != sess_id) {
+        if (!r->done) {
+            return;
+        }
+        if (ofta_reasm_start(r, sess_id, total_bytes, total_chunks) != 0) {
+            st->file_errors++;
+            return;
+        }
+    } else if (r->done) {
+        if (pkt_type == OFTA_PKT_META) {
+            st->ofta_meta_rx++;
+        } else if (pkt_type == OFTA_PKT_DATA) {
+            st->ofta_data_rx++;
+            st->ofta_dup_rx++;
+        }
+        return;
+    } else if (r->total_bytes != total_bytes || r->total_chunks != total_chunks) {
+        return;
+    }
+
+    if (pkt_type == OFTA_PKT_META) {
+        st->ofta_meta_rx++;
+        if (chunk_len >= 32U) {
+            memcpy(r->expected_sha256, psdu + OFTA_HDR_BYTES, 32U);
+            r->has_expected_sha256 = 1;
+            const uint8_t *raw_name = psdu + OFTA_HDR_BYTES + 32U;
+            size_t raw_name_len = (size_t)chunk_len - 32U;
+            char safe_name[1200];
+            if (sanitize_basename(raw_name, raw_name_len, safe_name, sizeof(safe_name)) == 0) {
+                snprintf(r->filename, sizeof(r->filename), "%s", safe_name);
+            } else {
+                st->unsafe_filenames_rejected++;
+            }
+        }
+    } else {
+        st->ofta_data_rx++;
+        if (chunk_idx < r->total_chunks && (uint32_t)chunk_len <= OFTA_MAX_CHUNK) {
+            if (r->chunk_seen[chunk_idx]) {
+                st->ofta_dup_rx++;
+            } else {
+                size_t off = (size_t)chunk_idx * (size_t)OFTA_MAX_CHUNK;
+                if (chunk_len > 0U && off + (size_t)chunk_len <= r->buf_size) {
+                    memcpy(r->buf + off, psdu + OFTA_HDR_BYTES, (size_t)chunk_len);
+                }
+                r->chunk_seen[chunk_idx] = 1U;
+                r->chunks_received++;
+            }
+        }
+    }
+
+    ofta_reasm_check_complete(r, reassemble_dir, st);
 }
 
 static void decode_sfo_telemetry(uint32_t sfo_raw, daemon_stats_t *st) {
@@ -245,6 +435,7 @@ static int drain_available_slots(const daemon_cfg_t *cfg,
                                  volatile uint32_t *mmio32,
                                  int udp_sock,
                                  const struct sockaddr_in *udp_addr,
+                                 ofta_reasm_t *reasm,
                                  daemon_stats_t *st,
                                  int is_mmio_file) {
     int processed = 0;
@@ -302,6 +493,10 @@ static int drain_available_slots(const daemon_cfg_t *cfg,
                 }
             }
 
+            if (cfg->reassemble_dir != NULL) {
+                ofta_reasm_feed(reasm, cfg->reassemble_dir, psdu_buf, psdu_len, st);
+            }
+
             st->packets_ok++;
             st->bytes_forwarded += psdu_len;
             st->last_rate_code = rate_code;
@@ -333,6 +528,8 @@ static void snapshot_telemetry(volatile uint32_t *mmio32, daemon_stats_t *st) {
 }
 
 static void print_json_status(const daemon_stats_t *st) {
+    int sha_ok = (st->files_reassembled > 0ULL && st->sha256_fail == 0ULL) ? 1 : 0;
+
     printf("{");
     printf("\"magic_id\":\"0x%08" PRIX32 "\",", st->magic_id);
     printf("\"version\":\"0x%08" PRIX32 "\",", st->version);
@@ -345,6 +542,21 @@ static void print_json_status(const daemon_stats_t *st) {
     printf("\"udp_errors\":%" PRIu64 ",", st->udp_errors);
     printf("\"files_written\":%" PRIu64 ",", st->files_written);
     printf("\"file_errors\":%" PRIu64 ",", st->file_errors);
+    printf("\"files_reassembled\":%" PRIu64 ",", st->files_reassembled);
+    printf("\"sha256_ok\":%s,", sha_ok ? "true" : "false");
+    printf("\"sha256_fail\":%" PRIu64 ",", st->sha256_fail);
+    printf("\"unsafe_filenames_rejected\":%" PRIu64 ",", st->unsafe_filenames_rejected);
+    printf("\"ofta_meta_rx\":%" PRIu64 ",", st->ofta_meta_rx);
+    printf("\"ofta_data_rx\":%" PRIu64 ",", st->ofta_data_rx);
+    printf("\"ofta_dup_rx\":%" PRIu64 ",", st->ofta_dup_rx);
+    printf("\"ofta_beacons_rx\":%" PRIu64 ",", st->ofta_beacons_rx);
+    printf("\"reassembled_file\":");
+    if (st->reassembled_file[0] != '\0') {
+        print_json_escaped(st->reassembled_file);
+    } else {
+        printf("null");
+    }
+    printf(",");
     printf("\"overflow_seen\":%s,", st->overflow_latched ? "true" : "false");
     printf("\"overflow_events\":%" PRIu64 ",", st->overflow_events);
     printf("\"last_rate_code\":%" PRIu32 ",", st->last_rate_code);
@@ -373,14 +585,15 @@ static void print_json_status(const daemon_stats_t *st) {
 static void print_usage(const char *prog) {
     fprintf(stderr,
             "Usage: %s [options]\n"
-            "  --mmio-file <path>   Use 4 KiB backing file instead of /dev/mem\n"
-            "  --phys-addr <hex>    Physical base address for /dev/mem (default 0x43C00000)\n"
-            "  --udp-dest <ip:port> Forward validated PSDUs via UDP datagram\n"
-            "  --out-dir <dir>      Write validated PSDUs to <dir>/pkt_XXXXXX.bin\n"
-            "  --once               Run a single poll cycle and exit\n"
-            "  --max-polls <N>      Stop after N poll cycles (0 = until SIGINT/SIGTERM)\n"
-            "  --poll-us <us>       Poll interval in microseconds when idle (default 500)\n"
-            "  -h, --help           Show this help\n",
+            "  --mmio-file <path>      Use 4 KiB backing file instead of /dev/mem\n"
+            "  --phys-addr <hex>       Physical base address for /dev/mem (default 0x43C00000)\n"
+            "  --udp-dest <ip:port>    Forward validated PSDUs via UDP datagram\n"
+            "  --out-dir <dir>         Write validated PSDUs to <dir>/pkt_XXXXXX.bin\n"
+            "  --reassemble-dir <dir>  Reassemble OFTA files, verify SHA-256, write safe basename\n"
+            "  --once                  Run a single poll cycle and exit\n"
+            "  --max-polls <N>         Stop after N poll cycles (0 = until SIGINT/SIGTERM)\n"
+            "  --poll-us <us>          Poll interval in microseconds when idle (default 500)\n"
+            "  -h, --help              Show this help\n",
             prog);
 }
 
@@ -407,6 +620,8 @@ int main(int argc, char **argv) {
             cfg.udp_dest = argv[++i];
         } else if (strcmp(a, "--out-dir") == 0 && i + 1 < argc) {
             cfg.out_dir = argv[++i];
+        } else if (strcmp(a, "--reassemble-dir") == 0 && i + 1 < argc) {
+            cfg.reassemble_dir = argv[++i];
         } else if (strcmp(a, "--once") == 0) {
             cfg.max_polls = 1;
         } else if (strcmp(a, "--max-polls") == 0 && i + 1 < argc) {
@@ -451,74 +666,20 @@ int main(int argc, char **argv) {
         }
     }
 
-    int is_mmio_file = (cfg.mmio_file != NULL);
-    int mmio_fd = -1;
-    void *map_base = MAP_FAILED;
-    size_t map_len = OFDM_MMIO_WINDOW_BYTES;
-    off_t page_off = 0;
-
-    if (is_mmio_file) {
-        mmio_fd = open(cfg.mmio_file, O_RDWR);
-        if (mmio_fd < 0) {
-            fprintf(stderr, "error: open('%s') failed: %s\n", cfg.mmio_file, strerror(errno));
+    if (cfg.reassemble_dir != NULL) {
+        if (ensure_out_dir(cfg.reassemble_dir) != 0) {
+            fprintf(stderr, "error: cannot access/create --reassemble-dir '%s': %s\n",
+                    cfg.reassemble_dir, strerror(errno));
             if (udp_sock >= 0) close(udp_sock);
             return 1;
         }
-        struct stat st;
-        if (fstat(mmio_fd, &st) != 0 || st.st_size < (off_t)OFDM_MMIO_WINDOW_BYTES) {
-            fprintf(stderr, "error: mmio-file '%s' must be >= %u bytes\n",
-                    cfg.mmio_file, OFDM_MMIO_WINDOW_BYTES);
-            close(mmio_fd);
-            if (udp_sock >= 0) close(udp_sock);
-            return 1;
-        }
-        map_base = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_SHARED, mmio_fd, 0);
-    } else {
-        long page_sz = sysconf(_SC_PAGESIZE);
-        if (page_sz <= 0) {
-            page_sz = 4096L;
-        }
-        uint64_t page_mask = (uint64_t)page_sz - 1ULL;
-        off_t page_base = (off_t)(cfg.phys_addr & ~page_mask);
-        page_off = (off_t)(cfg.phys_addr & page_mask);
-        map_len = (size_t)page_off + OFDM_MMIO_WINDOW_BYTES;
-
-        mmio_fd = open("/dev/mem", O_RDWR | O_SYNC);
-        if (mmio_fd < 0) {
-            fprintf(stderr, "error: open('/dev/mem') failed: %s\n", strerror(errno));
-            if (udp_sock >= 0) close(udp_sock);
-            return 1;
-        }
-        map_base = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_SHARED, mmio_fd, page_base);
     }
 
-    if (map_base == MAP_FAILED) {
-        fprintf(stderr, "error: mmap() failed: %s\n", strerror(errno));
-        close(mmio_fd);
-        if (udp_sock >= 0) close(udp_sock);
-        return 1;
-    }
-
-    volatile uint32_t *mmio32 = (volatile uint32_t *)(volatile void *)((volatile uint8_t *)map_base + page_off);
-
+    mmio_map_t mmio;
     daemon_stats_t stats;
     memset(&stats, 0, sizeof(stats));
-    stats.magic_id = mmio_read32(mmio32, REG_MAGIC_ID);
-    stats.version = mmio_read32(mmio32, REG_VERSION);
-
-    if (stats.magic_id != OFDM_MAGIC_EXPECTED) {
-        fprintf(stderr, "error: unexpected MAGIC_ID 0x%08" PRIX32 " (expected 0x%08X)\n",
-                stats.magic_id, OFDM_MAGIC_EXPECTED);
-        munmap(map_base, map_len);
-        close(mmio_fd);
-        if (udp_sock >= 0) close(udp_sock);
-        return 1;
-    }
-    if (stats.version < OFDM_MIN_VERSION) {
-        fprintf(stderr, "error: unsupported VERSION 0x%08" PRIX32 " (require >= 0x%08X)\n",
-                stats.version, OFDM_MIN_VERSION);
-        munmap(map_base, map_len);
-        close(mmio_fd);
+    if (mmio_open_map(cfg.mmio_file, cfg.phys_addr, OFDM_MIN_VERSION,
+                      &mmio, &stats.magic_id, &stats.version) != 0) {
         if (udp_sock >= 0) close(udp_sock);
         return 1;
     }
@@ -530,23 +691,27 @@ int main(int argc, char **argv) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
+    ofta_reasm_t reasm;
+    memset(&reasm, 0, sizeof(reasm));
+
     while (!g_stop) {
-        int processed = drain_available_slots(&cfg, mmio32, udp_sock, &udp_addr, &stats, is_mmio_file);
+        int processed = drain_available_slots(&cfg, mmio.mmio32, udp_sock, &udp_addr,
+                                              &reasm, &stats, mmio.is_mmio_file);
         stats.polls++;
 
         if (cfg.max_polls > 0 && stats.polls >= cfg.max_polls) {
             break;
         }
-        if (!g_stop && (is_mmio_file || processed == 0)) {
-            sleep_us(cfg.poll_us);
+        if (!g_stop && (mmio.is_mmio_file || processed == 0)) {
+            sleep_us_interruptible(cfg.poll_us, &g_stop);
         }
     }
 
-    snapshot_telemetry(mmio32, &stats);
+    snapshot_telemetry(mmio.mmio32, &stats);
     print_json_status(&stats);
 
-    munmap(map_base, map_len);
-    close(mmio_fd);
+    ofta_reasm_free(&reasm);
+    mmio_close_unmap(&mmio);
     if (udp_sock >= 0) {
         close(udp_sock);
     }
