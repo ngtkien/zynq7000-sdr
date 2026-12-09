@@ -34,7 +34,6 @@ from qpsk_video_common import (  # noqa: E402
     _PIL_LANCZOS,
     _jpeg_encode_ladder,
     _pil_fit_size,
-    _pil_to_qpixmap,
     _qimage_to_pil,
     idle_packet,
     live_frame_image,

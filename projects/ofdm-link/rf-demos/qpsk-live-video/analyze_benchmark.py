@@ -118,20 +118,6 @@ def analyze_logs(
     return result, frame_rows
 
 
-def analyze(name, tail_cutoff_s=0.5, clock='mono', clock_offset_ms=0.0):
-    """Backward-compatible wrapper returning summary dict for a named benchmark run."""
-    result, _ = analyze_logs(
-        RESULTS / f'{name}-tx-metrics.jsonl',
-        RESULTS / f'{name}-rx-metrics.jsonl',
-        name=name,
-        summary_path=RESULTS / f'{name}-summary.json',
-        tail_cutoff_s=tail_cutoff_s,
-        clock=clock,
-        clock_offset_ms=clock_offset_ms,
-    )
-    return result
-
-
 def write_per_frame_csv(csv_path, labeled_frames):
     """Write matched per-frame latency records to CSV."""
     path = Path(csv_path)

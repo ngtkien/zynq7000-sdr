@@ -49,6 +49,7 @@ Every `./ofdm-link` command also has a `make` target (`make help`).
 | Live video (QPSK, one PC, 2 boards) | `./ofdm-link qpsk-video-demo` (alias: `video-demo`) | `make qpsk-video-demo` (alias: `video-demo`) |
 | Live video QPSK benchmark | `./ofdm-link qpsk-video-bench <name>` | `make qpsk-video-bench RUN=<name>` |
 | **802.11a OFDM OTA suite** (`ofdm_phy`) | `./ofdm-link ofdm-demo` (`ofdm-bench`, `ofdm-file`, `ofdm-video-rx`/`tx`/`headless`/`record`) | `make ofdm-demo` (`ofdm-bench`, `ofdm-file`, `ofdm-video-*`) |
+| **1 km narrowband OFDM video** (`ofdm_trx_siso` + `ofdm_rx_mimo`) | `./ofdm-link ofdm-lr-video` (`ofdm-lr-video-rx` / `-tx` / `-headless`) | — |
 | Waveform-lab RF campaigns | `./ofdm-link waveform <basic\|mod-bench\|ofdm>` | `make waveform-basic` / `-mod` / `-ofdm` |
 | Octave 12/12 PHY loopback | `./ofdm-link sim` | `make sim` |
 | Octave full suite + plots | `./ofdm-link sim all` | `make sim-all` |

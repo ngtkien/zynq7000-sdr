@@ -32,12 +32,6 @@ def lowpass_decimate(x, cutoff_hz, fs, down):
     return y[::down]
 
 
-def normalize_unit(x):
-    x = np.asarray(x) - np.mean(x)
-    n = np.linalg.norm(x)
-    return x / n if n else x
-
-
 def normalized_xcorr_peak(rx, tx):
     rx = np.asarray(rx, dtype=np.float64)
     tx = np.asarray(tx, dtype=np.float64)

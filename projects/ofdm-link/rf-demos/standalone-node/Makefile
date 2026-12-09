@@ -14,7 +14,7 @@ HDRS := ofdm_standalone_common.h
 all: $(TARGETS)
 
 pluto_ofdm_rx_daemon: pluto_ofdm_rx_daemon.c $(HDRS)
-	$(CC) $(ALL_CFLAGS) -o $@ $<
+	$(CC) $(ALL_CFLAGS) -o $@ $< -lm
 
 pluto_ofdm_tx_daemon: pluto_ofdm_tx_daemon.c $(HDRS)
 	$(CC) $(ALL_CFLAGS) -o $@ $<

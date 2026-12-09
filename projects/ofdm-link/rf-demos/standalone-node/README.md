@@ -2,8 +2,8 @@
 
 Zero-dependency C99 daemons (`pluto_ofdm_rx_daemon.c`, `pluto_ofdm_tx_daemon.c`, shared definitions in `ofdm_standalone_common.h`) for PlutoSky 7020 Cortex-A9 Linux that drive the `ofdm_phy` / `ofdm_trx_siso` AXI4-Lite packet mailbox at `0x43C0_0000`, eliminating host-PC `libiio`/USB streaming jitter:
 
-- **`pluto_ofdm_rx_daemon`** (`VERSION >= 0x00040002`): pops hardware-decoded IEEE 802.11a/g + 256-QAM (`6..54, 72 Mbps`) PSDUs (`4..2044` B), forwards raw PSDUs over UDP (`--udp-dest`) or writes per-packet files (`--out-dir`), and optionally reassembles `OFTA` files with SHA-256 verification and safe basename sanitization (`--reassemble-dir`).
-- **`pluto_ofdm_tx_daemon`** (`VERSION >= 0x00050002`): writes TX PSDUs (`4..2044` B including 4-byte IEEE CRC-32 FCS) into the `0x800..0xFFC` TX BRAM mailbox, drives `0x90..0x98` hardware TX control/status (`6..54, 72 Mbps`), and supports numbered bench frames (`--bench-frames`), live UDP-to-RF forwarding (`--udp-listen`), and `OFTA` wire-compatible file carousel transmission (`--send-file`).
+- **`pluto_ofdm_rx_daemon`** (`VERSION >= 0x00040002`, works on both SISO `0x02` and MIMO `0x03` profiles): pops hardware-decoded IEEE 802.11a/g + 256-QAM (`6..54, 72 Mbps`) PSDUs (`4..2044` B), streams length-prefixed (`uint16_be + psdu`) packets to an outbound TCP client (`--tcp-listen <[ip:]port>`), forwards raw PSDUs over UDP (`--udp-dest`) or writes per-packet files (`--out-dir`), optionally reassembles `OFTA` files with SHA-256 verification (`--reassemble-dir`), and reports `0xA0..0xA8` MIMO telemetry when running on `ofdm_rx_mimo` (`0x03`).
+- **`pluto_ofdm_tx_daemon`** (`VERSION >= 0x00050002` **and** `(VERSION & 0xFF) == 0x02`, i.e. `ofdm_trx_siso`): writes TX PSDUs (`4..2044` B including 4-byte IEEE CRC-32 FCS) into the `0x800..0xFFC` TX BRAM mailbox, drives `0x90..0x98` hardware TX control/status (`6..54, 72 Mbps`), and supports numbered bench frames (`--bench-frames`), live UDP-to-RF forwarding (`--udp-listen`), and `OFTA` wire-compatible file carousel transmission (`--send-file`). Rejects MIMO RX bitstreams (`0x00050103`) cleanly.
 
 ## Register interface (`0x43C0_0000`, 4 KiB window)
 
@@ -18,8 +18,9 @@ Matches [`projects/fpga-platform/docs/ofdm-phy-slot.md`](../../../fpga-platform/
 | `0x88` | `OFDM_SFO_STATUS` (`v4.2+`) | `total_slips[31:24]`, signed `last_net_slips[23:16]`, signed `last_omega_q26[15:0]` (`ppm_est = omega_q26 / 64 / (80 * 16384) * 1e6`) |
 | `0x90` | `OFDM_TX_CTRL` (`v5.0+`) | `[0]` `tx_phy_en`, `[1]` `tx_start` (W1P), `[5:2]` `tx_rate_code`, `[14:8]` `tx_scram_seed` (`0x5D`), `[27:16]` `tx_gain_q10` (`1024 = 1.0x`) |
 | `0x94` | `OFDM_TX_LEN` (`v5.0+`) | `[11:0]` `tx_psdu_len` (`4..2044` incl 4B FCS), `[27:16]` `tx_inter_gap` (`64..4095`, default `512`) |
-| `0x98` | `OFDM_TX_STATUS` (`v5.0+`) | `[0]` `tx_busy`, `[1]` `tx_fifo_afull`, `[31:16]` `tx_pkt_done_cnt` |
-| `0x800..0xFFC` | `PKT_MAILBOX[0..511]` | Little-endian 32-bit PSDU words (`ceil(psdu_len / 4)` words; writes load TX BRAM, reads drain RX head slot) |
+| `0x98` | `OFDM_TX_STATUS` (`0x02` only) | `[0]` `tx_busy`, `[1]` `tx_fifo_afull`, `[31:16]` `tx_pkt_done_cnt` |
+| `0xA0..0xA8` | `MIMO_CTRL` / `RX1_PWR` / `MIMO_SNR` (`0x03` only) | Ch1 DFE/MRC mode (`0xA0`), post-DFE RX1 power (`0xA4`), `{mrc_gain_q8[31:16], ch1_h_pwr[15:0]}` (`0xA8`) |
+| `0x800..0xFFC` | `PKT_MAILBOX[0..511]` | Little-endian 32-bit PSDU words (`ceil(psdu_len / 4)` words; writes load TX BRAM on `0x02`, reads drain RX head slot) |
 
 Rate codes (`rate_code[3:0]`): `0xB`=6, `0xF`=9, `0xA`=12, `0xE`=18, `0x9`=24, `0xD`=36, `0x8`=48, `0xC`=54, `0x5`=72 Mbps (`256-QAM`, R=3/4).
 
@@ -84,6 +85,9 @@ Note: Do not commit compiled binaries; run `make clean` before staging changes.
    ```sh
    # RX: reassemble incoming OFTA files with SHA-256 verification
    /tmp/pluto_ofdm_rx_daemon --reassemble-dir /tmp/ofdm_rx_files --poll-us 250
+
+   # RX: accept outbound host TCP connection (avoids host inbound UDP firewall drops)
+   /tmp/pluto_ofdm_rx_daemon --tcp-listen 9901 --poll-us 200
 
    # RX: forward valid PSDUs as raw UDP datagrams and dump JSON telemetry on SIGINT/SIGTERM
    /tmp/pluto_ofdm_rx_daemon --udp-dest 192.168.5.1:9000 --poll-us 250

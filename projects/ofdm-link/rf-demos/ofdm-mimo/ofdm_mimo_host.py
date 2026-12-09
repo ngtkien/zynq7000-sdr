@@ -9,7 +9,6 @@ All heavyweight native bindings (`ofdm_phy_host` C99 codec and `libiio`) are
 loaded lazily so importing this module works even without gcc or libiio.
 """
 import ctypes
-import ctypes.util
 import math
 import sys
 import threading
@@ -40,8 +39,6 @@ ADDR_SFO_STATUS      = 0x88
 ADDR_OFDM_MIMO_CTRL  = 0xA0
 ADDR_OFDM_RX1_PWR    = 0xA4
 ADDR_OFDM_MIMO_SNR   = 0xA8
-ADDR_RX1_IQ_GAIN_PHS = 0xAC
-ADDR_RX1_IQ_GAIN_Q   = 0xB0
 ADDR_MAILBOX_BASE    = 0x800
 
 OFDM_CTRL_RESEARCH_256QAM_BIT = 1 << 12
@@ -71,14 +68,14 @@ def _get_phy():
 
 
 def _load_libiio():
-    """Lazily load system libiio via ctypes."""
+    """Lazily load system libiio via iio_burst_link.get_libiio()."""
     global _IIO
     with _IIO_LOCK:
         if _IIO is None:
-            libname = ctypes.util.find_library('iio')
-            if not libname:
-                raise RuntimeError('libiio shared library not found on system')
-            _IIO = ctypes.CDLL(libname)
+            if str(_OTA_DIR) not in sys.path:
+                sys.path.insert(0, str(_OTA_DIR))
+            import iio_burst_link
+            _IIO = iio_burst_link.get_libiio().lib
         return _IIO
 
 
@@ -265,11 +262,6 @@ def _pack_fixed_scale(wf: np.ndarray, scale: float, pad_samples: int) -> np.ndar
     out[:len(wf), 0] = i12 << 4
     out[:len(wf), 1] = q12 << 4
     return out
-
-
-def _estimate_fine_cfo_hz(ltf_seg: np.ndarray, lag: int = 64, fs: float = 20e6) -> float:
-    corr = np.vdot(ltf_seg[:64], ltf_seg[lag:lag + 64])
-    return float(np.angle(corr) / (2.0 * math.pi * lag) * fs)
 
 
 def _repack_mrc_for_c99_decode(rx0: np.ndarray, rx1: np.ndarray, pre_ltf_samples: int = 160) -> np.ndarray:

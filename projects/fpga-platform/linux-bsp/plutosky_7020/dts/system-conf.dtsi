@@ -1,0 +1,6 @@
+/ {
+	chosen {
+		bootargs = "console=ttyPS0,115200 maxcpus=2 earlyprintk clk_ignore_unused uio_pdrv_genirq.of_id=generic-uio rw";
+		stdout-path = "serial0:115200n8";
+	};
+};

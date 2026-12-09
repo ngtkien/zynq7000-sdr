@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Unified Firmware -> FPGA PL -> AD9361 RF Frontend control CLI for PlutoSky 7020.
+
+Commands:
+  pluto-rf-ctl status [--json]
+  pluto-rf-ctl load-fpga <profile_or_path.bit.bin>
+  pluto-rf-ctl rf get
+  pluto-rf-ctl rf set [--freq HZ] [--rx-lo HZ] [--tx-lo HZ] [--fs HZ] [--bw HZ]
+                      [--rx-gain DB] [--rx0-gain DB] [--rx1-gain DB]
+                      [--gain-mode manual|slow_attack|fast_attack]
+                      [--tx-atten DB] [--ensm fdd|sleep|alert]
+                      [--tx-source dma|pl|dds]
+  pluto-rf-ctl reg read <hex_offset>
+  pluto-rf-ctl reg write <hex_offset> <hex_value>
+"""
+import argparse
+import glob
+import json
+import mmap
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import time
+
+USER_SLOT_PHYS = 0x43C00000
+USER_SLOT_SIZE = 0x1000
+DAC_DDS_PHYS = 0x79024000
+DAC_DDS_SIZE = 0x1000
+
+PROFILE_MAP = {
+    'bypass': 'fpga_plutosky_bypass.bit.bin',
+    'dfe_rf': 'fpga_plutosky_dfe_rf_v21.bit.bin',
+    'dfe_rf_v21': 'fpga_plutosky_dfe_rf_v21.bit.bin',
+    'ofdm_phy': 'fpga_plutosky_ofdm_phy.bit.bin',
+    'ofdm_trx_siso': 'fpga_plutosky_ofdm_trx_siso.bit.bin',
+    'ofdm_rx_mimo': 'fpga_plutosky_ofdm_rx_mimo.bit.bin',
+}
+
+VERSION_NAMES = {
+    0x00020101: 'dfe_rf v2.1',
+    0x00040202: 'ofdm_phy v4.2',
+    0x00050002: 'ofdm_trx_siso v5.0',
+    0x00050103: 'ofdm_rx_mimo v5.1',
+}
+
+
+def _read_txt(path, default=''):
+    try:
+        with open(path, 'r', encoding='utf-8', errors='replace') as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def _write_txt(path, val):
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(str(val))
+
+
+def _find_iio_dev(target_name):
+    for dev in sorted(glob.glob('/sys/bus/iio/devices/iio:device*')):
+        if _read_txt(os.path.join(dev, 'name')) == target_name:
+            return dev
+    return None
+
+
+def _mmio_open(phys_addr, size):
+    if phys_addr == USER_SLOT_PHYS and os.path.exists('/dev/uio0'):
+        fd = os.open('/dev/uio0', os.O_RDWR | os.O_SYNC)
+        mm = mmap.mmap(fd, size, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=0)
+        return fd, mm
+    fd = os.open('/dev/mem', os.O_RDWR | os.O_SYNC)
+    mm = mmap.mmap(fd, size, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=phys_addr)
+    return fd, mm
+
+
+def _mmio_read32(phys_addr, offset, size=0x1000):
+    fd, mm = _mmio_open(phys_addr, size)
+    try:
+        return struct.unpack('<I', mm[offset:offset + 4])[0]
+    finally:
+        mm.close()
+        os.close(fd)
+
+
+def _mmio_write32(phys_addr, offset, value, size=0x1000):
+    fd, mm = _mmio_open(phys_addr, size)
+    try:
+        mm[offset:offset + 4] = struct.pack('<I', int(value) & 0xFFFFFFFF)
+    finally:
+        mm.close()
+        os.close(fd)
+
+
+def _rf_snapshot():
+    phy = _find_iio_dev('ad9361-phy')
+    if not phy:
+        return {'present': False}
+
+    def r(attr):
+        return _read_txt(os.path.join(phy, attr), '')
+
+    return {
+        'present': True,
+        'iio_dev': os.path.basename(phy),
+        'ensm_mode': r('ensm_mode'),
+        'rx_lo_hz': r('out_altvoltage0_RX_LO_frequency'),
+        'tx_lo_hz': r('out_altvoltage1_TX_LO_frequency'),
+        'rx_fs_hz': r('in_voltage_sampling_frequency'),
+        'rx_bw_hz': r('in_voltage_rf_bandwidth'),
+        'tx_bw_hz': r('out_voltage_rf_bandwidth'),
+        'rx0_gain_db': r('in_voltage0_hardwaregain'),
+        'rx1_gain_db': r('in_voltage1_hardwaregain'),
+        'rx0_gain_mode': r('in_voltage0_gain_control_mode'),
+        'rx1_gain_mode': r('in_voltage1_gain_control_mode'),
+        'rx0_rssi': r('in_voltage0_rssi'),
+        'rx1_rssi': r('in_voltage1_rssi'),
+        'tx0_atten_db': r('out_voltage0_hardwaregain'),
+        'tx1_atten_db': r('out_voltage1_hardwaregain'),
+        'xo_correction': r('xo_correction'),
+        'temp_millic': r('in_temp0_input'),
+    }
+
+
+def cmd_status(args):
+    fpga_state = _read_txt('/sys/class/fpga_manager/fpga0/state', 'unknown')
+    dt_model = _read_txt('/proc/device-tree/model', '').rstrip('\x00')
+    kernel = _read_txt('/proc/version', '')
+    pl_magic = None
+    pl_ver = None
+    dds_sel0 = None
+    dds_sel1 = None
+    try:
+        pl_magic = _mmio_read32(USER_SLOT_PHYS, 0x00)
+        pl_ver = _mmio_read32(USER_SLOT_PHYS, 0x04)
+    except OSError:
+        pass
+    try:
+        dds_sel0 = _mmio_read32(DAC_DDS_PHYS, 0x418)
+        dds_sel1 = _mmio_read32(DAC_DDS_PHYS, 0x458)
+    except OSError:
+        pass
+
+    info = {
+        'model': dt_model,
+        'kernel': kernel,
+        'fpga_state': fpga_state,
+        'user_slot_magic': f'0x{pl_magic:08X}' if pl_magic is not None else None,
+        'user_slot_version': f'0x{pl_ver:08X}' if pl_ver is not None else None,
+        'user_slot_profile': VERSION_NAMES.get(pl_ver, 'bypass_or_vendor') if pl_ver is not None else None,
+        'dac_dds_sel_ch0': dds_sel0,
+        'dac_dds_sel_ch1': dds_sel1,
+        'iio_devices': [
+            f"{os.path.basename(d)}:{_read_txt(os.path.join(d, 'name'))}"
+            for d in sorted(glob.glob('/sys/bus/iio/devices/iio:device*'))
+        ],
+        'ad9361': _rf_snapshot(),
+    }
+    if args.json:
+        print(json.dumps(info, indent=2))
+    else:
+        print(f"Model      : {info['model']}")
+        print(f"FPGA State : {info['fpga_state']}")
+        print(f"User Slot  : magic={info['user_slot_magic']} ver={info['user_slot_version']} ({info['user_slot_profile']})")
+        print(f"DAC DDS Sel: ch0={info['dac_dds_sel_ch0']} ch1={info['dac_dds_sel_ch1']}")
+        print(f"IIO Devs   : {', '.join(info['iio_devices'])}")
+        rf = info['ad9361']
+        if rf.get('present'):
+            print(
+                f"AD9361     : ensm={rf['ensm_mode']} rx_lo={rf['rx_lo_hz']} tx_lo={rf['tx_lo_hz']} "
+                f"fs={rf['rx_fs_hz']} rx_gain=({rf['rx0_gain_db']}, {rf['rx1_gain_db']}) "
+                f"tx_atten=({rf['tx0_atten_db']}, {rf['tx1_atten_db']})"
+            )
+
+
+def _sysfs_unbind_if_present(driver_dir, dev_name):
+    dev_path = os.path.join(driver_dir, dev_name)
+    if os.path.exists(dev_path):
+        _write_txt(os.path.join(driver_dir, 'unbind'), dev_name)
+
+
+def _sysfs_bind_if_absent(driver_dir, dev_name):
+    dev_path = os.path.join(driver_dir, dev_name)
+    if not os.path.exists(dev_path):
+        _write_txt(os.path.join(driver_dir, 'bind'), dev_name)
+
+
+def cmd_load_fpga(args):
+    target = PROFILE_MAP.get(args.target, args.target)
+    if '/' in target:
+        if not os.path.isfile(target):
+            raise SystemExit(f'Bitstream file not found: {target}')
+        fw_name = os.path.basename(target)
+        dst = os.path.join('/lib/firmware', fw_name)
+        if os.path.abspath(target) != os.path.abspath(dst):
+            shutil.copyfile(target, dst)
+    else:
+        fw_name = target
+        dst = os.path.join('/lib/firmware', fw_name)
+        if not os.path.isfile(dst):
+            raise SystemExit(f'/lib/firmware/{fw_name} not found')
+
+    # Safe 6-step order matching fpga-platform/docs/runtime-load.md:
+    subprocess.run(['killall', 'iiod'], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.5)
+    subprocess.run(['killall', '-9', 'iiod'], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    _sysfs_unbind_if_present('/sys/bus/spi/drivers/ad9361', 'spi0.0')
+    _sysfs_unbind_if_present('/sys/bus/platform/drivers/cf_axi_adc', '79020000.cf-ad9361-lpc')
+    _sysfs_unbind_if_present('/sys/bus/platform/drivers/cf_axi_dds', '79024000.cf-ad9361-dds-core-lpc')
+    _sysfs_unbind_if_present('/sys/bus/platform/drivers/dma-axi-dmac', '7c400000.dma')
+    _sysfs_unbind_if_present('/sys/bus/platform/drivers/dma-axi-dmac', '7c420000.dma')
+
+    _write_txt('/sys/class/fpga_manager/fpga0/flags', '0')
+    _write_txt('/sys/class/fpga_manager/fpga0/firmware', fw_name)
+    state = _read_txt('/sys/class/fpga_manager/fpga0/state')
+    if state != 'operating':
+        raise SystemExit(f"fpga0 entered unexpected state '{state}' after loading {fw_name}")
+
+    _sysfs_bind_if_absent('/sys/bus/platform/drivers/dma-axi-dmac', '7c400000.dma')
+    _sysfs_bind_if_absent('/sys/bus/platform/drivers/dma-axi-dmac', '7c420000.dma')
+    _sysfs_bind_if_absent('/sys/bus/spi/drivers/ad9361', 'spi0.0')
+    time.sleep(1.5)
+    for _ in range(8):
+        try:
+            _sysfs_bind_if_absent('/sys/bus/platform/drivers/cf_axi_dds', '79024000.cf-ad9361-dds-core-lpc')
+        except OSError:
+            pass
+        try:
+            _sysfs_bind_if_absent('/sys/bus/platform/drivers/cf_axi_adc', '79020000.cf-ad9361-lpc')
+        except OSError:
+            pass
+        if (
+            os.path.exists('/sys/bus/platform/drivers/cf_axi_dds/79024000.cf-ad9361-dds-core-lpc')
+            and os.path.exists('/sys/bus/platform/drivers/cf_axi_adc/79020000.cf-ad9361-lpc')
+        ):
+            break
+        time.sleep(0.5)
+
+    if not _find_iio_dev('cf-ad9361-lpc'):
+        raise SystemExit('cf-ad9361-lpc failed to probe after FPGA reload')
+
+    if os.path.exists('/usr/sbin/iiod'):
+        subprocess.Popen(
+            ['/usr/sbin/iiod', '-D'],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    print(f'Loaded FPGA firmware: {fw_name} (fpga0={state})')
+
+
+def cmd_rf(args):
+    if args.action == 'get':
+        print(json.dumps(_rf_snapshot(), indent=2))
+        return
+
+    phy = _find_iio_dev('ad9361-phy')
+    if not phy:
+        raise SystemExit('ad9361-phy IIO device not present')
+
+    def w(attr, val):
+        _write_txt(os.path.join(phy, attr), val)
+
+    if args.ensm:
+        w('ensm_mode', args.ensm)
+    if args.freq is not None:
+        w('out_altvoltage0_RX_LO_frequency', int(args.freq))
+        w('out_altvoltage1_TX_LO_frequency', int(args.freq))
+    if args.rx_lo is not None:
+        w('out_altvoltage0_RX_LO_frequency', int(args.rx_lo))
+    if args.tx_lo is not None:
+        w('out_altvoltage1_TX_LO_frequency', int(args.tx_lo))
+    if args.fs is not None:
+        w('in_voltage_sampling_frequency', int(args.fs))
+        w('out_voltage_sampling_frequency', int(args.fs))
+    if args.bw is not None:
+        w('in_voltage_rf_bandwidth', int(args.bw))
+        w('out_voltage_rf_bandwidth', int(args.bw))
+    if args.gain_mode is not None:
+        w('in_voltage0_gain_control_mode', args.gain_mode)
+        if os.path.exists(os.path.join(phy, 'in_voltage1_gain_control_mode')):
+            w('in_voltage1_gain_control_mode', args.gain_mode)
+    if args.rx_gain is not None:
+        w('in_voltage0_hardwaregain', args.rx_gain)
+        if os.path.exists(os.path.join(phy, 'in_voltage1_hardwaregain')):
+            w('in_voltage1_hardwaregain', args.rx_gain)
+    if args.rx0_gain is not None:
+        w('in_voltage0_hardwaregain', args.rx0_gain)
+    if args.rx1_gain is not None and os.path.exists(os.path.join(phy, 'in_voltage1_hardwaregain')):
+        w('in_voltage1_hardwaregain', args.rx1_gain)
+    if args.tx_atten is not None:
+        atten = -abs(float(args.tx_atten))
+        w('out_voltage0_hardwaregain', atten)
+        if os.path.exists(os.path.join(phy, 'out_voltage1_hardwaregain')):
+            w('out_voltage1_hardwaregain', atten)
+    if args.tx_source is not None:
+        sel = 2 if args.tx_source in ('dma', 'pl') else 0
+        _mmio_write32(DAC_DDS_PHYS, 0x418, sel)
+        _mmio_write32(DAC_DDS_PHYS, 0x458, sel)
+
+    print(json.dumps(_rf_snapshot(), indent=2))
+
+
+def cmd_reg(args):
+    off = int(args.offset, 0)
+    if off < 0 or off >= USER_SLOT_SIZE or (off & 3):
+        raise SystemExit(f'Invalid aligned register offset within 0x000..0xFFC: {args.offset}')
+    if args.action == 'read':
+        val = _mmio_read32(USER_SLOT_PHYS, off)
+        print(f'0x{USER_SLOT_PHYS + off:08X} = 0x{val:08X} ({val})')
+    else:
+        val = int(args.value, 0)
+        _mmio_write32(USER_SLOT_PHYS, off, val)
+        rb = _mmio_read32(USER_SLOT_PHYS, off)
+        print(f'0x{USER_SLOT_PHYS + off:08X} <- 0x{val:08X} (readback 0x{rb:08X})')
+
+
+def main():
+    p = argparse.ArgumentParser(description='PlutoSky 7020 FW -> PL -> AD9361 control utility')
+    sub = p.add_subparsers(dest='cmd', required=True)
+
+    ps = sub.add_parser('status', help='Show DTB, FPGA, user slot, and AD9361 summary')
+    ps.add_argument('--json', action='store_true')
+    ps.set_defaults(func=cmd_status)
+
+    pf = sub.add_parser('load-fpga', help='Safely reload FPGA bitstream profile or file')
+    pf.add_argument('target', help='bypass|dfe_rf|ofdm_phy|ofdm_trx_siso|ofdm_rx_mimo or .bit.bin path')
+    pf.set_defaults(func=cmd_load_fpga)
+
+    pr = sub.add_parser('rf', help='Read or configure AD9361 RF frontend & DAC TX mux')
+    pr.add_argument('action', choices=['get', 'set'])
+    pr.add_argument('--freq', type=float)
+    pr.add_argument('--rx-lo', type=float)
+    pr.add_argument('--tx-lo', type=float)
+    pr.add_argument('--fs', type=float)
+    pr.add_argument('--bw', type=float)
+    pr.add_argument('--gain-mode', choices=['manual', 'slow_attack', 'fast_attack'])
+    pr.add_argument('--rx-gain', type=float)
+    pr.add_argument('--rx0-gain', type=float)
+    pr.add_argument('--rx1-gain', type=float)
+    pr.add_argument('--tx-atten', type=float)
+    pr.add_argument('--ensm', choices=['fdd', 'sleep', 'alert'])
+    pr.add_argument('--tx-source', choices=['dma', 'pl', 'dds'])
+    pr.set_defaults(func=cmd_rf)
+
+    pg = sub.add_parser('reg', help='Read/write 32-bit user_slot_0 CSR at 0x43C00000')
+    pg.add_argument('action', choices=['read', 'write'])
+    pg.add_argument('offset')
+    pg.add_argument('value', nargs='?')
+    pg.set_defaults(func=cmd_reg)
+
+    args = p.parse_args()
+    if args.cmd == 'reg' and args.action == 'write' and args.value is None:
+        p.error('reg write requires <hex_value>')
+    args.func(args)
+
+
+if __name__ == '__main__':
+    main()

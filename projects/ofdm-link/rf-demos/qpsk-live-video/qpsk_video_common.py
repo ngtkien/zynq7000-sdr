@@ -1,5 +1,4 @@
 """Shared protocol, framing, I/O workers, and Qt bridge for QPSK live video."""
-import collections
 import hmac
 import io
 import os
@@ -231,9 +230,6 @@ def _pil_fit_size(src_w, src_h, max_w, max_h, upscale=True):
     return max(1, int(round(src_w * scale))), max(1, int(round(src_h * scale)))
 
 
-pil_fit_size = _pil_fit_size
-
-
 def _jpeg_encode_ladder(target_q, init_sub):
     """Yield descending (quality, chroma_subsampling) steps for JPEG budget fitting."""
     specs = ((0, 68, 2), (1, 52, 5), (2, 42, 5))
@@ -257,9 +253,6 @@ def _jpeg_encode_ladder(target_q, init_sub):
         if (floor_q, sub) not in seen:
             seen.add((floor_q, sub))
             yield floor_q, sub
-
-
-jpeg_encode_ladder = _jpeg_encode_ladder
 
 
 def recv_exact_buffered(conn, buf, needed, stop_event, deadline=None):
@@ -989,3 +982,28 @@ if HAS_PYQT5:
                 self.camera.unload()
                 self.camera.deleteLater()
                 self.camera = None
+
+
+def clear_qt_layout(layout):
+    """Remove and schedule deletion of all widget items inside a Qt layout."""
+    while layout.count():
+        item = layout.takeAt(0)
+        w = item.widget()
+        if w is not None:
+            w.setParent(None)
+            w.deleteLater()
+
+
+def set_state_badge(badge_widget, text, state='stopped'):
+    """Style a QLabel state badge consistently across QPSK TX/RX windows."""
+    styles = {
+        'running': ('#0f2d22', '#22c55e', '#d1fae5'),
+        'done': ('#1e3a5f', '#38bdf8', '#e0f2fe'),
+        'stopped': ('#1e293b', '#64748b', '#cbd5e1'),
+    }
+    bg, border, fg = styles.get(state, styles['stopped'])
+    badge_widget.setText(text)
+    badge_widget.setStyleSheet(
+        f'background:{bg}; color:{fg}; border:1px solid {border}; '
+        f'border-radius:5px; padding:4px 8px; font-family:monospace; font-weight:700; font-size:11px;'
+    )

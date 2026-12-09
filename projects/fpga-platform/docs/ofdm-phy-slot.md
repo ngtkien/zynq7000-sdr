@@ -1,9 +1,13 @@
 # User DSP slots — `ofdm_phy` v4.2, `ofdm_trx_siso` v5.0, and `ofdm_rx_mimo` v5.1 (`@0x43C00000`)
 
 Reference for the OFDM user DSP slot family implemented in `projects/fpga-platform/rtl/ofdm_phy/` and `projects/fpga-platform/rtl/ofdm_mimo/`:
+- **Profile branching (`0x04 VERSION = 0x00_MM_mm_TT`)**: byte `[7:0]` (`TT`) encodes the hardware profile family rather than a single linear chain:
+  - `dfe_rf` (`0x000201_01`, family `0x01`) -> `ofdm_phy` v4.2 (`0x000402_02`, family `0x02`) branches into **two parallel sibling profiles**:
+    - Branch A: **`ofdm_trx_siso` (`0x000500_02`, family `0x02`)** — `ofdm_phy` v4.2 + HW TX modulator + `256-QAM` (no 2R2T MIMO RX).
+    - Branch B: **`ofdm_rx_mimo` (`0x000501_03`, family `0x03`)** — `ofdm_phy` v4.2 + 2R2T `1x2` MRC / `2x2` Alamouti RX + `256-QAM` (no HW TX modulator; TX uses DMA).
 - **`ofdm_phy` v4.2 (`VERSION = 0x00040202`)**: single-channel (`ch0`) 250 MHz-closed IEEE 802.11a/g and Wi-Fi 6 (`802.11ax`) forward-compatible OFDM RX sync, CFO derotation, packet-gated DMA, and 100 MHz `6..54 Mbps` hardware RX decoder with Type-II SFO + CP-slip tracking (`0x88`) and 4-slot x 2 KiB `@0x800` mailbox.
-- **`ofdm_trx_siso` v5.0 (`VERSION = 0x00050002`)**: extends `ofdm_phy` v4.2 with on-FPGA 802.11a/g TX modulator (`ofdm_tx` IFFT @ `0x90..0x98`, sharing `0x800..0xFFC` write mailbox -> DAC ch0) and research `256-QAM` `R=3/4` `72 Mbps` RX/TX (`OFDM_CTRL[12] research_256qam_en`, reset `1`, rate code `0x5`).
-- **`ofdm_rx_mimo` v5.1 (`VERSION = 0x00050103`)**: dual-channel (`ch0 + ch1` 2R2T) MIMO receiver supporting `mimo_mode` `0` (SISO `ch0`), `1` (`1x2` MRC), and `2` (`2x2` Alamouti STBC) at `6..54 Mbps` + `256-QAM` (`0xA0..0xB0` MIMO CSRs & `ch1` DFE front-end).
+- **`ofdm_trx_siso` (`VERSION = 0x00050002`)**: extends `ofdm_phy` v4.2 with on-FPGA 802.11a/g TX modulator (`ofdm_tx` IFFT @ `0x90..0x98`, sharing `0x800..0xFFC` write mailbox -> DAC ch0) and research `256-QAM` `R=3/4` `72 Mbps` RX/TX (`OFDM_CTRL[12] research_256qam_en`, reset `1`, rate code `0x5`).
+- **`ofdm_rx_mimo` (`VERSION = 0x00050103`)**: extends `ofdm_phy` v4.2 with dual-channel (`ch0 + ch1` 2R2T) MIMO receiver supporting `mimo_mode` `0` (SISO `ch0`), `1` (`1x2` MRC), and `2` (`2x2` Alamouti STBC) at `6..54 Mbps` + `256-QAM` (`0xA0..0xB0` MIMO CSRs & `ch1` DFE front-end).
 
 ## Architecture
 

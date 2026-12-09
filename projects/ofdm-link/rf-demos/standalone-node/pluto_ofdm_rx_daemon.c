@@ -2,9 +2,9 @@
 
 #include "ofdm_standalone_common.h"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
+#include <math.h>
+#include <netinet/tcp.h>
+#include <poll.h>
 
 /*
  * Standalone Cortex-A9 PS+PL OFDM RX mailbox daemon for PlutoSky 7020
@@ -44,6 +44,7 @@ static void handle_signal(int sig) {
 typedef struct {
     const char *mmio_file;
     const char *udp_dest;
+    const char *tcp_listen;
     const char *out_dir;
     const char *reassemble_dir;
     uint64_t phys_addr;
@@ -61,6 +62,8 @@ typedef struct {
     uint64_t bytes_forwarded;
     uint64_t udp_sent;
     uint64_t udp_errors;
+    uint64_t tcp_sent;
+    uint64_t tcp_errors;
     uint64_t files_written;
     uint64_t file_errors;
     uint64_t files_reassembled;
@@ -87,6 +90,13 @@ typedef struct {
     int last_net_slips;
     int last_omega_q26;
     double ppm_est;
+    int has_mimo;
+    uint32_t mimo_ctrl;
+    uint32_t rx1_pwr_avg;
+    uint32_t mimo_snr_raw;
+    uint32_t mrc_gain_q8;
+    uint32_t ch1_h_pwr_avg;
+    double mrc_gain_db;
 } daemon_stats_t;
 
 typedef struct {
@@ -431,10 +441,67 @@ static void decode_sfo_telemetry(uint32_t sfo_raw, daemon_stats_t *st) {
     st->ppm_est = ((double)last_om / 64.0 / (80.0 * 16384.0)) * 1e6;
 }
 
+static int tcp_send_framed_psdu(int *client_fd, const uint8_t *buf, uint32_t len) {
+    if (*client_fd < 0 || len == 0U || len > 65535U) {
+        return -1;
+    }
+    uint8_t hdr[2];
+    hdr[0] = (uint8_t)((len >> 8) & 0xFFU);
+    hdr[1] = (uint8_t)(len & 0xFFU);
+
+    uint8_t frame[2U + PSDU_MAX_BYTES];
+    frame[0] = hdr[0];
+    frame[1] = hdr[1];
+    memcpy(frame + 2U, buf, len);
+    size_t total = 2U + (size_t)len;
+    size_t sent = 0U;
+
+    while (sent < total && !g_stop) {
+        ssize_t n = send(*client_fd, frame + sent, total - sent, 0);
+        if (n > 0) {
+            sent += (size_t)n;
+            continue;
+        }
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd pfd;
+            pfd.fd = *client_fd;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            int rc = poll(&pfd, 1, 25);
+            if (rc > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) == 0) {
+                continue;
+            }
+        }
+        close(*client_fd);
+        *client_fd = -1;
+        return -1;
+    }
+    return (sent == total) ? 0 : -1;
+}
+
+static void maybe_accept_tcp(int tcp_listen_fd, int *tcp_client_fd) {
+    if (tcp_listen_fd < 0 || *tcp_client_fd >= 0) {
+        return;
+    }
+    int cfd = accept(tcp_listen_fd, NULL, NULL);
+    if (cfd < 0) {
+        return;
+    }
+    int flags = fcntl(cfd, F_GETFL, 0);
+    if (flags >= 0) {
+        (void)fcntl(cfd, F_SETFL, flags | O_NONBLOCK);
+    }
+    int nodelay = 1;
+    (void)setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &nodelay, (socklen_t)sizeof(nodelay));
+    *tcp_client_fd = cfd;
+}
+
 static int drain_available_slots(const daemon_cfg_t *cfg,
                                  volatile uint32_t *mmio32,
                                  int udp_sock,
                                  const struct sockaddr_in *udp_addr,
+                                 int tcp_listen_fd,
+                                 int *tcp_client_fd,
                                  ofta_reasm_t *reasm,
                                  daemon_stats_t *st,
                                  int is_mmio_file) {
@@ -485,6 +552,15 @@ static int drain_available_slots(const daemon_cfg_t *cfg,
                 }
             }
 
+            maybe_accept_tcp(tcp_listen_fd, tcp_client_fd);
+            if (*tcp_client_fd >= 0) {
+                if (tcp_send_framed_psdu(tcp_client_fd, psdu_buf, psdu_len) == 0) {
+                    st->tcp_sent++;
+                } else {
+                    st->tcp_errors++;
+                }
+            }
+
             if (cfg->out_dir != NULL) {
                 if (write_psdu_file(cfg->out_dir, st->packets_ok, psdu_buf, psdu_len) == 0) {
                     st->files_written++;
@@ -525,6 +601,19 @@ static void snapshot_telemetry(volatile uint32_t *mmio32, daemon_stats_t *st) {
     if (st->version >= OFDM_SFO_MIN_VERSION) {
         decode_sfo_telemetry(mmio_read32(mmio32, REG_OFDM_SFO_STATUS), st);
     }
+    if ((st->version & 0xFFU) == OFDM_PROFILE_MIMO) {
+        st->has_mimo = 1;
+        st->mimo_ctrl = mmio_read32(mmio32, REG_OFDM_MIMO_CTRL);
+        st->rx1_pwr_avg = mmio_read32(mmio32, REG_OFDM_RX1_PWR);
+        st->mimo_snr_raw = mmio_read32(mmio32, REG_OFDM_MIMO_SNR);
+        st->mrc_gain_q8 = (st->mimo_snr_raw >> 16) & 0xFFFFU;
+        st->ch1_h_pwr_avg = st->mimo_snr_raw & 0xFFFFU;
+        st->mrc_gain_db = (st->mrc_gain_q8 > 0U)
+                              ? (10.0 * log10((double)st->mrc_gain_q8 / 256.0))
+                              : 0.0;
+    } else {
+        st->has_mimo = 0;
+    }
 }
 
 static void print_json_status(const daemon_stats_t *st) {
@@ -540,6 +629,8 @@ static void print_json_status(const daemon_stats_t *st) {
     printf("\"bytes_forwarded\":%" PRIu64 ",", st->bytes_forwarded);
     printf("\"udp_sent\":%" PRIu64 ",", st->udp_sent);
     printf("\"udp_errors\":%" PRIu64 ",", st->udp_errors);
+    printf("\"tcp_sent\":%" PRIu64 ",", st->tcp_sent);
+    printf("\"tcp_errors\":%" PRIu64 ",", st->tcp_errors);
     printf("\"files_written\":%" PRIu64 ",", st->files_written);
     printf("\"file_errors\":%" PRIu64 ",", st->file_errors);
     printf("\"files_reassembled\":%" PRIu64 ",", st->files_reassembled);
@@ -574,9 +665,21 @@ static void print_json_status(const daemon_stats_t *st) {
         printf("\"last_net_slips\":%d,", st->last_net_slips);
         printf("\"last_omega_q26\":%d,", st->last_omega_q26);
         printf("\"ppm_est\":%.6f", st->ppm_est);
+        printf("},");
+    } else {
+        printf("\"sfo\":null,");
+    }
+    if (st->has_mimo) {
+        printf("\"mimo\":{");
+        printf("\"mimo_ctrl\":\"0x%08" PRIX32 "\",", st->mimo_ctrl);
+        printf("\"rx1_pwr_avg\":%" PRIu32 ",", st->rx1_pwr_avg);
+        printf("\"snr_raw\":\"0x%08" PRIX32 "\",", st->mimo_snr_raw);
+        printf("\"mrc_gain_q8\":%" PRIu32 ",", st->mrc_gain_q8);
+        printf("\"mrc_gain_db\":%.4f,", st->mrc_gain_db);
+        printf("\"ch1_h_pwr_avg\":%" PRIu32, st->ch1_h_pwr_avg);
         printf("}");
     } else {
-        printf("\"sfo\":null");
+        printf("\"mimo\":null");
     }
     printf("}\n");
     fflush(stdout);
@@ -588,6 +691,7 @@ static void print_usage(const char *prog) {
             "  --mmio-file <path>      Use 4 KiB backing file instead of /dev/mem\n"
             "  --phys-addr <hex>       Physical base address for /dev/mem (default 0x43C00000)\n"
             "  --udp-dest <ip:port>    Forward validated PSDUs via UDP datagram\n"
+            "  --tcp-listen <[ip:]port> Listen for outbound TCP client and stream uint16_be + PSDU frames\n"
             "  --out-dir <dir>         Write validated PSDUs to <dir>/pkt_XXXXXX.bin\n"
             "  --reassemble-dir <dir>  Reassemble OFTA files, verify SHA-256, write safe basename\n"
             "  --once                  Run a single poll cycle and exit\n"
@@ -618,6 +722,8 @@ int main(int argc, char **argv) {
             }
         } else if (strcmp(a, "--udp-dest") == 0 && i + 1 < argc) {
             cfg.udp_dest = argv[++i];
+        } else if (strcmp(a, "--tcp-listen") == 0 && i + 1 < argc) {
+            cfg.tcp_listen = argv[++i];
         } else if (strcmp(a, "--out-dir") == 0 && i + 1 < argc) {
             cfg.out_dir = argv[++i];
         } else if (strcmp(a, "--reassemble-dir") == 0 && i + 1 < argc) {
@@ -657,10 +763,44 @@ int main(int argc, char **argv) {
         }
     }
 
+    signal(SIGPIPE, SIG_IGN);
+
+    int tcp_listen_fd = -1;
+    int tcp_client_fd = -1;
+    if (cfg.tcp_listen != NULL) {
+        struct sockaddr_in tcp_addr;
+        if (parse_listen_spec(cfg.tcp_listen, &tcp_addr) != 0) {
+            fprintf(stderr, "error: invalid --tcp-listen '%s' (expected <port> or <ipv4>:<port>)\n",
+                    cfg.tcp_listen);
+            if (udp_sock >= 0) close(udp_sock);
+            return 2;
+        }
+        tcp_listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (tcp_listen_fd < 0) {
+            fprintf(stderr, "error: tcp socket() failed: %s\n", strerror(errno));
+            if (udp_sock >= 0) close(udp_sock);
+            return 1;
+        }
+        int reuse = 1;
+        (void)setsockopt(tcp_listen_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, (socklen_t)sizeof(reuse));
+        int flags = fcntl(tcp_listen_fd, F_GETFL, 0);
+        if (flags >= 0) {
+            (void)fcntl(tcp_listen_fd, F_SETFL, flags | O_NONBLOCK);
+        }
+        if (bind(tcp_listen_fd, (const struct sockaddr *)&tcp_addr, (socklen_t)sizeof(tcp_addr)) != 0 ||
+            listen(tcp_listen_fd, 4) != 0) {
+            fprintf(stderr, "error: tcp bind/listen() failed: %s\n", strerror(errno));
+            close(tcp_listen_fd);
+            if (udp_sock >= 0) close(udp_sock);
+            return 1;
+        }
+    }
+
     if (cfg.out_dir != NULL) {
         if (ensure_out_dir(cfg.out_dir) != 0) {
             fprintf(stderr, "error: cannot access/create --out-dir '%s': %s\n",
                     cfg.out_dir, strerror(errno));
+            if (tcp_listen_fd >= 0) close(tcp_listen_fd);
             if (udp_sock >= 0) close(udp_sock);
             return 1;
         }
@@ -670,6 +810,7 @@ int main(int argc, char **argv) {
         if (ensure_out_dir(cfg.reassemble_dir) != 0) {
             fprintf(stderr, "error: cannot access/create --reassemble-dir '%s': %s\n",
                     cfg.reassemble_dir, strerror(errno));
+            if (tcp_listen_fd >= 0) close(tcp_listen_fd);
             if (udp_sock >= 0) close(udp_sock);
             return 1;
         }
@@ -680,6 +821,7 @@ int main(int argc, char **argv) {
     memset(&stats, 0, sizeof(stats));
     if (mmio_open_map(cfg.mmio_file, cfg.phys_addr, OFDM_MIN_VERSION,
                       &mmio, &stats.magic_id, &stats.version) != 0) {
+        if (tcp_listen_fd >= 0) close(tcp_listen_fd);
         if (udp_sock >= 0) close(udp_sock);
         return 1;
     }
@@ -695,7 +837,9 @@ int main(int argc, char **argv) {
     memset(&reasm, 0, sizeof(reasm));
 
     while (!g_stop) {
+        maybe_accept_tcp(tcp_listen_fd, &tcp_client_fd);
         int processed = drain_available_slots(&cfg, mmio.mmio32, udp_sock, &udp_addr,
+                                              tcp_listen_fd, &tcp_client_fd,
                                               &reasm, &stats, mmio.is_mmio_file);
         stats.polls++;
 
@@ -712,6 +856,12 @@ int main(int argc, char **argv) {
 
     ofta_reasm_free(&reasm);
     mmio_close_unmap(&mmio);
+    if (tcp_client_fd >= 0) {
+        close(tcp_client_fd);
+    }
+    if (tcp_listen_fd >= 0) {
+        close(tcp_listen_fd);
+    }
     if (udp_sock >= 0) {
         close(udp_sock);
     }

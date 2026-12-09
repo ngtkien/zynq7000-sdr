@@ -11,9 +11,7 @@ Also checks whether upstream thirdparty/open-sdr/openofdm/scripts/decode.py
 is runnable in this environment (Python 2 + wltrace); if not, logs the skip
 explicitly and relies on sim/refdec. Exits non-zero on any mismatch.
 """
-import importlib.util
 import json
-import os
 import shutil
 import subprocess
 import sys

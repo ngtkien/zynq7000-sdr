@@ -18,7 +18,6 @@ import gc
 import json
 import math
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -336,26 +335,10 @@ def _devmem_w(ip, user, env, offset, val, bsh):
     bsh(ip, user, env, f'devmem 0x{BASE_ADDR + offset:08X} 32 0x{val:08X}')
 
 
-def _capture_rx_iio(ip, num_samples=65536, discard=8192):
-    raw = subprocess.check_output(
-        [
-            'iio_readdev',
-            '-u', f'ip:{ip}',
-            '-b', '16384',
-            '-s', str(num_samples),
-            'cf-ad9361-lpc',
-            'voltage0',
-            'voltage1',
-        ]
-    )
-    arr = np.frombuffer(raw, dtype='<i2').reshape(-1, 2)
-    return arr[discard:]
-
-
 def run_live_board(args):
     """Run closed-loop AD9361 internal-loopback RX I/Q calibration on a PlutoSky board."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
-    from board_ssh import bsh, cleanup_askpass, ensure_askpass
+    from board_ssh import bsh, capture_rx_iio, cleanup_askpass, ensure_askpass
     from gnuradio import blocks, gr, iio
 
     env, tmp_ask = ensure_askpass(args.password, args.board_ip, args.user)
@@ -409,7 +392,7 @@ def run_live_board(args):
         tb.start()
         time.sleep(0.45)
 
-        cap_off = _capture_rx_iio(args.board_ip, args.num_samples, args.discard)
+        cap_off = capture_rx_iio(args.board_ip, args.num_samples, args.discard)
         irr_before_db = measure_tone_irr_db(cap_off[:, 0], cap_off[:, 1])
         sol = solve_iq_blind(cap_off[:, 0], cap_off[:, 1])
 
@@ -454,7 +437,7 @@ def run_live_board(args):
             _devmem_w(args.board_ip, args.user, env, CSR_RX_IQ_GAIN_Q, reg_0x48, bsh)
             _devmem_w(args.board_ip, args.user, env, CSR_CTRL, ctrl_iq, bsh)
             time.sleep(0.20)
-            cap_on = _capture_rx_iio(args.board_ip, args.num_samples, args.discard)
+            cap_on = capture_rx_iio(args.board_ip, args.num_samples, args.discard)
             irr_after_db = measure_tone_irr_db(cap_on[:, 0], cap_on[:, 1])
             if irr_after_db >= 65.0:
                 break

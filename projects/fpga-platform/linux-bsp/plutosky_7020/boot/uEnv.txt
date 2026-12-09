@@ -1,0 +1,5 @@
+# PlutoSky 7020 SD card U-Boot override (for vendor or PetaLinux U-Boot)
+# Boots PetaLinux FIT image.ub directly from SD partition 1 (FAT32).
+# Falls back to split uImage + uramdisk.image.gz + devicetree.dtb if needed.
+bootargs=console=ttyPS0,115200 maxcpus=2 earlyprintk clk_ignore_unused uio_pdrv_genirq.of_id=generic-uio root=/dev/ram0 rw
+uenvcmd=if fatload mmc 0 0x10000000 image.ub; then bootm 0x10000000; else fatload mmc 0 0x03000000 uImage && fatload mmc 0 0x02A00000 devicetree.dtb && fatload mmc 0 0x04000000 uramdisk.image.gz && bootm 0x03000000 0x04000000 0x02A00000; fi

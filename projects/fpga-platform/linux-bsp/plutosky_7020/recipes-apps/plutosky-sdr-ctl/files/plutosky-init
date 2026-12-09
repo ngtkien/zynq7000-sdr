@@ -1,0 +1,63 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          plutosky-init
+# Required-Start:    $local_fs $network iiod
+# Required-Stop:
+# Default-Start:     2 3 4 5
+# Default-Stop:
+# Short-Description: Configure PlutoSky 7020 network, FPGA profile, and RF frontend
+### END INIT INFO
+
+set -u
+
+MOUNT_DIR=/media/sd
+ENV_FILE=""
+
+start() {
+    # Mount SD partition 1 read-only if available to read optional plutosky.env
+    if [ -b /dev/mmcblk0p1 ]; then
+        mkdir -p "$MOUNT_DIR"
+        mount -o ro /dev/mmcblk0p1 "$MOUNT_DIR" 2>/dev/null || true
+    fi
+
+    for cand in "$MOUNT_DIR/plutosky.env" /etc/plutosky.env; do
+        if [ -f "$cand" ]; then
+            ENV_FILE="$cand"
+            break
+        fi
+    done
+
+    if [ -n "$ENV_FILE" ]; then
+        # shellcheck disable=SC1090
+        . "$ENV_FILE"
+        if [ -n "${ETH0_IP:-}" ] && ip link show eth0 >/dev/null 2>&1; then
+            ip link set eth0 up 2>/dev/null || true
+            ip addr flush dev eth0 2>/dev/null || true
+            ip addr add "$ETH0_IP" dev eth0 2>/dev/null || true
+        fi
+        if [ -n "${FPGA_PROFILE:-}" ] && [ "${FPGA_PROFILE}" != "none" ]; then
+            /usr/bin/pluto-rf-ctl load-fpga "$FPGA_PROFILE" || true
+        fi
+        RF_ARGS=""
+        [ -n "${RF_LO_HZ:-}" ] && RF_ARGS="$RF_ARGS --freq $RF_LO_HZ"
+        [ -n "${RF_FS_HZ:-}" ] && RF_ARGS="$RF_ARGS --fs $RF_FS_HZ"
+        [ -n "${RF_BW_HZ:-}" ] && RF_ARGS="$RF_ARGS --bw $RF_BW_HZ"
+        [ -n "${RF_RX_GAIN_DB:-}" ] && RF_ARGS="$RF_ARGS --gain-mode manual --rx-gain $RF_RX_GAIN_DB"
+        [ -n "${RF_TX_ATTEN_DB:-}" ] && RF_ARGS="$RF_ARGS --tx-atten $RF_TX_ATTEN_DB"
+        [ -n "${RF_TX_SOURCE:-}" ] && RF_ARGS="$RF_ARGS --tx-source $RF_TX_SOURCE"
+        if [ -n "$RF_ARGS" ]; then
+            # shellcheck disable=SC2086
+            /usr/bin/pluto-rf-ctl rf set $RF_ARGS >/dev/null 2>&1 || true
+        fi
+    fi
+
+    /usr/bin/pluto-rf-ctl status --json >/run/plutosky-status.json 2>/dev/null || true
+    echo "plutosky-init: ready"
+}
+
+case "${1:-start}" in
+    start|restart|reload) start ;;
+    stop) ;;
+    status) /usr/bin/pluto-rf-ctl status ;;
+    *) echo "Usage: $0 {start|stop|restart|status}" >&2; exit 1 ;;
+esac

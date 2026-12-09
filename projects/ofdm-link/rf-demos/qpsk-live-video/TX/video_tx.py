@@ -20,18 +20,14 @@ LIVE_VIDEO_ROOT = os.path.dirname(HERE)
 if LIVE_VIDEO_ROOT not in sys.path:
     sys.path.insert(0, LIVE_VIDEO_ROOT)
 
-from qpsk_video_common import DEFAULT_ANDROID_BIND, DEFAULT_ANDROID_PORT  # noqa: E402
+from qpsk_video_common import (  # noqa: E402
+    DEFAULT_ANDROID_BIND,
+    DEFAULT_ANDROID_PORT,
+    clear_qt_layout,
+    set_state_badge,
+)
 import stage_monitor  # noqa: E402
 import video_source_block as epy_block_1  # noqa: E402
-
-
-def _clear_layout(layout):
-    while layout.count():
-        item = layout.takeAt(0)
-        w = item.widget()
-        if w is not None:
-            w.setParent(None)
-            w.deleteLater()
 
 
 class TxFlowgraph(gr.top_block):
@@ -345,22 +341,12 @@ class LiveVideoTxWindow(QtWidgets.QWidget):
         self.monitor_tabs.addTab(self.fpga_tab, 'Stage E: PlutoSky FPGA & AD9361 TX')
 
     def _set_badge(self, text, state='idle'):
-        styles = {
-            'running': ('#0f2d22', '#22c55e', '#d1fae5'),
-            'done': ('#1e3a5f', '#38bdf8', '#e0f2fe'),
-            'stopped': ('#1e293b', '#64748b', '#cbd5e1'),
-        }
-        bg, border, fg = styles.get(state, styles['stopped'])
-        self._state_badge.setText(text)
-        self._state_badge.setStyleSheet(
-            f'background:{bg}; color:{fg}; border:1px solid {border}; '
-            f'border-radius:5px; padding:4px 8px; font-family:monospace; font-weight:700; font-size:11px;'
-        )
+        set_state_badge(self._state_badge, text, state)
 
     def _cleanup_flowgraph(self):
         if self._fg is not None:
-            _clear_layout(self._player_slot)
-            _clear_layout(self._stage_d_plots_grid)
+            clear_qt_layout(self._player_slot)
+            clear_qt_layout(self._stage_d_plots_grid)
             self.epy_block_1 = None
             self._fg = None
             QtWidgets.QApplication.processEvents()

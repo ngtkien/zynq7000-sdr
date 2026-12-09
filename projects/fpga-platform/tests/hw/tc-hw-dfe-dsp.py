@@ -12,7 +12,6 @@ import argparse
 import gc
 import json
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -21,7 +20,7 @@ import numpy as np
 from gnuradio import blocks, gr, iio
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
-from board_ssh import bsh, cleanup_askpass, ensure_askpass
+from board_ssh import bsh, capture_rx_iio, cleanup_askpass, ensure_askpass
 
 BASE = 0x43C00000
 
@@ -34,23 +33,6 @@ def devmem_r(ip, user, env, offset):
 def devmem_w(ip, user, env, offset, val):
     """Write a 32-bit CSR register at BASE + offset."""
     bsh(ip, user, env, f'devmem 0x{BASE + offset:08X} 32 0x{val:08X}')
-
-
-def capture_rx(ip, num_samples=65536, discard=8192):
-    """Capture 12-bit sign-extended int16 I/Q samples via iio_readdev."""
-    raw = subprocess.check_output(
-        [
-            'iio_readdev',
-            '-u', f'ip:{ip}',
-            '-b', '16384',
-            '-s', str(num_samples),
-            'cf-ad9361-lpc',
-            'voltage0',
-            'voltage1',
-        ]
-    )
-    arr = np.frombuffer(raw, dtype='<i2').reshape(-1, 2)
-    return arr[discard:]
 
 
 def s16(val):
@@ -123,7 +105,7 @@ def run_test(ip, user, password, sample_rate, freq_hz, dc_i, dc_q, clip_thresh_1
         # 1) Bypass baseline
         devmem_w(ip, user, env, 0x18, 0x1)
         time.sleep(0.15)
-        rx_byp = capture_rx(ip)
+        rx_byp = capture_rx_iio(ip, discard=8192)
         rx_peak_byp = devmem_r(ip, user, env, 0x20)
         bypass_res = {
             'ctrl': '0x00000083',
@@ -140,7 +122,7 @@ def run_test(ip, user, password, sample_rate, freq_hz, dc_i, dc_q, clip_thresh_1
         time.sleep(0.45)
         devmem_w(ip, user, env, 0x18, 0x1)
         time.sleep(0.15)
-        rx_dc = capture_rx(ip)
+        rx_dc = capture_rx_iio(ip, discard=8192)
         dc_est_raw = devmem_r(ip, user, env, 0x30)
         rx_pwr_byp_on = devmem_r(ip, user, env, 0x3C)
         dc_est_i = s16(dc_est_raw & 0xFFFF)
@@ -161,7 +143,7 @@ def run_test(ip, user, password, sample_rate, freq_hz, dc_i, dc_q, clip_thresh_1
         time.sleep(0.20)
         devmem_w(ip, user, env, 0x18, 0x1)
         time.sleep(0.15)
-        rx_clip = capture_rx(ip)
+        rx_clip = capture_rx_iio(ip, discard=8192)
         tx_clip_cnt = devmem_r(ip, user, env, 0x2C)
         tx_peak_raw = devmem_r(ip, user, env, 0x28)
         tx_z = iq12_i.astype(np.float64) + 1j * iq12_q.astype(np.float64)
@@ -185,7 +167,7 @@ def run_test(ip, user, password, sample_rate, freq_hz, dc_i, dc_q, clip_thresh_1
         time.sleep(0.20)
         devmem_w(ip, user, env, 0x18, 0x1)
         time.sleep(0.15)
-        rx_cfr = capture_rx(ip)
+        rx_cfr = capture_rx_iio(ip, discard=8192)
         cfr_mag = np.hypot(rx_cfr[:, 0].astype(np.float64), rx_cfr[:, 1].astype(np.float64))
         cfr_clip_cnt = devmem_r(ip, user, env, 0x2C)
         tx_pwr_cfr = devmem_r(ip, user, env, 0x40)
@@ -203,11 +185,11 @@ def run_test(ip, user, password, sample_rate, freq_hz, dc_i, dc_q, clip_thresh_1
         devmem_w(ip, user, env, 0x4C, 0x00000100)
         devmem_w(ip, user, env, 0x0C, 0x00000C81)
         time.sleep(0.15)
-        rx_muted = capture_rx(ip)
+        rx_muted = capture_rx_iio(ip, discard=8192)
         muted_max = int(np.max(np.abs(rx_muted)))
         devmem_w(ip, user, env, 0x0C, 0x00000481)
         time.sleep(0.15)
-        rx_unmuted = capture_rx(ip)
+        rx_unmuted = capture_rx_iio(ip, discard=8192)
         unmuted_max = int(np.max(np.abs(rx_unmuted)))
         ramp_res = {
             'muted_max_abs': muted_max,
@@ -242,7 +224,7 @@ def run_test(ip, user, password, sample_rate, freq_hz, dc_i, dc_q, clip_thresh_1
         def measure_irr(ctrl_val):
             devmem_w(ip, user, env, 0x0C, ctrl_val)
             time.sleep(0.15)
-            cap = capture_rx(ip)[:4096]
+            cap = capture_rx_iio(ip, discard=8192)[:4096]
             z = cap[:, 0].astype(np.float64) + 1j * cap[:, 1].astype(np.float64)
             sp = np.abs(np.fft.fft(z * np.hanning(len(z)))) ** 2
             p_sig = float(np.max(sp[1:len(z) // 2]))

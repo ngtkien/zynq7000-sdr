@@ -1,15 +1,18 @@
 #ifndef OFDM_STANDALONE_COMMON_H
 #define OFDM_STANDALONE_COMMON_H
 
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <netinet/in.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
@@ -27,6 +30,10 @@
 #define OFDM_SFO_MIN_VERSION       0x00040202U
 #define OFDM_TX_MIN_VERSION        0x00050002U
 
+#define OFDM_PROFILE_DFE           0x01U
+#define OFDM_PROFILE_SISO          0x02U
+#define OFDM_PROFILE_MIMO          0x03U
+
 #define REG_MAGIC_ID               0x00U
 #define REG_VERSION                0x04U
 #define REG_OFDM_LSIG_CNT          0x74U
@@ -38,6 +45,9 @@
 #define REG_OFDM_TX_CTRL           0x90U
 #define REG_OFDM_TX_LEN            0x94U
 #define REG_OFDM_TX_STATUS         0x98U
+#define REG_OFDM_MIMO_CTRL         0xA0U
+#define REG_OFDM_RX1_PWR           0xA4U
+#define REG_OFDM_MIMO_SNR          0xA8U
 #define REG_PKT_MAILBOX_BASE       0x800U
 
 #define PSDU_MIN_BYTES             4U
@@ -133,6 +143,43 @@ static inline int parse_u64(const char *s, int base, uint64_t *out) {
         return -1;
     }
     *out = (uint64_t)v;
+    return 0;
+}
+
+static inline int parse_listen_spec(const char *spec, struct sockaddr_in *addr_out) {
+    memset(addr_out, 0, sizeof(*addr_out));
+    addr_out->sin_family = AF_INET;
+
+    const char *colon = strrchr(spec, ':');
+    if (colon == NULL) {
+        uint64_t port = 0;
+        if (parse_u64(spec, 10, &port) != 0 || port == 0ULL || port > 65535ULL) {
+            return -1;
+        }
+        addr_out->sin_addr.s_addr = htonl(INADDR_ANY);
+        addr_out->sin_port = htons((uint16_t)port);
+        return 0;
+    }
+
+    if (colon == spec || colon[1] == '\0') {
+        return -1;
+    }
+    size_t ip_len = (size_t)(colon - spec);
+    if (ip_len >= INET_ADDRSTRLEN) {
+        return -1;
+    }
+    char ip_buf[INET_ADDRSTRLEN];
+    memcpy(ip_buf, spec, ip_len);
+    ip_buf[ip_len] = '\0';
+
+    uint64_t port = 0;
+    if (parse_u64(colon + 1, 10, &port) != 0 || port == 0ULL || port > 65535ULL) {
+        return -1;
+    }
+    if (inet_pton(AF_INET, ip_buf, &addr_out->sin_addr) != 1) {
+        return -1;
+    }
+    addr_out->sin_port = htons((uint16_t)port);
     return 0;
 }
 

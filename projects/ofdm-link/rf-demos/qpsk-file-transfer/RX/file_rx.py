@@ -13,7 +13,6 @@ from gnuradio import qtgui
 from PyQt5 import QtCore
 from gnuradio import blocks
 from gnuradio import digital
-from gnuradio import eng_notation
 from gnuradio import gr
 from gnuradio.filter import firdes
 from gnuradio.fft import window
@@ -22,7 +21,6 @@ import sys
 import signal
 from PyQt5 import Qt
 from argparse import ArgumentParser
-from gnuradio.eng_arg import eng_float, intx
 from gnuradio import iio
 import file_deframer_block as epy_block_0  # embedded python block
 import sip

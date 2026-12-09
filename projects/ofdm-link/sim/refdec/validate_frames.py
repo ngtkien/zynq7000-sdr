@@ -13,48 +13,7 @@ import numpy as np, cmath
 
 from phy_blocks import (SUBCARRIERS, FFT_MAPPING, LTS_REF, PILOT_SUBCARRIERS,
                        POLARITY, RATE_PARAMETERS, RATE_BITS,
-                       deinterleave, depunc_viterbi, descramble, demodulate, load)
-
-lts_freq = np.zeros(64, dtype=complex)
-for c in SUBCARRIERS:
-    lts_freq[FFT_MAPPING[c]] = LTS_REF[c]
-lts_time = np.fft.ifft(lts_freq)
-
-def find_packets(iq, stride=1):
-    # Upcast to complex128 so float32 inputs do not suffer cumsum cancellation.
-    iq = np.asarray(iq, dtype=np.complex128)
-    n = len(iq)
-    if n < 128:
-        return []
-    nl = np.linalg.norm(lts_time)
-    if stride == 1:
-        xc_raw = np.correlate(iq, lts_time, mode='valid')
-        ep = np.concatenate(([0.0], np.cumsum(np.abs(iq) ** 2, dtype=np.float64)))
-        seg_pow = np.maximum(ep[64:n + 1] - ep[:n - 63], 0.0)
-        cc = np.abs(xc_raw) / (np.sqrt(seg_pow) * nl + 1e-12)
-        starts = []
-        for k in range(1, len(cc) - 65):
-            if cc[k] > 0.5 and cc[k] >= cc[k - 1] and cc[k] >= cc[k + 1] and cc[k + 64] > 0.5:
-                st = k - 32 - 160
-                if st >= 0:
-                    starts.append((st, float((cc[k] + cc[k + 64]) / 2.0)))
-        return sorted(starts, key=lambda x: -x[1])
-    idxs = list(range(0, n - 64, stride))
-    cc = np.zeros(len(idxs))
-    for k, i in enumerate(idxs):
-        seg = iq[i:i + 64]
-        cc[k] = abs(np.sum(seg * np.conj(lts_time))) / (np.linalg.norm(seg) * nl + 1e-12)
-    peaks = []
-    for k in range(1, len(cc) - 1):
-        if cc[k] > 0.5 and cc[k] >= cc[k - 1] and cc[k] >= cc[k + 1]:
-            peaks.append((idxs[k], cc[k]))
-    starts = []
-    for i, (p1, v1) in enumerate(peaks):
-        for p2, v2 in peaks[i + 1:]:
-            if abs((p2 - p1) - 64) <= stride:
-                starts.append((p1 - 32 - 160, (v1 + v2) / 2))
-                break
-    return sorted([s for s in starts if s[0] >= 0], key=lambda x: -x[1])
+                       deinterleave, depunc_viterbi, descramble, demodulate, find_packets, load)
 
 def open_packet(iq, start):
     samples = iq[start:]

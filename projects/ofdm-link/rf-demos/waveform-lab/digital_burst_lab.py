@@ -11,7 +11,6 @@ OFFSET_HZ = wl.OFFSET_HZ
 SYM_RATE = 64000
 SPS_TX = FS // SYM_RATE
 DOWN = 4
-FS_D = FS // DOWN
 SPS_RX = SPS_TX // DOWN
 BETA = 0.35
 SPAN = 10
@@ -44,11 +43,6 @@ def rrc_taps(beta=BETA, span=SPAN, sps=SPS_RX):
 
 def rrc_taps_tx():
     return rrc_taps(BETA, SPAN, SPS_TX)
-
-
-def gray16_axis(bits2):
-    vals = {-3: 0b00, -1: 0b01, 1: 0b11, 3: 0b10}
-    return vals[bits2]
 
 
 def map_bits(bits, modulation):

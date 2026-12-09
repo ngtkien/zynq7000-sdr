@@ -62,7 +62,6 @@ __pycache__/
 !projects/samples/sample.mp4
 uImage
 *.log
-__pycache__/
 # Vendor copyrighted documents — reference upstream repo instead of committing
 projects/*/refs/**/*.pdf
 
@@ -75,6 +74,3 @@ projects/*/refs/**/*.pdf
 /projects/ofdm-link/rf-demos/ofdm-ota/*.so
 
 projects/ofdm-link/results/*
-projects/ofdm-link/results/waveform-lab-2026-11-27/*
-projects/ofdm-link/results/**/rf-spectrogram.png
-results/**/*.mp4

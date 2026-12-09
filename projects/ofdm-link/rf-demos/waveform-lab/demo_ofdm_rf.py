@@ -2,11 +2,8 @@
 import argparse
 import json
 import subprocess
-import sys
 from pathlib import Path
 
-import digital_burst_lab as db  # noqa: F401 - ensures local package import path is explicit
-import waveform_lab as wl
 from demo_analog_fsk import RESULTS, plot_rf_spectrogram, run_capture
 
 HERE = Path(__file__).resolve().parent

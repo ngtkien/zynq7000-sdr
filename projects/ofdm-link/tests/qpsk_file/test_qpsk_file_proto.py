@@ -3,7 +3,6 @@
 import json
 import os
 import random
-import struct
 import sys
 import tempfile
 import unittest

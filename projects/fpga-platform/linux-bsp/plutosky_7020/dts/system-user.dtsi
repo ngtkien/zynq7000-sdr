@@ -1,0 +1,18 @@
+/*
+ * PlutoSky 7020 post-include overrides appended at the end of system-top.dts.
+ * Keeps canonical Linux aliases stable even when PetaLinux system-conf.dtsi
+ * is regenerated from the Vivado XSA.
+ */
+/ {
+	aliases {
+		ethernet0 = &gem0;
+		mmc0 = &sdhci0;
+		serial0 = &uart1;
+		spi0 = &spi0;
+		spi1 = &qspi;
+	};
+};
+
+&sdhci0 {
+	disable-wp;
+};

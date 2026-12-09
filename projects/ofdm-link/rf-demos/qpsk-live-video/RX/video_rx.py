@@ -22,6 +22,7 @@ LIVE_VIDEO_ROOT = os.path.dirname(HERE)
 if LIVE_VIDEO_ROOT not in sys.path:
     sys.path.insert(0, LIVE_VIDEO_ROOT)
 
+from qpsk_video_common import clear_qt_layout, set_state_badge  # noqa: E402
 import stage_monitor  # noqa: E402
 import video_receiver_block as epy_block_0  # noqa: E402
 
@@ -32,15 +33,6 @@ def _default_rx_uri():
     if os.environ.get('RX_IP'):
         return f"ip:{os.environ['RX_IP']}"
     return 'ip:192.168.5.200'
-
-
-def _clear_layout(layout):
-    while layout.count():
-        item = layout.takeAt(0)
-        w = item.widget()
-        if w is not None:
-            w.setParent(None)
-            w.deleteLater()
 
 
 def snipfcn_reduce_video_buffering(self):
@@ -573,22 +565,13 @@ class LiveVideoRxWindow(Qt.QWidget):
             self.top_grid_layout.setColumnStretch(c, 1)
 
     def _set_badge(self, text, state='stopped'):
-        styles = {
-            'running': ('#0f2d22', '#22c55e', '#d1fae5'),
-            'stopped': ('#1e293b', '#64748b', '#cbd5e1'),
-        }
-        bg, border, fg = styles.get(state, styles['stopped'])
-        self._state_badge.setText(text)
-        self._state_badge.setStyleSheet(
-            f'background:{bg}; color:{fg}; border:1px solid {border}; '
-            f'border-radius:5px; padding:4px 8px; font-family:monospace; font-weight:700; font-size:11px;'
-        )
+        set_state_badge(self._state_badge, text, state)
 
     def _cleanup_flowgraph(self):
         if self._fg is not None:
-            _clear_layout(self._player_slot)
-            _clear_layout(self.monitor_tabs_grid_layout_1)
-            _clear_layout(self.monitor_tabs_grid_layout_2)
+            clear_qt_layout(self._player_slot)
+            clear_qt_layout(self.monitor_tabs_grid_layout_1)
+            clear_qt_layout(self.monitor_tabs_grid_layout_2)
             self.epy_block_0 = None
             self._fg = None
             self.flowgraph_started.clear()

@@ -63,6 +63,11 @@ python3 "$OTA_DIR/ofdm_file_transfer.py" \
 
 echo "== [3/3] 720p MJPEG live video (${VIDEO_RATE} Mbps OFDM @ ${VIDEO_SAMPLE_RATE} Hz, ${VIDEO_FREQ} Hz RF) =="
 if [[ "$GUI_MODE" == "1" ]]; then
+  if [[ -f "$ROOT/scripts/lib/linux-gui-env.sh" ]]; then
+    # shellcheck source=lib/linux-gui-env.sh
+    source "$ROOT/scripts/lib/linux-gui-env.sh"
+    ofdm_detect_linux_gui
+  fi
   exec python3 "$OTA_DIR/ofdm_live_video.py" \
     --role both \
     --tx-ip "$TX_IP" \

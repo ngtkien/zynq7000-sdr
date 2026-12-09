@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Offline unit and waveform cross-check tests for ofdm_mimo_host."""
-import ctypes.util
 import math
 import subprocess
 import sys

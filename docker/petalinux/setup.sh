@@ -38,7 +38,14 @@ info() { echo "petalinux-docker: $*"; }
 need() { command -v "$1" >/dev/null 2>&1 || die "missing command: $1"; }
 
 find_installer() {
-  ls "$INSTALLER_DIR"/petalinux-v2022.2*installer*.run 2>/dev/null | head -1
+  local cand
+  cand=$(ls "$INSTALLER_DIR"/petalinux-v2022.2*installer*.run 2>/dev/null | head -1 || true)
+  if [[ -z "$cand" ]]; then
+    cand=$(ls "$HOME"/work/xilinx/petalinux-v2022.2*installer*.run 2>/dev/null | head -1 || true)
+  fi
+  if [[ -n "$cand" ]]; then
+    readlink -f "$cand"
+  fi
 }
 
 cmd_build() {
@@ -52,7 +59,7 @@ cmd_build() {
 cmd_install() {
   local installer
   installer=$(find_installer)
-  [[ -n "$installer" ]] || die "download the PetaLinux 2022.2 installer from AMD and place it in $INSTALLER_DIR (see header of this script)"
+  [[ -n "$installer" && -f "$installer" ]] || die "download the PetaLinux 2022.2 installer from AMD and place it in $INSTALLER_DIR (see header of this script)"
   cmd_start_if_needed
   docker exec -u petalinux "$CONTAINER" true 2>/dev/null || die "container not running"
   if docker exec -u petalinux "$CONTAINER" test -f "$PLNX_DIR/settings.sh"; then
@@ -60,13 +67,15 @@ cmd_install() {
   else
     local base
     base=$(basename "$installer")
-    info "copying installer into container"
-    docker cp "$installer" "$CONTAINER:/home/petalinux/$base"
+    info "copying resolved installer ($installer) into container /tmp/$base"
+    docker exec -u root "$CONTAINER" rm -f "/home/petalinux/$base" "/tmp/$base"
+    docker cp "$installer" "$CONTAINER:/tmp/$base"
+    docker exec -u root "$CONTAINER" chown petalinux:petalinux "/tmp/$base"
     info "running installer (accepting licenses automatically, takes a few minutes)"
     docker exec -u petalinux "$CONTAINER" bash -c \
-      "cd /home/petalinux && yes | bash '/home/petalinux/$base' -d '$PLNX_DIR' >/tmp/plnx-install.log 2>&1"
-    docker exec -u petalinux "$CONTAINER" bash -c "tail -5 /tmp/plnx-install.log"
-    docker exec -u petalinux "$CONTAINER" rm -f "/home/petalinux/$base"
+      "cd /tmp && chmod +x '/tmp/$base' && yes | '/tmp/$base' -d '$PLNX_DIR' >/tmp/plnx-install.log 2>&1"
+    docker exec -u petalinux "$CONTAINER" bash -c "tail -8 /tmp/plnx-install.log"
+    docker exec -u root "$CONTAINER" rm -f "/tmp/$base"
     docker exec -u petalinux "$CONTAINER" test -f "$PLNX_DIR/settings.sh" \
       || die "install finished but $PLNX_DIR/settings.sh missing — check /tmp/plnx-install.log in the container"
   fi

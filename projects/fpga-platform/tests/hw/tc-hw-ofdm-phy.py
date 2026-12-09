@@ -16,7 +16,6 @@ import cmath
 import gc
 import json
 import os
-import subprocess
 import sys
 import time
 import zlib
@@ -26,7 +25,7 @@ import numpy as np
 from gnuradio import blocks, gr, iio
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
-from board_ssh import bsh, cleanup_askpass, ensure_askpass
+from board_ssh import bsh, capture_rx_iio, cleanup_askpass, ensure_askpass
 
 BASE = 0x43C00000
 EXPECTED_MAGIC = 0x44464531
@@ -439,21 +438,6 @@ def stop_cyclic_tx(tb):
     gc.collect()
 
 
-def capture_rx(ip, num_samples=32768):
-    raw = subprocess.check_output(
-        [
-            'iio_readdev',
-            '-u', f'ip:{ip}',
-            '-b', '16384',
-            '-s', str(num_samples),
-            'cf-ad9361-lpc',
-            'voltage0',
-            'voltage1',
-        ]
-    )
-    return np.frombuffer(raw, dtype='<i2').reshape(-1, 2)
-
-
 def run_test(ip, user, password, sample_rate, freq_hz, expected_version=None):
     """Execute live hardware verification on PlutoSky ofdm_phy."""
     env, tmp_ask = ensure_askpass(password, ip, user)
@@ -526,7 +510,7 @@ def run_test(ip, user, password, sample_rate, freq_hz, expected_version=None):
         time.sleep(0.25)
         devmem_w(ip, user, env, 0x18, 0x00000001)
         time.sleep(0.25)
-        rx_dma = capture_rx(ip, num_samples=32768)
+        rx_dma = capture_rx_iio(ip, num_samples=32768, discard=0)
         pkt_rx_cnt = devmem_r(ip, user, env, 0x34)
         pkt_stf_cnt = devmem_r(ip, user, env, 0x60)
         pkt_lts_cnt = devmem_r(ip, user, env, 0x64)

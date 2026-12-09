@@ -218,43 +218,6 @@ static int run_bench_mode(const tx_cfg_t *cfg,
     return 0;
 }
 
-static int parse_udp_listen_spec(const char *spec, struct sockaddr_in *addr_out) {
-    memset(addr_out, 0, sizeof(*addr_out));
-    addr_out->sin_family = AF_INET;
-
-    const char *colon = strrchr(spec, ':');
-    if (colon == NULL) {
-        uint64_t port = 0;
-        if (parse_u64(spec, 10, &port) != 0 || port == 0ULL || port > 65535ULL) {
-            return -1;
-        }
-        addr_out->sin_addr.s_addr = htonl(INADDR_ANY);
-        addr_out->sin_port = htons((uint16_t)port);
-        return 0;
-    }
-
-    if (colon == spec || colon[1] == '\0') {
-        return -1;
-    }
-    size_t ip_len = (size_t)(colon - spec);
-    if (ip_len >= INET_ADDRSTRLEN) {
-        return -1;
-    }
-    char ip_buf[INET_ADDRSTRLEN];
-    memcpy(ip_buf, spec, ip_len);
-    ip_buf[ip_len] = '\0';
-
-    uint64_t port = 0;
-    if (parse_u64(colon + 1, 10, &port) != 0 || port == 0ULL || port > 65535ULL) {
-        return -1;
-    }
-    if (inet_pton(AF_INET, ip_buf, &addr_out->sin_addr) != 1) {
-        return -1;
-    }
-    addr_out->sin_port = htons((uint16_t)port);
-    return 0;
-}
-
 static int run_udp_mode(const tx_cfg_t *cfg,
                         volatile uint32_t *mmio32,
                         int is_mmio_file,
@@ -652,7 +615,7 @@ int main(int argc, char **argv) {
     int udp_sock = -1;
     if (cfg.mode == TX_MODE_UDP) {
         struct sockaddr_in listen_addr;
-        if (parse_udp_listen_spec(cfg.udp_listen, &listen_addr) != 0) {
+        if (parse_listen_spec(cfg.udp_listen, &listen_addr) != 0) {
             fprintf(stderr, "error: invalid --udp-listen '%s' (expected <port> or <ipv4>:<port>)\n",
                     cfg.udp_listen);
             return 2;
@@ -664,6 +627,8 @@ int main(int argc, char **argv) {
         }
         int reuse = 1;
         (void)setsockopt(udp_sock, SOL_SOCKET, SO_REUSEADDR, &reuse, (socklen_t)sizeof(reuse));
+        int rcvbuf = 1048576;
+        (void)setsockopt(udp_sock, SOL_SOCKET, SO_RCVBUF, &rcvbuf, (socklen_t)sizeof(rcvbuf));
         if (bind(udp_sock, (const struct sockaddr *)&listen_addr, (socklen_t)sizeof(listen_addr)) != 0) {
             fprintf(stderr, "error: bind() failed: %s\n", strerror(errno));
             close(udp_sock);
@@ -676,6 +641,16 @@ int main(int argc, char **argv) {
     memset(&stats, 0, sizeof(stats));
     if (mmio_open_map(cfg.mmio_file, cfg.phys_addr, OFDM_TX_MIN_VERSION,
                       &mmio, &stats.magic_id, &stats.version) != 0) {
+        if (udp_sock >= 0) {
+            close(udp_sock);
+        }
+        return 1;
+    }
+    if ((stats.version & 0xFFU) != OFDM_PROFILE_SISO) {
+        fprintf(stderr,
+                "error: hardware TX requires SISO TRX profile 0x%02X (got VERSION 0x%08" PRIX32 ")\n",
+                OFDM_PROFILE_SISO, stats.version);
+        mmio_close_unmap(&mmio);
         if (udp_sock >= 0) {
             close(udp_sock);
         }

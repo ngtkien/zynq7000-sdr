@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Offline unit, security, threading, and PHY cross-check tests for ofdm-ota."""
-import ctypes.util
 import io
 import os
 import re
@@ -35,6 +34,7 @@ if str(REFDEC_DIR) not in sys.path:
 import iio_burst_link as link
 import ofdm_file_transfer as ftx
 import ofdm_live_video as vid
+import ofdm_long_range_video as lrvid
 import ofdm_phy_host as phy
 import validate_frames as vf
 
@@ -71,6 +71,7 @@ class TestLazyLoadingAndCacheSecurity(unittest.TestCase):
                 'iio_burst_link.py',
                 'ofdm_file_transfer.py',
                 'ofdm_live_video.py',
+                'ofdm_long_range_video.py',
                 'record_ofdm_gui_demo.py',
             ):
                 preload = (
@@ -161,7 +162,7 @@ class TestBoardRolesAndScripts(unittest.TestCase):
 
     def test_wrapper_scripts_source_bench_env_and_have_no_hardcoded_ips(self):
         scripts = sorted(SCRIPTS_DIR.glob('run-ofdm-ota-*.sh'))
-        self.assertEqual(len(scripts), 5)
+        self.assertEqual(len(scripts), 4)
         for sc in scripts:
             text = sc.read_text()
             self.assertIn('bench-env.sh', text, f'{sc.name} does not source bench-env.sh')
@@ -809,8 +810,8 @@ class TestPhyCrossCheck(unittest.TestCase):
 
     def test_openofdm_golden_captures_if_available(self):
         cap_dir = REPO_ROOT / 'thirdparty' / 'open-sdr' / 'openofdm' / 'testing_inputs' / 'conducted'
-        if not cap_dir.is_dir():
-            cap_dir = Path('/home/kienngo/work/wifi/zynq7000-sdr/thirdparty/open-sdr/openofdm/testing_inputs/conducted')
+        if not cap_dir.is_dir() and os.environ.get('OPENOFDM_CONDUCTED_DIR'):
+            cap_dir = Path(os.environ['OPENOFDM_CONDUCTED_DIR'])
         if not cap_dir.is_dir():
             self.skipTest('openofdm conducted captures not present')
 
@@ -835,6 +836,446 @@ class TestPhyCrossCheck(unittest.TestCase):
                     matched = c_r
                     break
             self.assertIsNotNone(matched, f'No matching golden frame decoded by C codec for {path.name}')
+
+
+def _start_olrv_udp_tcp_bridge(srv, udp, stop_ev) -> threading.Thread:
+    """Bridge local UDP packets into length+CRC32-framed OLRV TCP stream."""
+    def _bridge():
+        srv.settimeout(0.2)
+        conn = None
+        while not stop_ev.is_set() and conn is None:
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+        if conn is None:
+            return
+        with conn:
+            while not stop_ev.is_set():
+                try:
+                    pkt, _ = udp.recvfrom(4096)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                psdu = pkt + (zlib.crc32(pkt) & 0xFFFFFFFF).to_bytes(4, 'little')
+                try:
+                    conn.sendall(len(psdu).to_bytes(2, 'big') + psdu)
+                except OSError:
+                    break
+
+    t = threading.Thread(target=_bridge, daemon=True)
+    t.start()
+    return t
+
+
+class TestLongRangeVideo(unittest.TestCase):
+    def test_olrv_gf256_recovery_and_null_trim(self):
+        # 7 TS packets (1,316 B) fit into k=6, m=3 with trailing null TS padding
+        ts_payload = b''.join(
+            bytes([0x47, 0x01, 0x00, 0x10 | (i & 0xF)]) + bytes([(i * 17 + j) & 0xFF for j in range(184)])
+            for i in range(7)
+        )
+        pkts = lrvid.packetize_ts_block(ts_payload, session_id=42, block_seq=0, k_chunks=6, m_parity=3)
+        self.assertEqual(len(pkts), 9)
+        for p in pkts:
+            self.assertEqual(len(p), lrvid.OLRV_PAYLOAD_BYTES)
+
+        # Drop 3 systematic data chunks (indices 0, 2, 5) and test 1152B PSDU input (with 4B FCS)
+        reasm = lrvid.OlrvBlockAssembler()
+        rec_ts = None
+        for idx, p in enumerate(pkts):
+            if idx in (0, 2, 5):
+                continue
+            psdu = p + (zlib.crc32(p) & 0xFFFFFFFF).to_bytes(4, 'little')
+            out = reasm.feed(psdu)
+            if out is not None:
+                _, rec_ts = out
+                break
+
+        self.assertEqual(rec_ts, ts_payload)
+        self.assertEqual(reasm.blocks_ok, 1)
+        self.assertEqual(reasm.blocks_fec_recovered, 1)
+        self.assertEqual(reasm.fec_chunks_recovered, 3)
+
+        snap = reasm.get_stage_snapshot()
+        self.assertIsNotNone(snap['last_hdr'])
+        self.assertEqual(snap['last_hdr']['block_seq'], 0)
+        self.assertEqual(snap['last_grid']['status'], 'FEC_REC')
+        self.assertEqual(snap['last_grid']['recovered_indices'], [0, 2, 5])
+        self.assertEqual(len(snap['recent_blocks']), 1)
+        self.assertEqual(snap['recent_blocks'][0]['status'], 'FEC_REC')
+
+        m5 = lrvid.compute_link_metrics(12, 5_000_000)
+        self.assertEqual(m5['effective_phy_mbps'], 3.0)
+        self.assertAlmostEqual(m5['bw_sensitivity_gain_db'], 6.02, places=1)
+        m25 = lrvid.compute_link_metrics(12, 2_500_000)
+        self.assertEqual(m25['effective_phy_mbps'], 1.5)
+        self.assertAlmostEqual(m25['bw_sensitivity_gain_db'], 9.03, places=1)
+
+    def test_loopback_udp_to_tcp_h264_and_h265_decode(self):
+        if not shutil.which('ffmpeg'):
+            self.skipTest('ffmpeg required for H.264/H.265 loopback test')
+
+        for codec in ('h264', 'h265'):
+            with self.subTest(codec=codec):
+                stop_ev = threading.Event()
+                srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                srv.bind(('127.0.0.1', 0))
+                srv.listen(1)
+                tcp_port = srv.getsockname()[1]
+
+                udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                udp.bind(('127.0.0.1', 0))
+                udp_port = udp.getsockname()[1]
+                udp.settimeout(0.1)
+
+                t = _start_olrv_udp_tcp_bridge(srv, udp, stop_ev)
+                try:
+                    with tempfile.TemporaryDirectory() as tmpdir:
+                        td = Path(tmpdir)
+                        out_json = td / f'{codec}.json'
+                        out_png = td / f'{codec}.png'
+                        eng = lrvid.LongRangeVideoEngine(
+                            codec=codec,
+                            sample_rate=5_000_000,
+                            rate_mbps=12,
+                            tx_udp_port=udp_port,
+                            rx_tcp_port=tcp_port,
+                            tx_host='127.0.0.1',
+                            rx_tcp_host='127.0.0.1',
+                            hw_setup=False,
+                            bitrate_kbps=450,
+                        )
+                        try:
+                            eng.start()
+                            time.sleep(3.2)
+                        finally:
+                            eng.stop()
+                        self.assertTrue(eng.decoder.save_last_png(out_png))
+                        m = eng.snapshot_metrics()
+                        out_json.write_text(__import__('json').dumps(m))
+                        self.assertGreaterEqual(m['rx_frames_decoded'], 8)
+                        self.assertGreaterEqual(m['fec']['blocks_ok'], 1)
+                        with Image.open(out_png) as im:
+                            self.assertEqual(im.size, (1280, 720))
+                finally:
+                    stop_ev.set()
+                    udp.close()
+                    srv.close()
+                    t.join(timeout=2.0)
+
+    def test_split_roles_ansi_render_and_mp4_remux(self):
+        if not shutil.which('ffmpeg'):
+            self.skipTest('ffmpeg required for split-role MP4 test')
+
+        rgb_test = bytes([(i % 256) for i in range(64 * 32 * 3)])
+        art = lrvid.render_ansi_halfblock_frame(rgb_test, 64, 32, cols=16, rows=8)
+        self.assertIn('\x1b[38;2;', art)
+        self.assertIn(';48;2;', art)
+        self.assertIn('▀', art)
+        self.assertEqual(len(art.splitlines()), 8)
+
+        stop_ev = threading.Event()
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(('127.0.0.1', 0))
+        srv.listen(1)
+        tcp_port = srv.getsockname()[1]
+
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp.bind(('127.0.0.1', 0))
+        udp_port = udp.getsockname()[1]
+        udp.settimeout(0.1)
+
+        t = _start_olrv_udp_tcp_bridge(srv, udp, stop_ev)
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                td = Path(tmpdir)
+                out_mp4 = td / 'split_rx.mp4'
+                rx_eng = lrvid.LongRangeVideoEngine(
+                    role='rx',
+                    rx_tcp_port=tcp_port,
+                    rx_tcp_host='127.0.0.1',
+                    hw_setup=False,
+                    out_mp4=str(out_mp4),
+                )
+                tx_eng = lrvid.LongRangeVideoEngine(
+                    role='tx',
+                    codec='h264',
+                    sample_rate=5_000_000,
+                    rate_mbps=12,
+                    tx_udp_port=udp_port,
+                    tx_host='127.0.0.1',
+                    hw_setup=False,
+                    bitrate_kbps=450,
+                )
+                self.assertIsNone(rx_eng.encoder)
+                rx_eng.start()
+                tx_eng.start()
+                try:
+                    time.sleep(3.2)
+                finally:
+                    tx_eng.stop()
+                    rx_eng.stop()
+
+                m_tx = tx_eng.snapshot_metrics()
+                m_rx = rx_eng.snapshot_metrics()
+                self.assertEqual(m_tx['role'], 'tx')
+                self.assertGreater(m_tx['tx_packets'], 0)
+                self.assertEqual(m_tx['rx_frames_decoded'], 0)
+                self.assertEqual(m_rx['role'], 'rx')
+                self.assertEqual(m_rx['tx_packets'], 0)
+                self.assertGreaterEqual(m_rx['rx_frames_decoded'], 8)
+                self.assertTrue(out_mp4.is_file() and out_mp4.stat().st_size > 1000)
+        finally:
+            stop_ev.set()
+            udp.close()
+            srv.close()
+            t.join(timeout=2.0)
+
+    def test_deploy_daemon_kills_first_skips_matching_md5_and_uses_atomic_mv(self):
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            local_bin = Path(tmpdir) / 'mock_daemon'
+            payload = b'\x7fELFmock_arm_daemon_binary'
+            local_bin.write_bytes(payload)
+            md5_hex = hashlib.md5(payload).hexdigest()
+
+            class _FakeCSR:
+                def __init__(self, remote_md5_out: str):
+                    self.user = 'root'
+                    self.ip = '10.0.0.2'
+                    self._known_hosts = Path(tmpdir) / 'kh'
+                    self.ssh_cmds = []
+                    self.scp_argvs = []
+                    self.remote_md5_out = remote_md5_out
+
+                def _run_ssh(self, cmd: str) -> str:
+                    self.ssh_cmds.append(cmd)
+                    if 'md5sum' in cmd:
+                        return self.remote_md5_out
+                    return ''
+
+                def _run_with_askpass(self, argv, timeout_s=25.0):
+                    self.scp_argvs.append(argv)
+
+            # Case 1: Matching MD5 stops any stale process first and skips scp
+            csr_hit = _FakeCSR(f'{md5_hex}  /tmp/pluto_ofdm_rx_daemon\n')
+            lrvid._deploy_daemon_binary(csr_hit, local_bin, '/tmp/pluto_ofdm_rx_daemon', 'pluto_ofdm_rx_daemon')
+            self.assertEqual(len(csr_hit.scp_argvs), 0)
+            self.assertGreaterEqual(len(csr_hit.ssh_cmds), 2)
+            self.assertIn('killall', csr_hit.ssh_cmds[0])
+            self.assertIn('md5sum', csr_hit.ssh_cmds[1])
+
+            # Case 2: Mismatched/missing remote binary kills first, uploads to .tmp.<pid>, and moves atomically
+            csr_miss = _FakeCSR('')
+            lrvid._deploy_daemon_binary(csr_miss, local_bin, '/tmp/pluto_ofdm_rx_daemon', 'pluto_ofdm_rx_daemon')
+            self.assertEqual(len(csr_miss.scp_argvs), 1)
+            dest = csr_miss.scp_argvs[0][-1]
+            self.assertIn('/tmp/pluto_ofdm_rx_daemon.tmp.', dest)
+            self.assertIn('killall', csr_miss.ssh_cmds[0])
+            self.assertIn('md5sum', csr_miss.ssh_cmds[1])
+            self.assertIn('mv -f', csr_miss.ssh_cmds[2])
+            self.assertIn('/tmp/pluto_ofdm_rx_daemon.tmp.', csr_miss.ssh_cmds[2])
+
+    def test_board_ip_flags_and_uri_normalization(self):
+        parser = lrvid.build_arg_parser()
+        args_rx = parser.parse_args(['--role', 'rx', '--rx-uri', 'ip:10.0.0.2'])
+        self.assertEqual(args_rx.rx_ip, 'ip:10.0.0.2')
+
+        eng_rx = lrvid.LongRangeVideoEngine(role='rx', rx_ip=args_rx.rx_ip, hw_setup=False)
+        self.assertEqual(eng_rx.rx_ip, '10.0.0.2')
+        self.assertEqual(eng_rx.rx_tcp_host, '10.0.0.2')
+        self.assertIn('[RX 10.0.0.2]', lrvid._startup_banner(eng_rx))
+
+        eng_tx = lrvid.LongRangeVideoEngine(role='tx', tx_ip='ip:10.0.0.3', hw_setup=False)
+        self.assertEqual(eng_tx.tx_ip, '10.0.0.3')
+        self.assertEqual(eng_tx.tx_host, '10.0.0.3')
+        self.assertIn('[TX 10.0.0.3]', lrvid._startup_banner(eng_tx))
+
+        args_both = parser.parse_args(['--role', 'both', '--board-ip', '10.0.0.9'])
+        with mock.patch.object(lrvid, 'build_arg_parser', return_value=parser), \
+             mock.patch('sys.argv', ['ofdm_long_range_video.py', '--role', 'both', '--board-ip', '10.0.0.9']):
+            with self.assertRaises(SystemExit):
+                lrvid.main(['--role', 'both', '--board-ip', '10.0.0.9'])
+
+    def test_gui_offscreen_roles_and_duration_defaults(self):
+        if not shutil.which('ffmpeg'):
+            self.skipTest('ffmpeg required for offscreen GUI loopback test')
+        try:
+            import PyQt5.QtWidgets  # noqa: F401
+        except Exception:
+            self.skipTest('PyQt5 required for offscreen GUI loopback test')
+
+        parser = lrvid.build_arg_parser()
+        parsed_default = parser.parse_args([])
+        self.assertIsNone(parsed_default.duration)
+
+        # Verify resolved duration defaults across GUI and CLI modes without hardware
+        fake_eng = mock.MagicMock()
+        fake_eng.role = 'both'
+        fake_eng.snapshot_metrics.return_value = {'ok': True}
+        with mock.patch.object(lrvid, 'LongRangeVideoEngine', return_value=fake_eng), \
+             mock.patch.object(lrvid, '_ensure_gui_display_env', return_value=True), \
+             mock.patch.object(lrvid, '_run_gui') as m_gui, \
+             mock.patch.object(lrvid, '_run_cli') as m_cli:
+            lrvid.main(['--no-hw-setup'])
+            m_gui.assert_called_once()
+            self.assertIsNone(m_gui.call_args.kwargs['duration'])
+            m_cli.assert_not_called()
+
+            m_gui.reset_mock()
+            lrvid.main(['--no-hw-setup', '--headless'])
+            m_cli.assert_called_once()
+            self.assertEqual(m_cli.call_args.kwargs['duration'], 15.0)
+            m_gui.assert_not_called()
+
+            m_cli.reset_mock()
+            lrvid.main(['--no-hw-setup', '--headless', '--role', 'rx'])
+            m_cli.assert_called_once()
+            self.assertEqual(m_cli.call_args.kwargs['duration'], 0.0)
+
+        # Run real offscreen PyQt5 GUI over UDP->TCP loopback (role='both' and role='tx')
+        orig_env = {k: os.environ.get(k) for k in ('OFDM_GUI_OFFSCREEN', 'QT_QPA_PLATFORM')}
+        os.environ['OFDM_GUI_OFFSCREEN'] = '1'
+        os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+        try:
+            self.assertTrue(lrvid._ensure_gui_display_env())
+
+            stop_ev = threading.Event()
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind(('127.0.0.1', 0))
+            srv.listen(1)
+            tcp_port = srv.getsockname()[1]
+
+            udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            udp.bind(('127.0.0.1', 0))
+            udp_port = udp.getsockname()[1]
+            udp.settimeout(0.1)
+
+            t = _start_olrv_udp_tcp_bridge(srv, udp, stop_ev)
+            try:
+                eng_both = lrvid.LongRangeVideoEngine(
+                    role='both',
+                    codec='h264',
+                    sample_rate=5_000_000,
+                    rate_mbps=12,
+                    tx_udp_port=udp_port,
+                    rx_tcp_port=tcp_port,
+                    tx_host='127.0.0.1',
+                    rx_tcp_host='127.0.0.1',
+                    hw_setup=False,
+                    bitrate_kbps=450,
+                )
+                lrvid._run_gui(eng_both, duration=3.5, quiet=True)
+                m_both = eng_both.snapshot_metrics()
+                self.assertGreaterEqual(m_both['rx_frames_decoded'], 3)
+                self.assertIn('rx_iq_probe', m_both)
+                self.assertTrue(m_both['rx_iq_probe']['burst_locked'])
+                self.assertLess(m_both['rx_iq_probe']['evm_pct'], 6.0)
+
+                eng_tx = lrvid.LongRangeVideoEngine(
+                    role='tx',
+                    codec='h264',
+                    sample_rate=5_000_000,
+                    rate_mbps=12,
+                    tx_udp_port=udp_port,
+                    tx_host='127.0.0.1',
+                    hw_setup=False,
+                    bitrate_kbps=450,
+                    tx_preview=True,
+                )
+                lrvid._run_gui(eng_tx, duration=0.8, quiet=True)
+                self.assertEqual(eng_tx.snapshot_metrics()['role'], 'tx')
+
+                # Verify 8-stage PipelineRibbon pill navigation & 7-tab painting across both/rx/tx
+                import PyQt5.QtWidgets as qw
+                import ofdm_lr_stage_ui as lrui
+                app = qw.QApplication.instance() or qw.QApplication(sys.argv[:1])
+                for r_name in ('both', 'rx', 'tx'):
+                    e_ui = lrvid.LongRangeVideoEngine(
+                        role=r_name, codec='h264', sample_rate=5_000_000, rate_mbps=12,
+                        hw_setup=False, tx_preview=(r_name == 'tx'),
+                    )
+                    w = lrui.LongRangeStageWindow(e_ui, autostart=False, quiet=True)
+                    self.assertEqual(w.tabs.count(), 7)
+                    for pill_code, expected_tab in (
+                        ('S1', 3), ('S3', 4), ('S4', 2), ('S5', 5), ('S6', 1), ('S7', 6), ('S8', 0)
+                    ):
+                        w.ribbon._pills[pill_code].click()
+                        self.assertEqual(w.tabs.currentIndex(), expected_tab)
+                        w._refresh()
+                        app.processEvents()
+                    w.close()
+                    w.deleteLater()
+            finally:
+                stop_ev.set()
+                udp.close()
+                srv.close()
+                t.join(timeout=2.0)
+        finally:
+            for k, v in orig_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_2r2t_iq_constellation_analyzer_and_deep_fade_mrc(self):
+        rng = np.random.default_rng(20261207)
+        wf, _, _ = lrvid._synthesize_burst_c64(b'UNIT_TEST_MRC_BURST', rate_mbps=12, n_data_syms=10)
+        sig = np.concatenate([np.zeros(32, dtype=np.complex64), wf * 0.24])
+        noise0 = 0.004 * (rng.standard_normal(len(sig)) + 1j * rng.standard_normal(len(sig)))
+        noise1 = 0.004 * (rng.standard_normal(len(sig)) + 1j * rng.standard_normal(len(sig)))
+        rx0 = (sig + noise0).astype(np.complex64)
+        rx1 = (sig + noise1).astype(np.complex64)
+
+        snap_ok = lrvid.analyze_2r2t_iq_snapshot(rx0, rx1, rate_mbps=12, mimo_mode='mrc')
+        self.assertTrue(snap_ok['burst_locked'])
+        self.assertEqual(snap_ok['p1_idx'], 224)  # 32 idle + 160 STF + 32 GI2 = T1[0]
+        self.assertLess(snap_ok['evm_pct'], 3.5)
+        self.assertGreater(snap_ok['snr_db'], 28.0)
+        self.assertEqual(len(snap_ok['ch0_db']), 52)
+        self.assertEqual(len(snap_ok['c4_mrc_pts']), 320)
+
+        # Emulate 55 dB primary-antenna (rx0) deep fade while rx1 stays healthy
+        fade_lin = 10.0 ** (-55.0 / 20.0)
+        rx0_faded = (sig * fade_lin + noise0).astype(np.complex64)
+        snap_mrc = lrvid.analyze_2r2t_iq_snapshot(rx0_faded, rx1, rate_mbps=12, mimo_mode='mrc')
+        snap_siso = lrvid.analyze_2r2t_iq_snapshot(rx0_faded, rx1, rate_mbps=12, mimo_mode='siso')
+        self.assertTrue(snap_mrc['burst_locked'])
+        self.assertLess(snap_mrc['evm_pct'], 8.0)
+        self.assertGreater(snap_siso['evm_pct'], 45.0)
+
+        tx_prev = lrvid.synthesize_tx_ofdm_preview(b'TX_SCOPE_TEST', rate_mbps=12, polar_cfr=True, clip_thresh=0x00004800)
+        self.assertLess(tx_prev['papr_cfr_db'], tx_prev['papr_raw_db'])
+        self.assertLess(tx_prev['tx_evm_pct'], 12.0)
+        self.assertEqual(len(tx_prev['tx_spec_db']), 512)
+
+        # Packet-tail without LTS in a mostly-silent buffer must NOT false-lock onto data symbols
+        tail_sig = np.concatenate([wf[480:] * 0.35, np.zeros(3200, dtype=np.complex64)])
+        nt0 = 0.004 * (rng.standard_normal(len(tail_sig)) + 1j * rng.standard_normal(len(tail_sig)))
+        nt1 = 0.004 * (rng.standard_normal(len(tail_sig)) + 1j * rng.standard_normal(len(tail_sig)))
+        snap_tail = lrvid.analyze_2r2t_iq_snapshot(
+            (tail_sig + nt0).astype(np.complex64), (tail_sig + nt1).astype(np.complex64), rate_mbps=12, mimo_mode='mrc'
+        )
+        self.assertFalse(snap_tail['burst_locked'])
+        self.assertIsNone(snap_tail['evm_pct'])
+
+        # Sparse burst inside a 16384-sample buffer must still lock cleanly at offset 9500 + 192
+        sparse = np.zeros(16384, dtype=np.complex64)
+        sparse[9500:9500 + len(wf)] = wf * 0.24
+        ns0 = 0.004 * (rng.standard_normal(16384) + 1j * rng.standard_normal(16384))
+        ns1 = 0.004 * (rng.standard_normal(16384) + 1j * rng.standard_normal(16384))
+        snap_sparse = lrvid.analyze_2r2t_iq_snapshot(
+            (sparse + ns0).astype(np.complex64), (sparse + ns1).astype(np.complex64), rate_mbps=12, mimo_mode='mrc'
+        )
+        self.assertTrue(snap_sparse['burst_locked'])
+        self.assertEqual(snap_sparse['p1_idx'], 9500 + 192)
+        self.assertLess(snap_sparse['evm_pct'], 3.5)
 
 
 if __name__ == '__main__':

@@ -15,6 +15,7 @@ Most examples can be launched directly via [`./ofdm-link`](ofdm-link) or `make` 
 | **QPSK Live Video (Split PC)** | 2× PlutoSky (`v0.38`) | `./ofdm-link qpsk-video-rx` then `qpsk-video-tx` | ~8 fps @ 640×360 JPEG, ~162 ms median latency |
 | **QPSK Live Video Benchmark** | 2× PlutoSky (`v0.38`) | `./ofdm-link qpsk-video-bench myrun` | JSONL metrics + summary JSON + sampled JPEGs |
 | **802.11a OFDM OTA Suite** | 2× PlutoSky (`ofdm_phy` v3.2) | `./ofdm-link ofdm-demo` (`ofdm-bench`, `ofdm-file`, `ofdm-video-rx`/`tx`) | Multi-rate 6..36 Mbps, >=256 KB SHA-256 file, 720p MJPEG |
+| **1 km Long-Range OFDM Video** | 2× PlutoSky (`ofdm_trx_siso` + `ofdm_rx_mimo`) | `./ofdm-link ofdm-lr-video` (`-rx`, `-tx`, `-headless`) | 720p H.264/H.265 + GF(256) + `S1..S8` / `C1..C4` / I-Q GUI |
 | **Basic Waveforms (OOK/AM/FM/FSK)** | 2× PlutoSky (or `--generate-only`) | `./ofdm-link waveform basic` | Decoded text/audio, WAVs, spectrograms |
 | **2-FSK Parameter Sweep** | 2× PlutoSky (`v0.38`) | `./ofdm-link waveform fsk-sweep` | Bitrate/deviation sweep plot + JSON summary |
 | **PSK/QAM Burst Benchmark** | 2× PlutoSky (or `--generate-only`) | `./ofdm-link waveform mod-bench` | BPSK/QPSK/8-PSK/16-QAM BER, EVM, constellations |
@@ -163,9 +164,16 @@ Requires `ofdm_phy` loaded on both PlutoSky boards (`.201` TX -> `.200` RX, per 
 ./ofdm-link ofdm-video-rx          # start 720p OFDM video RX GUI
 ./ofdm-link ofdm-video-tx          # start 720p OFDM video TX
 ./ofdm-link ofdm-video-headless --duration 15
+
+# 1 km narrowband H.264/H.265 1x2 MRC live video (.201 ofdm_trx_siso -> .200 ofdm_rx_mimo)
+./ofdm-link ofdm-lr-video --codec h264 --sample-rate 5000000
+# Split RX / TX GUIs (or pass --headless / --ansi-video on remote SSH):
+./ofdm-link ofdm-lr-video-rx --sample-rate 5000000
+./ofdm-link ofdm-lr-video-tx --codec h264 --sample-rate 5000000 --tx-atten 35
+./ofdm-link ofdm-lr-video-headless --codec h265 --sample-rate 2500000 --duration 12
 ```
 
-See [`rf-demos/ofdm-ota/README.md`](rf-demos/ofdm-ota/README.md) and [`reports/rf-demos/ofdm-ota-2board.md`](reports/rf-demos/ofdm-ota-2board.md).
+See [`rf-demos/ofdm-ota/README.md`](rf-demos/ofdm-ota/README.md), [`reports/rf-demos/ofdm-ota-2board.md`](reports/rf-demos/ofdm-ota-2board.md), [`reports/rf-demos/long-range-video-1km.md`](reports/rf-demos/long-range-video-1km.md), and [`docs/em-to-antenna-and-ofdm-datapath.md`](docs/em-to-antenna-and-ofdm-datapath.md).
 
 ---
 

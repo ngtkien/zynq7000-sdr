@@ -31,6 +31,7 @@ MAGIC_DFE1 = 0x44464531
 VER_V4_1 = 0x00040102
 VER_V4_2 = 0x00040202
 VER_V5_0 = 0x00050002
+VER_V5_1 = 0x00050103
 
 REG_MAGIC_ID = 0x00
 REG_VERSION = 0x04
@@ -43,6 +44,9 @@ REG_OFDM_SFO_STATUS = 0x88
 REG_OFDM_TX_CTRL = 0x90
 REG_OFDM_TX_LEN = 0x94
 REG_OFDM_TX_STATUS = 0x98
+REG_OFDM_MIMO_CTRL = 0xA0
+REG_OFDM_RX1_PWR = 0xA4
+REG_OFDM_MIMO_SNR = 0xA8
 REG_PKT_MAILBOX_BASE = 0x800
 
 OFTA_HDR_STRUCT = struct.Struct("!4sBBHIIIHH")
@@ -326,6 +330,7 @@ class StandaloneDaemonTest(unittest.TestCase):
                 "-o",
                 str(bin_path),
                 str(src_path),
+                "-lm",
             ]
             proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
             if proc.returncode != 0:
@@ -1004,6 +1009,101 @@ class StandaloneDaemonTest(unittest.TestCase):
         self.assertFalse(st_bad["sha256_ok"])
         self.assertEqual(st_bad["sha256_fail"], 1)
         self.assertFalse((reasm_bad / "corrupt.bin").exists())
+
+    def test_12_tx_rejects_mimo_profile_0x03(self) -> None:
+        work = self._make_work_dir("t12")
+        mmio = work / "mmio_mimo.bin"
+        buf = bytearray(4096)
+        struct.pack_into("<II", buf, REG_MAGIC_ID, MAGIC_DFE1, VER_V5_1)
+        mmio.write_bytes(buf)
+
+        proc = subprocess.run(
+            [str(self.tx_bin), "--mmio-file", str(mmio)],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("profile 0x02", proc.stderr)
+        self.assertIn("0x00050103", proc.stderr)
+
+    def test_13_rx_tcp_listen_framed_stream_and_mimo_telemetry(self) -> None:
+        work = self._make_work_dir("t13")
+        mmio = work / "mmio_rx_tcp.bin"
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+
+        pkts = [append_ieee_fcs(f"LR_PKT_{i}_PAYLOAD".encode("ascii")) for i in range(4)]
+
+        with MockHardwareRing(mmio, VER_V5_1, []) as ring:
+            struct.pack_into("<I", ring._mm, REG_OFDM_MIMO_CTRL, 0x00000005)
+            struct.pack_into("<I", ring._mm, REG_OFDM_RX1_PWR, 321)
+            struct.pack_into("<I", ring._mm, REG_OFDM_MIMO_SNR, (386 << 16) | 540)
+
+            proc = subprocess.Popen(
+                [
+                    str(self.rx_bin),
+                    "--mmio-file",
+                    str(mmio),
+                    "--tcp-listen",
+                    f"127.0.0.1:{port}",
+                    "--poll-us",
+                    "5000",
+                    "--max-polls",
+                    "160",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            rx_frames = []
+            try:
+                sock = None
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    try:
+                        sock = socket.create_connection(("127.0.0.1", port), timeout=0.5)
+                        break
+                    except OSError:
+                        time.sleep(0.02)
+                self.assertIsNotNone(sock, "Failed to connect to RX daemon --tcp-listen")
+                # Let the daemon run one poll cycle so accept() finishes before slots arrive.
+                time.sleep(0.03)
+                for p in pkts:
+                    ring.push_slot({"psdu": p, "rate_code": 0xA, "fcs_ok": True})
+                with sock:
+                    sock.settimeout(3.0)
+                    buf = bytearray()
+                    while len(rx_frames) < len(pkts):
+                        chunk = sock.recv(4096)
+                        if not chunk:
+                            break
+                        buf.extend(chunk)
+                        while len(buf) >= 2:
+                            flen = struct.unpack_from("!H", buf, 0)[0]
+                            if len(buf) < 2 + flen:
+                                break
+                            rx_frames.append(bytes(buf[2 : 2 + flen]))
+                            del buf[: 2 + flen]
+                out, err = proc.communicate(timeout=5)
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=2)
+
+        self.assertEqual(proc.returncode, 0, msg=err)
+        self.assertEqual(rx_frames, pkts)
+        st = json.loads(out)
+        self.assertEqual(st["tcp_sent"], len(pkts))
+        self.assertEqual(st["tcp_errors"], 0)
+        self.assertIsNotNone(st["mimo"])
+        self.assertEqual(st["mimo"]["mrc_gain_q8"], 386)
+        self.assertEqual(st["mimo"]["ch1_h_pwr_avg"], 540)
+        self.assertEqual(st["mimo"]["rx1_pwr_avg"], 321)
+        self.assertAlmostEqual(st["mimo"]["mrc_gain_db"], 1.78, places=1)
 
 
 if __name__ == "__main__":

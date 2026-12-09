@@ -1,0 +1,5 @@
+/*
+ * Remove DTG-generated PL nodes from PetaLinux pl.dtsi because
+ * zynq-plutosky-7020.dts defines the curated ADI + UIO PL topology explicitly.
+ */
+/delete-node/ &amba_pl;

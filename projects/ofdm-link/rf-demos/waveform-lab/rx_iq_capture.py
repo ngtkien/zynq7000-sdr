@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 import argparse
 import os
-import signal
-import sys
 
 from gnuradio import blocks, gr, iio
 

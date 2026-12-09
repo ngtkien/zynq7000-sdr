@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Offline unit tests for OVID framing and GF(256) MDS erasure FEC in ofdm_live_video.py."""
 
-import os
 import random
-import struct
 import sys
 import unittest
 from pathlib import Path

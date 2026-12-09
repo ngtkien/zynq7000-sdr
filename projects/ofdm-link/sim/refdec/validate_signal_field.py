@@ -7,37 +7,8 @@ from pathlib import Path
 import numpy as np, cmath
 
 from phy_blocks import (SUBCARRIERS, FFT_MAPPING, LTS_REF, PILOT_SUBCARRIERS,
-                       POLARITY, RATE_PARAMETERS, RATE_BITS,
-                       deinterleave, depunc_viterbi, load)
-
-# reference LTS time-domain (replica 64 samples) — generate from LTS_REF
-lts_freq = np.zeros(64, dtype=complex)
-for c in SUBCARRIERS:
-    lts_freq[FFT_MAPPING[c]] = LTS_REF[c]
-lts_time = np.fft.ifft(lts_freq)
-
-def find_packets(iq, stride=2):
-    """normalized xcorr with LTS replica; return list of pair-validated STS start positions"""
-    n = len(iq)
-    idxs = list(range(0, n-64, stride))
-    cc = np.zeros(len(idxs))
-    norm_lts = np.linalg.norm(lts_time)
-    for k, i in enumerate(idxs):
-        seg = iq[i:i+64]
-        cc[k] = abs(np.sum(seg * np.conj(lts_time))) / (np.linalg.norm(seg)*norm_lts + 1e-12)
-    # find local maxima > 0.5
-    peaks = []
-    for k in range(1, len(cc)-1):
-        if cc[k] > 0.5 and cc[k] >= cc[k-1] and cc[k] >= cc[k+1]:
-            peaks.append((idxs[k], cc[k]))
-    # validate pairs exactly 64 apart (within stride)
-    starts = []
-    for i, (p1, v1) in enumerate(peaks):
-        for p2, v2 in peaks[i+1:]:
-            if abs((p2 - p1) - 64) <= stride:
-                starts.append((p1 - 32 - 160, (v1+v2)/2))
-                break
-    return [s for s in starts if s[0] >= 0]
+                       POLARITY, RATE_BITS,
+                       deinterleave, depunc_viterbi, find_packets, load)
 
 def extract_symbols(iq, start, nsym):
     """returns list of 48 complex carrier values per symbol, starting at SIGNAL"""
@@ -91,7 +62,7 @@ def main():
         sys.exit(1)
     for path in files:
         iq = load(str(path))
-        starts = find_packets(iq)
+        starts = find_packets(iq, stride=2)
         name = path.name[:26]
         if not starts:
             print(f'{name}: no packets found')

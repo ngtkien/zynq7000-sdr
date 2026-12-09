@@ -142,3 +142,22 @@ def bsh(ip, user, env, cmd):
         check=True,
     )
     return res.stdout.strip()
+
+
+def capture_rx_iio(ip, num_samples=65536, discard=0, buf_size=16384):
+    """Capture 12-bit sign-extended int16 I/Q samples via iio_readdev."""
+    import numpy as np
+
+    raw = subprocess.check_output(
+        [
+            'iio_readdev',
+            '-u', f'ip:{ip}',
+            '-b', str(buf_size),
+            '-s', str(num_samples),
+            'cf-ad9361-lpc',
+            'voltage0',
+            'voltage1',
+        ]
+    )
+    arr = np.frombuffer(raw, dtype='<i2').reshape(-1, 2)
+    return arr[discard:] if discard > 0 else arr

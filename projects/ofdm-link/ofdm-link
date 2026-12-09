@@ -44,6 +44,10 @@ RF Demos — IEEE 802.11a OFDM OTA (Hybrid ofdm_phy v3.2 FPGA + C99/libiio Host)
   ofdm-video-tx [args...]         Run 720p MJPEG OFDM TX
   ofdm-video-headless [args...]   Run 720p MJPEG OFDM headless benchmark (JSON+PNG)
   ofdm-video-record [args...]     Record dual TX/RX 720p OFDM GUI demo (MP4+WebP+PNGs)
+  ofdm-lr-video [args...]         Run 1 km narrowband H.264/H.265 1x2 MRC video GUI (or CLI via --headless)
+  ofdm-lr-video-rx [args...]      Run 1 km RX video GUI on desktop (or --headless/--ansi-video CLI)
+  ofdm-lr-video-tx [args...]      Run 1 km TX control GUI on desktop (or --headless CLI)
+  ofdm-lr-video-headless [args..] Run 1 km narrowband H.264/H.265 video benchmark
 
 Waveform Lab (GNU Radio multi-mode RF tools):
   waveform <mode> [args...]       Run waveform-lab tool:
@@ -586,6 +590,20 @@ PY
   esac
 }
 
+_ofdm_maybe_gui_env() {
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --headless|--ansi-video|-h|--help) return 0 ;;
+    esac
+  done
+  if [[ -f "$ROOT/scripts/lib/linux-gui-env.sh" ]]; then
+    # shellcheck source=scripts/lib/linux-gui-env.sh
+    source "$ROOT/scripts/lib/linux-gui-env.sh"
+    ofdm_detect_linux_gui
+  fi
+}
+
 main() {
   local cmd="${1:-help}"
   [[ $# -gt 0 ]] && shift
@@ -607,6 +625,25 @@ main() {
     ofdm-video-tx) exec "$ROOT/scripts/run-ofdm-ota-live-video-tx.sh" "$@" ;;
     ofdm-video-headless) ofdm_resolve_python; exec "$PYTHON" "$ROOT/rf-demos/ofdm-ota/ofdm_live_video.py" --headless "$@" ;;
     ofdm-video-record) ofdm_resolve_python; exec "$PYTHON" "$ROOT/rf-demos/ofdm-ota/record_ofdm_gui_demo.py" "$@" ;;
+    ofdm-lr-video)
+      _ofdm_maybe_gui_env "$@"
+      ofdm_resolve_gnuradio_python
+      exec "$PYTHON" "$ROOT/rf-demos/ofdm-ota/ofdm_long_range_video.py" --tx-ip "$TX_IP" --rx-ip "$RX_IP" "$@"
+      ;;
+    ofdm-lr-video-rx)
+      _ofdm_maybe_gui_env "$@"
+      ofdm_resolve_gnuradio_python
+      exec "$PYTHON" "$ROOT/rf-demos/ofdm-ota/ofdm_long_range_video.py" --role rx --rx-ip "$RX_IP" "$@"
+      ;;
+    ofdm-lr-video-tx)
+      _ofdm_maybe_gui_env "$@"
+      ofdm_resolve_gnuradio_python
+      exec "$PYTHON" "$ROOT/rf-demos/ofdm-ota/ofdm_long_range_video.py" --role tx --tx-ip "$TX_IP" "$@"
+      ;;
+    ofdm-lr-video-headless)
+      ofdm_resolve_python
+      exec "$PYTHON" "$ROOT/rf-demos/ofdm-ota/ofdm_long_range_video.py" --headless --tx-ip "$TX_IP" --rx-ip "$RX_IP" "$@"
+      ;;
     waveform) cmd_waveform "$@" ;;
     sim) cmd_sim "$@" ;;
     refdec) cmd_refdec "$@" ;;

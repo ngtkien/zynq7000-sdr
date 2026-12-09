@@ -11,6 +11,7 @@ slot, built purely from TCL/RTL sources in this repository. See
 | [`docs/test-plan.md`](docs/test-plan.md) | Tiered tests + execution log |
 | [`docs/dfe-rf-slot.md`](docs/dfe-rf-slot.md) | User DSP slot `dfe_rf` v2.1 (`0x00020101`, RX `7 clk` / TX `17 clk`) |
 | [`docs/ofdm-phy-slot.md`](docs/ofdm-phy-slot.md) | User DSP slots `ofdm_phy` v4.2 (`0x00040202`), `ofdm_trx_siso` v5.0 (`0x00050002`), and `ofdm_rx_mimo` v5.1 (`0x00050103`) |
+| [`linux-bsp/plutosky_7020/README.md`](linux-bsp/plutosky_7020/README.md) | **PetaLinux 2022.2 + Yocto `meta-adi` (`2022_R2`) full-stack BSP** (`BOOT.BIN`, ADI 5.15 kernel, `zynq-plutosky-7020.dtb`, `pluto-rf-ctl`, standalone C daemons) |
 | [`../../docs/ofdm-link/fpga-platform-plan.md`](../../docs/ofdm-link/fpga-platform-plan.md) | Full phase plan and exit gates |
 | [`../../docs/ofdm-link/simulation-before-fpga-evaluation.md`](../../docs/ofdm-link/simulation-before-fpga-evaluation.md) | Normative S0–S6 metrics before FPGA/RF claims |
 

@@ -831,11 +831,6 @@ class OfdmBurstTx:
             last_push_samples = pos
             self._last_push_samples = pos
 
-    def send_frame(self, payload_bytes: bytes, rate: int = 24, inter_frame_gap: int = 512, peak_lsb: float = 1400.0):
-        _, tx_i16, _, _ = phy.build_frame(payload_bytes, rate=rate, with_fcs=True, peak_lsb=peak_lsb)
-        self.push_samples(tx_i16, trailing_zeros=inter_frame_gap)
-        self.frames_sent += 1
-
     def send_flush_beacons(
         self,
         rate: int = 24,

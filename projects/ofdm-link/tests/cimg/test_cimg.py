@@ -8,7 +8,6 @@ or via pytest (`python3 -m pytest projects/ofdm-link/tests/cimg -q`).
 import hashlib
 import os
 import resource
-import shutil
 import signal
 import socket
 import struct

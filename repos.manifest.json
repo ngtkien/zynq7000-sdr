@@ -137,7 +137,7 @@
       "url": "https://github.com/analogdevicesinc/linux",
       "branch": "2026_R1",
       "commit": "40201abd70d8f7848547a09fc7e366fba064483c",
-      "purpose": "pinned source for scripts/build-openwifi-boot.sh; not a prebuilt kernel"
+      "purpose": "pinned source for scripts/adi-kuiper-linux.sh; not a prebuilt kernel"
     }
   }
 }

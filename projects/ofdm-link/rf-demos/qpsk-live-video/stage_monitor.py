@@ -13,7 +13,7 @@ import time
 
 import numpy as np
 from gnuradio import gr
-from PyQt5 import QtCore, QtGui, QtWidgets
+from PyQt5 import QtCore, QtWidgets
 
 
 def _extract_ip_from_uri(uri):
@@ -800,16 +800,6 @@ class FpgaHardwareTab(QtWidgets.QWidget):
     def _send_csr(self, off_hex, val_hex):
         if self._poller is not None:
             self._poller.write_csr(off_hex, val_hex)
-
-    def latest_snapshot(self):
-        return self._poller.get_snapshot() if self._poller is not None else {
-            'connected': False,
-            'has_dfe': False,
-            'has_ofdm': False,
-            'status_msg': 'Hardware telemetry disabled',
-            'values': {},
-            'updated_mono': 0.0,
-        }
 
     def refresh(self):
         if self._poller is None:
