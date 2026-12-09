@@ -1,22 +1,27 @@
-# Lab programs (ZedBoard + FMCOMMS3)
+# Projects Directory (`projects/`)
 
-This folder holds two **multi-session bench programs** that extend the single-file labs in [`docs/course/README.md`](../docs/course/README.md). The course already splits work by FPGA image: **ADI `projects/fmcomms2/zed`** (IIO, labs in `labs/adi_2x2/`) versus **openwifi `zed_fmcs2` on Kuiper** (`sdr0`, labs in `labs/openwifi/`). Program A (**Wi‑Fi 6 (HE-shaped) PHY**) stays on the ADI image; program B (**Zed router lab**) stays on Kuiper. Both are **lab-only** (low TX power, attenuators or short OTA, no certification claims).
+This folder groups all hardware, RF, and SDR application programs across **PlutoSky 7020 (`clg400`)** and **ZedBoard + AD-FMCOMMS2/3 (`zed_fmcs2`)**.
+
+## PlutoSky 7020 (`xc7z020clg400` + AD9361) Programs
+
+| Project | Folder | Target Firmware / Runtime | Purpose |
+|---|---|---|---|
+| **Custom PL Platform** | [`fpga-platform/`](fpga-platform/README.md) | Vendor `v0.38` + FPGA Manager / SD `BOOT.bin` | Custom `xc7z020clg400-2` PL bitstreams (`bypass`, `dfe_rf`, `ofdm_phy`, `ofdm_trx_siso`, `ofdm_rx_mimo`), build scripts, and `xsim` testbenches. |
+| **OFDM & QPSK Link Demos** | [`ofdm-link/`](ofdm-link/README.md) | `ofdm_phy` / `ofdm_trx_siso` / vendor `v0.38` | Image/file transfer and live MJPEG video streaming over 802.11a OFDM and GNU Radio QPSK, plus split TX/RX launchers, Octave PHY sim, and Python `refdec`. |
+| **Standalone FM Radio (`TX` / `RX`)** | [`fm-radio/`](fm-radio/README.md) | Stock vendor `v0.38` (`libiio` `:30431`) | Strictly split WBFM/NBFM TX & RX apps, Wave Lock detector, Digital AFC, band scanner/seek, `-80 dBm` SINAD analyzer, voice DSP, and Ethernet UDP PCM audio. |
+| **Standalone VNA & Spectrum Analyzer** | [`vna-sa/`](vna-sa/README.md) | Stock vendor `v0.38` (`libiio` `:30431`) | Turns a single PlutoSky into a `70 MHz - 6 GHz` Spectrum Analyzer (`sa`), 2-port $S_{21}$ VNA, or 1-port SOL-calibrated $S_{11}$ Antenna VNA with Smith Chart and `.s1p`/`.s2p` export. |
+
+## ZedBoard + AD-FMCOMMS2/3 (`zed_fmcs2`) Programs
 
 | Program | Folder | Image |
-|---------|--------|--------|
-| HE-shaped PHY research | [`wifi6-zed-lab/`](wifi6-zed-lab/README.md) (`fmcomms2/zed`; doc target: PL HE slice after M0–M3) | `fmcomms2/zed` — no `sdr0` |
-| PS router + openwifi radio | [`zed-router-lab/`](zed-router-lab/README.md) | Kuiper + `zed_fmcs2` |
-| Self-built openwifi images (OpenWrt + PetaLinux versions) | [`openwifi-zed/`](openwifi-zed/README.md) | source-built `zed_fmcs2` — no prebuilt image |
+|---|---|---|
+| **HE-shaped PHY research** | [`wifi6-zed-lab/`](wifi6-zed-lab/README.md) (`fmcomms2/zed`, untracked optional lab tree) | `fmcomms2/zed` — no `sdr0` |
+| **Self-built openwifi images (OpenWrt + PetaLinux)** | [`openwifi-zed/`](openwifi-zed/README.md) | source-built `zed_fmcs2` — no prebuilt image |
 
-Switching programs usually means **reflashing or swapping SD** boot files ([`docs/sdcard-flash.md`](../docs/sdcard-flash.md), [`scripts/sdcard-setup.sh`](../scripts/sdcard-setup.sh)).
+Switching ZedBoard programs usually means **reflashing or swapping SD** boot files ([`docs/sdcard-flash.md`](../docs/sdcard-flash.md), [`scripts/sdcard-setup.sh`](../scripts/sdcard-setup.sh)).
 
-## Shared lab rules
+## Shared Lab Rules
 
-- Seat **AD-FMCOMMS3** before power-on; ZedBoard FMC **`J18 = 2.5V`**.
-- Default RF: **2.437 GHz** (channel 6), TX hardware gain **−30 dB**, RX **`slow_attack`** unless a scenario says otherwise.
-- Log every capture with [`docs/course/data-collection.md`](../docs/course/data-collection.md); store IQ under `output/course/` (gitignored).
-- RadiPhy (`repos/radiphy/`, untracked clone) is **reference only**; target hardware is B210 + FX3, not Zed. Start with [`repos/radiphy/docs/architecture.md`](../repos/radiphy/docs/architecture.md).
-
-**Router program:** `zed-router-lab/` holds `equipment-minimum.md`, `test-scenarios.md`, and `milestones.md` in this notebook.
-
-**HE program:** [`projects/wifi6-zed-lab/`](wifi6-zed-lab/README.md) — host Lab 07 first, then PL notes in `rtl/` and `docs/decisions.md` (see [`wifi6-zed-lab/docs/milestones.md`](wifi6-zed-lab/docs/milestones.md)).
+- Never cable PlutoSky `TX1` (`PGA-102+` PA) directly to `RX1`/`RX2` without `>= 20-60 dB` fixed external SMA attenuators (`+2.5 dBm` max CW RX limit).
+- On ZedBoard, seat **AD-FMCOMMS3** before power-on (`J18 = 2.5V`); default lab RF is **2.437 GHz** (channel 6), TX gain `-30 dB`, RX `slow_attack`.
+- Store raw IQ captures under `output/` (gitignored); see [`projects/samples/`](samples/) for canonical demo media (`sample.mp4`).

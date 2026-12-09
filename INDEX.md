@@ -19,13 +19,13 @@ online-only resources are listed at the bottom.
 
 ---
 
-## 0. Master plan — OFDM image/audio link between the two boards
+## 0. Active Projects & Master Plan (`projects/`)
 
-- **`projects/ofdm-link/README.md`** & **`projects/ofdm-link/EXAMPLES.md`** — unified `./ofdm-link` CLI, `Makefile`, and step-by-step runbook for all runnable examples (two-PlutoSky GNU Radio image/video/waveform-lab RF demos, host Octave PHY & image simulation, Python `refdec`, and legacy C99 `IMG1`/`VID1` apps).
-- **`docs/ofdm-link/masterplan.md`** — the deep plan for the 20–30 m (later 1 km+)
-  OFDM link demo: one PetaLinux OS for both boards, openwifi as the OFDM link,
-  Octave/MATLAB simulation validated against real captures, bitstream strategy.
-  Start here if you are picking up the link project.
+- **[`projects/README.md`](projects/README.md)** — top-level directory across PlutoSky 7020 (`fpga-platform`, `ofdm-link`, `fm-radio`, `vna-sa`) and ZedBoard (`openwifi-zed`, `wifi6-zed-lab`).
+- **[`projects/ofdm-link/README.md`](projects/ofdm-link/README.md)** & **[`projects/ofdm-link/EXAMPLES.md`](projects/ofdm-link/EXAMPLES.md)** — unified `./ofdm-link` CLI, `Makefile`, and step-by-step runbook for split TX/RX OFDM & QPSK image/video RF demos, Octave PHY simulation, and Python `refdec`.
+- **[`projects/fm-radio/README.md`](projects/fm-radio/README.md)** — standalone PlutoSky 7020 FM Radio (`TX/fm_tx.py` and `RX/fm_rx.py` over Ethernet `libiio`), Wave Lock + Digital AFC + band scanner, voice DSP, `-80 dBm` / `1 kHz` SINAD measurement, and Phase-2 Zig UI protocol.
+- **[`projects/vna-sa/README.md`](projects/vna-sa/README.md)** — standalone single-board PlutoSky 7020 Spectrum Analyzer (`sa`), 2-port $S_{21}$ VNA, and 1-port SOL-calibrated $S_{11}$ Antenna VNA with Smith Chart & Touchstone export.
+- **`docs/ofdm-link/masterplan.md`** — the deep plan for the 20–30 m (later 1 km+) OFDM link demo: PetaLinux/openwifi vs custom `fpga-platform` PL bitstream strategy.
 
 ---
 
