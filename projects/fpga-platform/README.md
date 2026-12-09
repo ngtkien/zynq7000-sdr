@@ -66,7 +66,6 @@ projects/fpga-platform/scripts/create-vitis-workspace.sh \
 # GUI (Hyprland: vitis-gui.sh forces XWayland; bare vitis -w may crash on Wayland):
 projects/fpga-platform/scripts/vitis-gui.sh \
     output/fpga-platform/plutosky_7020-bypass/vitis-workspace
-# Host once: projects/fpga-platform/scripts/setup-vitis-host.sh (xlsclients stub)
 
 # package runtime-loadable bitstream + boot image:
 projects/fpga-platform/scripts/package-boot.sh \

@@ -163,7 +163,7 @@ referred to in project docs / `AGENTS.md`.
 | `gen_ofdm_phy_tv.m` | Generates RTL `.mem` test vectors + `tv_manifest.txt` into `../../../../output/ofdm_phy_tv` (all 8 `ofdm_tx` rates + all 7 conducted 11a captures) |
 | `dfe_rf_model.m` | Bit-accurate integer model of `fpga-platform` `dfe_rf` v2.0 (DC blocker w/ 12-bit `dc_est` & pipeline stride, Q2.14 2×2 IQ comp, Polar CFR, Burst Ramp, EWMA power) |
 | `ofdm_symbol_mod.m` | One OFDM symbol (CP+FFT) from 48 data subcarriers |
-| `preamble80211.m` / `preamble80211_ltf_freq.m` | STF / LTF |
+| `preamble80211.m` | STF / LTF |
 | `pilot_polarity127.m` | 127-entry pilot polarity sequence |
 | `scrambler80211.m` / `descramble80211.m` | x⁷+x⁴+1 |
 | `convenc80211.m` / `viterbi80211.m` | Convolutional code / vectorized terminated & untruncated Viterbi |
@@ -218,8 +218,8 @@ img = fread(fopen('testimg.png','rb'), Inf, 'uint8=>uint8').';
 |---|---|
 | Interactive plots like MATLAB | Open Octave **GUI** (§2.2) and `plot` / `spectrogram` yourself |
 | Batch evidence PNGs | Run `plot_evidence.m` → `../../results/mc0b_*.png` |
-| RF air captures + spectrograms | `../../rf-demos/waveform-lab/demo_analog_fsk.py` (matplotlib PNG/WAV, **not** Octave) |
-| Time-scaled OFDM over RF | `../../rf-demos/waveform-lab/demo_ofdm_rf.py` (calls Octave generate/decode) |
+| RF air captures + spectrograms | `../../rf-demos/waveform-lab/waveform_lab.py basic` (matplotlib PNG/WAV, **not** Octave) |
+| Time-scaled OFDM over RF | `../../rf-demos/waveform-lab/waveform_lab.py ofdm` (calls Octave generate/decode) |
 
 `test_*.m` regression scripts intentionally stay headless: they print PASS/FAIL
 lines and do not open figure windows under `--no-gui`.

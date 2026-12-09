@@ -20,28 +20,21 @@ PHY decoder.
 ## Quick usage
 
 ```bash
-# 1. Verify host 8-rate PHY & <0.3 ms decode benchmark
+# 1. Standalone host 8-rate PHY & <0.3 ms decode benchmark
 python3 projects/ofdm-link/rf-demos/ofdm-ota/ofdm_phy_host.py
 
-# 2. Run full automated 2-board OTA suite (.201 TX -> .200 RX @ 10 MSPS)
-./projects/ofdm-link/scripts/run-ofdm-ota-demo.sh
+# 2. Standalone 2-board multi-rate OTA benchmark (.201 TX -> .200 RX @ 10 MSPS)
+./projects/ofdm-link/ofdm-link ofdm-bench
 
-# 3. Launch live 720p GUI (2-board single-host)
-./projects/ofdm-link/scripts/run-ofdm-ota-demo.sh --gui
+# 3. Split TX/RX >= 256 KB OTA file transfer (start RX first, then TX)
+./projects/ofdm-link/ofdm-link ofdm-file-rx
+./projects/ofdm-link/ofdm-link ofdm-file-tx --file projects/samples/sample.mp4
 
-# 4. Run >= 256 KB OTA file transfer (.201 TX -> .200 RX)
-./projects/ofdm-link/scripts/run-ofdm-ota-file-transfer.sh
+# 4. Split TX/RX 720p MJPEG video (GUI by default, or pass --headless)
+./projects/ofdm-link/ofdm-link ofdm-video-rx
+./projects/ofdm-link/ofdm-link ofdm-video-tx
 
-# 5. Separate TX / RX 720p video terminals
-./projects/ofdm-link/scripts/run-ofdm-ota-live-video-tx.sh
-./projects/ofdm-link/scripts/run-ofdm-ota-live-video-rx.sh
-
-# 6. 1 km narrowband H.264/H.265 1x2 MRC live video (.201 ofdm_trx_siso -> .200 ofdm_rx_mimo)
-# Opens PyQt5 GUI automatically on local Wayland/X11 desktop (including inside tmux) and stays open until closed
-./projects/ofdm-link/ofdm-link ofdm-lr-video --codec h264 --sample-rate 5000000
-./projects/ofdm-link/ofdm-link ofdm-lr-video-headless --codec h265 --sample-rate 2500000 --tx-atten 45 --rx-gain 58 --duration 12
-
-# 7. Split 2-terminal RX / TX (opens GUI on desktop; pass --headless or --ansi-video for remote SSH CLI)
+# 5. Split TX/RX 1 km narrowband H.264/H.265 1x2 MRC video (.201 ofdm_trx_siso -> .200 ofdm_rx_mimo)
 ./projects/ofdm-link/ofdm-link ofdm-lr-video-rx --sample-rate 5000000
 ./projects/ofdm-link/ofdm-link ofdm-lr-video-tx --codec h264 --sample-rate 5000000 --tx-atten 35
 ./projects/ofdm-link/ofdm-link ofdm-lr-video-rx --sample-rate 5000000 --ansi-video  # SSH terminal ASCII/ANSI video

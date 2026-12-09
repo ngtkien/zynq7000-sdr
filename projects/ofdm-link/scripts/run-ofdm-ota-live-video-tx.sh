@@ -7,10 +7,18 @@ REPO="$(cd "$ROOT/../.." && pwd)"
 OTA_DIR="$ROOT/rf-demos/ofdm-ota"
 source "$ROOT/scripts/lib/bench-env.sh"
 ofdm_load_bench_env "$ROOT"
-if [[ -f "$ROOT/scripts/lib/linux-gui-env.sh" ]]; then
+
+need_gui=1
+for arg in "$@"; do
+  case "$arg" in
+    --headless|-h|--help) need_gui=0; break ;;
+  esac
+done
+if [[ "$need_gui" -eq 1 && -f "$ROOT/scripts/lib/linux-gui-env.sh" ]]; then
   source "$ROOT/scripts/lib/linux-gui-env.sh"
   ofdm_detect_linux_gui
 fi
+ofdm_resolve_python
 
 TX_IP="${TX_IP:-${TX_URI#ip:}}"
 SAMPLE_RATE="${OFDM_SAMPLE_RATE:-20000000}"
@@ -20,10 +28,9 @@ TX_ATTEN="${OFDM_TX_ATTEN:-10}"
 FPS="${OFDM_VIDEO_FPS:-13.5}"
 QUALITY="${OFDM_JPEG_QUALITY:-80}"
 DEFAULT_VIDEO="$REPO/projects/samples/sample.mp4"
-[[ -f "$DEFAULT_VIDEO" ]] || DEFAULT_VIDEO="$ROOT/rf-demos/qpsk-live-video/TX/sample.mp4"
 VIDEO_FILE="${VIDEO_FILE:-$DEFAULT_VIDEO}"
 
-exec python3 "$OTA_DIR/ofdm_live_video.py" \
+exec "$PYTHON" "$OTA_DIR/ofdm_live_video.py" \
   --role tx \
   --tx-ip "$TX_IP" \
   --sample-rate "$SAMPLE_RATE" \

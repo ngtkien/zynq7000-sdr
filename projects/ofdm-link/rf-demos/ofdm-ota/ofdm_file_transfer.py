@@ -370,7 +370,7 @@ def run_transfer(
 
 def main():
     ap = argparse.ArgumentParser(description='OTA file transfer over PlutoSky OFDM link.')
-    ap.add_argument('--mode', choices=['both', 'tx', 'rx'], default='both')
+    ap.add_argument('--mode', choices=['tx', 'rx'], required=True, help='Transfer role: tx or rx')
     ap.add_argument('--file', default=None, help='File to transmit (>=256 KB recommended)')
     ap.add_argument('--out-dir', default='/tmp/ofdm_ota_rx')
     ap.add_argument('--tx-ip', default=link.DEFAULT_TX_IP)

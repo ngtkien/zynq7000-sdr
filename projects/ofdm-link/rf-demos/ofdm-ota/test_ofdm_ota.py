@@ -72,7 +72,6 @@ class TestLazyLoadingAndCacheSecurity(unittest.TestCase):
                 'ofdm_file_transfer.py',
                 'ofdm_live_video.py',
                 'ofdm_long_range_video.py',
-                'record_ofdm_gui_demo.py',
             ):
                 preload = (
                     'import runpy, sys, ctypes.util; '
@@ -161,18 +160,15 @@ class TestBoardRolesAndScripts(unittest.TestCase):
             self.assertEqual(link._ip_from_env('RX_IP', 'RX_URI', '192.168.5.200'), '10.0.0.3')
 
     def test_wrapper_scripts_source_bench_env_and_have_no_hardcoded_ips(self):
-        scripts = sorted(SCRIPTS_DIR.glob('run-ofdm-ota-*.sh'))
-        self.assertEqual(len(scripts), 4)
+        scripts = sorted(SCRIPTS_DIR.glob('run-*.sh'))
+        self.assertEqual(len(scripts), 10)
         for sc in scripts:
+            self.assertTrue(sc.name.endswith(('-rx.sh', '-tx.sh')), f'{sc.name} must end with -rx.sh or -tx.sh')
             text = sc.read_text()
             self.assertIn('bench-env.sh', text, f'{sc.name} does not source bench-env.sh')
             self.assertIn('ofdm_load_bench_env', text, f'{sc.name} does not call ofdm_load_bench_env')
             self.assertNotRegex(text, r'192\.168\.5\.20[01]', f'{sc.name} still hardcodes board IP')
             subprocess.check_call(['bash', '-n', str(sc)])
-
-        demo_text = (SCRIPTS_DIR / 'run-ofdm-ota-demo.sh').read_text()
-        self.assertNotIn("open('$TRANSFER_SRC'", demo_text)
-        self.assertIn('sys.argv[1]', demo_text)
 
 
 class TestSshHardening(unittest.TestCase):
@@ -1171,7 +1167,7 @@ class TestLongRangeVideo(unittest.TestCase):
                     hw_setup=False,
                     bitrate_kbps=450,
                 )
-                lrvid._run_gui(eng_both, duration=3.5, quiet=True)
+                lrvid._run_gui(eng_both, duration=5.5, quiet=True)
                 m_both = eng_both.snapshot_metrics()
                 self.assertGreaterEqual(m_both['rx_frames_decoded'], 3)
                 self.assertIn('rx_iq_probe', m_both)

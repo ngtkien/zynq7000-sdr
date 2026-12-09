@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
 # Live-video RX launcher (Linux or macOS). Start this BEFORE TX.
-# Default board: ip:192.168.5.200
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=lib/bench-env.sh
-[[ -f "$ROOT/scripts/lib/bench-env.sh" ]] && { source "$ROOT/scripts/lib/bench-env.sh"; ofdm_load_bench_env "$ROOT"; }
+source "$ROOT/scripts/lib/bench-env.sh"
+ofdm_load_bench_env "$ROOT"
 # shellcheck source=lib/linux-gui-env.sh
 source "$ROOT/scripts/lib/linux-gui-env.sh"
 ofdm_detect_linux_gui
 
 RX_DIR="$ROOT/rf-demos/qpsk-live-video/RX"
-RX_URI="${RX_URI:-ip:192.168.5.200}"
 RX_GAIN="${VIDEO_RX_GAIN:-35}"
 BIT_RATE="${VIDEO_BIT_RATE:-2048000}"
 GAIN_MODE="${VIDEO_RX_GAIN_MODE:-manual}"

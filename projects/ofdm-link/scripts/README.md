@@ -1,26 +1,17 @@
-# Bench & packaging scripts
+# Bench TX / RX launchers
 
-Active launchers (all wrapped by [`../ofdm-link`](../ofdm-link) and `../Makefile`):
+All file and video transfer launchers are split strictly into TX and RX scripts (all wrapped by [`../ofdm-link`](../ofdm-link) and [`../Makefile`](../Makefile)):
 
-### QPSK Single-Carrier Demos (GNU Radio, vendor FPGA)
+### QPSK Single-Carrier Transfers (GNU Radio, vendor/bypass FPGA)
 
-- `run-qpsk-file-transfer.sh` — auto-detect Hyprland / Wayland / X11 and run QPSK file-transfer TX+RX
-- `run-qpsk-file-transfer-ws9.sh` — same, pinned to Hyprland workspace 9
-- `run-qpsk-live-video-rx.sh` — QPSK live-video RX (start first; Mac or Linux)
-- `run-qpsk-live-video-tx.sh` — QPSK live-video TX on this PC (default 30 s)
-- `run-qpsk-live-video-ws9.sh` — one-host Hyprland QPSK RX+TX for ~30 s
-- `package-qpsk-file-transfer.sh` — build a portable QPSK file-transfer tarball for another Linux PC
-- `package-qpsk-live-video-host.sh` — self-contained QPSK live-video kit tarball (+ DEMO-KIT docs)
-- `package-qpsk-live-video-bundle.sh` — full deliverable under repo `output/` (SD/BOOT/kernel/docs/host/evidence)
-- `capture-and-package-qpsk-video.sh` — try fresh RF sample then rebuild sendable `output/*.tar.gz`
-- `capture-qpsk-video-gui.sh` — GUI-env wrapper for `capture-and-package-qpsk-video.sh`
+- `run-qpsk-file-transfer-rx.sh` / `run-qpsk-file-transfer-tx.sh` — QPSK file transfer (RX first, then TX)
+- `run-qpsk-live-video-rx.sh` / `run-qpsk-live-video-tx.sh` — QPSK 360p live video (RX first on Mac/Linux, then TX)
 
-### 802.11a/g OFDM OTA Demos (`ofdm_phy` v3.2 FPGA + Host PHY)
+### 802.11a/g OFDM OTA Transfers (`ofdm_phy` / `ofdm_trx_siso` / `ofdm_rx_mimo`)
 
-- `run-ofdm-ota-demo.sh` — automated 2-board 802.11a OFDM suite (multi-rate benchmark, >=256 KB SHA-256 file transfer, 720p MJPEG video, or `--gui`)
-- `run-ofdm-ota-file-transfer.sh` — 2-board 802.11a OFDM OTA file transfer (`>= 256 KB`, SHA-256 verified)
-- `run-ofdm-ota-live-video-rx.sh` — 802.11a OFDM 720p live-video RX (`--headless` or PyQt5 GUI)
-- `run-ofdm-ota-live-video-tx.sh` — 802.11a OFDM 720p live-video TX
+- `run-ofdm-ota-file-transfer-rx.sh` / `run-ofdm-ota-file-transfer-tx.sh` — 802.11a OFDM OTA file transfer (`>= 256 KB`, SHA-256 verified)
+- `run-ofdm-ota-live-video-rx.sh` / `run-ofdm-ota-live-video-tx.sh` — 802.11a OFDM 720p MJPEG live video (`--headless` or PyQt5 GUI)
+- `run-ofdm-ota-lr-video-rx.sh` / `run-ofdm-ota-lr-video-tx.sh` — 1 km narrowband H.264/H.265 `1x2 MRC` live video with 8-stage `S1..S8` / `C1..C4` / I-Q GUI (or `--headless` / `--ansi-video`)
 
 ### Shared Helpers
 

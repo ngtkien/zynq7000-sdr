@@ -1,6 +1,6 @@
 # ofdm-link Examples Runbook
 
-Task-oriented guide to running every active RF demo, host simulation, packager, and legacy loopback check under `projects/ofdm-link/`.
+Task-oriented guide to running every active RF transfer app (split into TX and RX), single-script standalone demo/simulation, and legacy loopback check under `projects/ofdm-link/`.
 
 Most examples can be launched directly via [`./ofdm-link`](ofdm-link) or `make` from `projects/ofdm-link/`.
 
@@ -11,17 +11,18 @@ Most examples can be launched directly via [`./ofdm-link`](ofdm-link) or `make` 
 | Example | Hardware | Command | Expected Output |
 |---|---|---|---|
 | **Environment & Board Check** | Optional | `./ofdm-link doctor` | All required host deps `[OK]` + IIO `fw_version` |
-| **QPSK File Transfer (1 PC)** | 2× PlutoSky (`v0.38`) | `./ofdm-link qpsk-file-demo` | Qt `receive done done` + `crc_ok: true` |
-| **QPSK Live Video (Split PC)** | 2× PlutoSky (`v0.38`) | `./ofdm-link qpsk-video-rx` then `qpsk-video-tx` | ~8 fps @ 640×360 JPEG, ~162 ms median latency |
-| **QPSK Live Video Benchmark** | 2× PlutoSky (`v0.38`) | `./ofdm-link qpsk-video-bench myrun` | JSONL metrics + summary JSON + sampled JPEGs |
-| **802.11a OFDM OTA Suite** | 2× PlutoSky (`ofdm_phy` v3.2) | `./ofdm-link ofdm-demo` (`ofdm-bench`, `ofdm-file`, `ofdm-video-rx`/`tx`) | Multi-rate 6..36 Mbps, >=256 KB SHA-256 file, 720p MJPEG |
-| **1 km Long-Range OFDM Video** | 2× PlutoSky (`ofdm_trx_siso` + `ofdm_rx_mimo`) | `./ofdm-link ofdm-lr-video` (`-rx`, `-tx`, `-headless`) | 720p H.264/H.265 + GF(256) + `S1..S8` / `C1..C4` / I-Q GUI |
-| **Basic Waveforms (OOK/AM/FM/FSK)** | 2× PlutoSky (or `--generate-only`) | `./ofdm-link waveform basic` | Decoded text/audio, WAVs, spectrograms |
-| **2-FSK Parameter Sweep** | 2× PlutoSky (`v0.38`) | `./ofdm-link waveform fsk-sweep` | Bitrate/deviation sweep plot + JSON summary |
-| **PSK/QAM Burst Benchmark** | 2× PlutoSky (or `--generate-only`) | `./ofdm-link waveform mod-bench` | BPSK/QPSK/8-PSK/16-QAM BER, EVM, constellations |
-| **Time-Scaled 802.11a OFDM (RF)** | 2× PlutoSky (or `--generate-only`) | `./ofdm-link waveform ofdm` | 94/94 payload bytes decoded over RF via Octave |
+| **QPSK File Transfer (Split TX/RX)** | 2× PlutoSky (`v0.38`) | `./ofdm-link qpsk-file-rx` then `qpsk-file-tx` | Qt `receive done done` + `crc_ok: true` |
+| **QPSK Live Video (Split TX/RX)** | 2× PlutoSky (`v0.38`) | `./ofdm-link qpsk-video-rx` then `qpsk-video-tx` | ~8 fps @ 640×360 JPEG, ~162 ms median latency |
+| **802.11a OFDM OTA File Transfer (Split TX/RX)** | 2× PlutoSky (`ofdm_phy`+) | `./ofdm-link ofdm-file-rx` then `ofdm-file-tx` | >=256 KB SHA-256 verified file transfer |
+| **802.11a OFDM 720p MJPEG (Split TX/RX)** | 2× PlutoSky (`ofdm_phy`+) | `./ofdm-link ofdm-video-rx` then `ofdm-video-tx` | 720p MJPEG + constellations (or `--headless`) |
+| **1 km Long-Range OFDM Video (Split TX/RX)** | 2× PlutoSky (`ofdm_trx_siso` + `ofdm_rx_mimo`) | `./ofdm-link ofdm-lr-video-rx` then `ofdm-lr-video-tx` | 720p H.264/H.265 + GF(256) + `S1..S8` / `C1..C4` / I-Q GUI |
+| **Multi-Rate OFDM OTA Benchmark** | 2× PlutoSky (`ofdm_phy`+) | `./ofdm-link ofdm-bench` | Standalone 6..36 Mbps OTA PER/EVM report (`iio_burst_link.py`) |
+| **Basic Waveforms (OOK/AM/FM/FSK)** | 2× PlutoSky (or `--generate-only`) | `./ofdm-link waveform basic` | Standalone (`waveform_lab.py`): text/audio, WAVs, spectrograms |
+| **2-FSK Parameter Sweep** | 2× PlutoSky (or `--generate-only`) | `./ofdm-link waveform fsk-sweep` | Standalone (`waveform_lab.py`): bitrate/deviation sweep plot + JSON |
+| **PSK/QAM Burst Benchmark** | 2× PlutoSky (or `--generate-only`) | `./ofdm-link waveform mod-bench` | Standalone (`waveform_lab.py`): BPSK/QPSK/8-PSK/16-QAM BER, EVM |
+| **Time-Scaled 802.11a OFDM (RF)** | 2× PlutoSky (or `--generate-only`) | `./ofdm-link waveform ofdm` | Standalone (`waveform_lab.py`): 94/94 bytes decoded via Octave |
 | **Octave 802.11a/g PHY** | Host only | `./ofdm-link sim` / `./ofdm-link sim e2e` | `== 12/12 gates passed ==` / byte-identical `rximg.png` |
-| **Python Golden Decoder (`refdec`)** | Host only (+ `openofdm`) | `./ofdm-link refdec` | `all 7 captures passed` (`service_ok` + `fcs_ok`) |
+| **Python Golden Decoder (`refdec`)** | Host only (+ `openofdm`) | `./ofdm-link refdec` (`signal`) | `all 7 captures passed` (`validate_frames.py`) |
 | **Legacy C99 `IMG1` / `VID1`** | Host loopback | `./ofdm-link app test-img` / `test-vid` | Byte-identical TCP image & verified UDP video frames |
 
 ---
@@ -58,20 +59,9 @@ Explicit environment variables (`TX_URI=... ./ofdm-link ...`) and CLI flags over
 
 ## 1. Over-the-Air RF Demos (2× PlutoSky `v0.38` + GNU Radio)
 
-### 1.1 QPSK File Transfer (`rf-demos/qpsk-file-transfer/`)
+### 1.1 QPSK File Transfer (`rf-demos/qpsk-file-transfer/`, Split TX / RX)
 
-Transfers any binary file over QPSK with 3× frame repetition, per-frame CRC-32 (protocol v2), and whole-file CRC-32 verification (no source editing required).
-
-**One Linux PC (both boards):**
-
-```bash
-./ofdm-link qpsk-file-demo
-# Custom file or URIs:
-./ofdm-link qpsk-file-demo --file /path/to/photo.jpg --out received.jpg \
-  --tx-uri ip:192.168.5.201 --rx-uri ip:192.168.5.200
-```
-
-**Two PCs (start RX first, e.g. Mac RX + Linux TX):**
+Transfers any binary file over QPSK with 3× frame repetition, per-frame CRC-32 (protocol v2), and whole-file CRC-32 verification. Always start RX first:
 
 ```bash
 # Terminal 1 (RX host):
@@ -109,23 +99,11 @@ Streams 640×360 @ 8 fps Motion JPEG over `1.024 Mbps` differential QPSK (`614 k
 ./ofdm-link qpsk-video-tx --duration 30 --source-mode net --android-bind 127.0.0.1 --listen-port 4701
 ```
 
-**One Linux PC (both boards):**
-
-```bash
-./ofdm-link qpsk-video-demo --duration 30
-```
-
-**Automated benchmark + metrics analysis:**
-
-```bash
-./ofdm-link qpsk-video-bench bench-demo --duration 30
-```
-
-Outputs are written under `results/gnuradio-live-video-2026-11-27/`. Operator details: [`docs/live-video-streaming-demo.md`](docs/live-video-streaming-demo.md) and [`docs/live-video-datapath.md`](docs/live-video-datapath.md).
+Operator details: [`docs/live-video-streaming-demo.md`](docs/live-video-streaming-demo.md) and [`docs/live-video-datapath.md`](docs/live-video-datapath.md).
 
 ---
 
-### 1.3 Waveform-Lab RF Campaign (`rf-demos/waveform-lab/`)
+### 1.3 Standalone Waveform-Lab RF Tool (`rf-demos/waveform-lab/waveform_lab.py`)
 
 ```bash
 # 1. OOK/CW Morse ('OFDM LINK'), AM audio, NBFM audio, 2-FSK telemetry
@@ -153,24 +131,25 @@ Outputs land under `results/waveform-lab-2026-11-27/` (`.cf32` captures are giti
 
 ---
 
-### 1.4 802.11a OFDM OTA Link (`rf-demos/ofdm-ota/`)
+### 1.4 802.11a OFDM OTA Link (`rf-demos/ofdm-ota/`, Split TX / RX + Standalone Benchmark)
 
-Requires `ofdm_phy` loaded on both PlutoSky boards (`.201` TX -> `.200` RX, per `scripts/lib/bench-env.sh`).
+Requires `ofdm_phy` / `ofdm_trx_siso` / `ofdm_rx_mimo` loaded on the PlutoSky boards (`.201` TX -> `.200` RX, per `scripts/lib/bench-env.sh`). Start RX first for every file/video transfer:
 
 ```bash
-./ofdm-link ofdm-demo              # full suite: benchmark + >=256 KB file + 720p video
-./ofdm-link ofdm-bench             # multi-rate 6..36 Mbps OFDM benchmark
-./ofdm-link ofdm-file              # >= 256 KB OTA file transfer with SHA-256 check
-./ofdm-link ofdm-video-rx          # start 720p OFDM video RX GUI
-./ofdm-link ofdm-video-tx          # start 720p OFDM video TX
-./ofdm-link ofdm-video-headless --duration 15
+# Standalone multi-rate 6..36 Mbps OFDM benchmark (single script iio_burst_link.py):
+./ofdm-link ofdm-bench
 
-# 1 km narrowband H.264/H.265 1x2 MRC live video (.201 ofdm_trx_siso -> .200 ofdm_rx_mimo)
-./ofdm-link ofdm-lr-video --codec h264 --sample-rate 5000000
-# Split RX / TX GUIs (or pass --headless / --ansi-video on remote SSH):
+# Split >=256 KB OTA file transfer with SHA-256 verification:
+./ofdm-link ofdm-file-rx
+./ofdm-link ofdm-file-tx --file ../../projects/samples/sample.mp4
+
+# Split 720p MJPEG live video (GUI by default; pass --headless for CLI benchmark):
+./ofdm-link ofdm-video-rx
+./ofdm-link ofdm-video-tx
+
+# Split 1 km narrowband H.264/H.265 1x2 MRC live video (.201 ofdm_trx_siso -> .200 ofdm_rx_mimo):
 ./ofdm-link ofdm-lr-video-rx --sample-rate 5000000
 ./ofdm-link ofdm-lr-video-tx --codec h264 --sample-rate 5000000 --tx-atten 35
-./ofdm-link ofdm-lr-video-headless --codec h265 --sample-rate 2500000 --duration 12
 ```
 
 See [`rf-demos/ofdm-ota/README.md`](rf-demos/ofdm-ota/README.md), [`reports/rf-demos/ofdm-ota-2board.md`](reports/rf-demos/ofdm-ota-2board.md), [`reports/rf-demos/long-range-video-1km.md`](reports/rf-demos/long-range-video-1km.md), and [`docs/em-to-antenna-and-ofdm-datapath.md`](docs/em-to-antenna-and-ofdm-datapath.md).
@@ -208,19 +187,7 @@ Then run the validator (expects **7/7** conducted captures to pass `service_ok`,
 
 ---
 
-## 3. Portable Demo Packaging
-
-Build self-contained bundles to copy to another machine:
-
-```bash
-./ofdm-link package file     # -> dist/ofdm-link-file-transfer-YYYYMMDD.tar.gz
-./ofdm-link package video    # -> dist/ofdm-link-live-video-YYYYMMDD.tar.gz
-./ofdm-link package full     # -> ../../output/plutosky-qpsk-live-video-demo-YYYYMMDD.tar.gz
-```
-
----
-
-## 4. Legacy / Reference (`legacy/`)
+## 3. Legacy / Reference (`legacy/`)
 
 Openwifi on these PlutoSky 7020 (`clg400`) boards is **blocked** (`legacy/README.md`). The standalone C99 `IMG1` and `VID1` IP transfer apps under `legacy/app/` remain host-verified over `127.0.0.1` loopback:
 

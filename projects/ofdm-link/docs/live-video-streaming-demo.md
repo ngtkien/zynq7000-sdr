@@ -180,7 +180,6 @@ encode-to-reassembly latency on a one-host bench.
 |---|---|
 | [`scripts/run-qpsk-live-video-rx.sh`](../scripts/run-qpsk-live-video-rx.sh) | RX only (Mac or Linux); start first |
 | [`scripts/run-qpsk-live-video-tx.sh`](../scripts/run-qpsk-live-video-tx.sh) | TX only on this PC; default 30 s + MP4 |
-| [`scripts/run-qpsk-live-video-ws9.sh`](../scripts/run-qpsk-live-video-ws9.sh) | One Linux host, both boards, Hyprland workspace 9 |
 
 Environment overrides: `TX_URI`, `RX_URI`, `VIDEO_TX_DURATION`, `VIDEO_SOURCE_MODE`,
 `VIDEO_FILE`, `OFDM_DEMO_WS`.
@@ -231,4 +230,3 @@ Full stage-by-stage write-up: [`live-video-datapath.md`](live-video-datapath.md)
 - File-transfer demo (same RF link, different host framing): [`../rf-demos/qpsk-file-transfer/README.md`](../rf-demos/qpsk-file-transfer/README.md)
 - All examples index: [`../EXAMPLES.md`](../EXAMPLES.md)
 - Original M-D1-GR metrics report: [`../reports/rf-demos/live-video-qpsk.md`](../reports/rf-demos/live-video-qpsk.md)
-- Package portable file-transfer tarball: [`../scripts/package-qpsk-file-transfer.sh`](../scripts/package-qpsk-file-transfer.sh)

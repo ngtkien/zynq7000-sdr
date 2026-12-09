@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Live-video TX launcher (Linux or macOS). Start RX first, then run TX.
-# Default board: ip:192.168.5.201
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROJECTS="$(cd "$ROOT/.." && pwd)"
 # shellcheck source=lib/bench-env.sh
-[[ -f "$ROOT/scripts/lib/bench-env.sh" ]] && { source "$ROOT/scripts/lib/bench-env.sh"; ofdm_load_bench_env "$ROOT"; }
+source "$ROOT/scripts/lib/bench-env.sh"
+ofdm_load_bench_env "$ROOT"
 # shellcheck source=lib/linux-gui-env.sh
 source "$ROOT/scripts/lib/linux-gui-env.sh"
 ofdm_detect_linux_gui
@@ -17,7 +17,6 @@ else
 fi
 
 TX_DIR="$ROOT/rf-demos/qpsk-live-video/TX"
-TX_URI="${TX_URI:-ip:192.168.5.201}"
 DURATION="${VIDEO_TX_DURATION:-30}"
 DEFAULT_MP4="$PROJECTS/samples/sample.mp4"
 if [[ -z "${VIDEO_SOURCE_MODE:-}" ]]; then

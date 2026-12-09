@@ -14,38 +14,24 @@ desktops (GNOME/KDE/X11/Wayland).
 Check:
 
 ```bash
-./check-deps.sh
+../../ofdm-link doctor --offline
 ```
 
-## Quick start (one PC, two boards)
+## Quick start (split RX / TX)
 
 1. Put the file to send in `TX/` (default `sample.jpg` is included).
-2. Set board URIs if needed (defaults match the lab bench):
+2. Set board URIs if needed (`bench.env` or env vars).
+3. Start **RX first**, then **TX**:
 
 ```bash
-export TX_URI=ip:192.168.5.201
-export RX_URI=ip:192.168.5.200
+# Terminal 1 (RX host):
+../../scripts/run-qpsk-file-transfer-rx.sh --rx-uri ip:192.168.5.200 --out received.jpg
+
+# Terminal 2 (TX host):
+../../scripts/run-qpsk-file-transfer-tx.sh --tx-uri ip:192.168.5.201 --file sample.jpg
 ```
 
-3. From a **desktop terminal** (so Qt has a display), or use `../../ofdm-link qpsk-file-demo`:
-
-```bash
-# Portable launcher (auto-detects Hyprland / Wayland / X11)
-../../scripts/run-qpsk-file-transfer.sh
-
-# Or Hyprland workspace 9
-../../scripts/run-qpsk-file-transfer-ws9.sh
-
-# Custom URIs / file
-../../scripts/run-qpsk-file-transfer.sh \
-  --tx-uri ip:192.168.2.1 \
-  --rx-uri ip:192.168.2.2 \
-  --file sample.jpg
-```
-
-RX starts first, TX auto-sends after ~12 s. Apps **stay open** and show a Qt
-alert (`send done done` / `receive done done`). Pass `--stop` to quit on
-completion instead.
+Apps **stay open** and show a Qt alert (`send done done` / `receive done done`). Pass `--stop` to quit on completion instead.
 
 Manual (two terminals):
 
@@ -140,14 +126,3 @@ Each on-wire frame is `146` bytes by default (`repet=3`, `payload_data_len=36`):
     the new copy passes per-frame CRC-32 (and never replaced by a corrupted copy).
   - Once all expected frames arrive, RX still verifies whole-file encoded
     length/CRC-32 and decoded file length/CRC-32 before writing the output file.
-
-## Package for another PC
-
-From the repo:
-
-```bash
-projects/ofdm-link/scripts/package-qpsk-file-transfer.sh
-```
-
-That writes a tarball under `projects/ofdm-link/dist/`. Copy it to the other
-machine, extract, run `./check-deps.sh`, then `./run.sh`.

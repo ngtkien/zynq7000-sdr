@@ -95,15 +95,78 @@ def decode_full_frame(iq, start):
     return {'rate': rate, 'len': length, 'parity_ok': parity_ok, 'tail_ok': tail_ok,
             'psdu': psdu, 'service_ok': service_ok, 'fcs_ok': fcs_ok, 'nsym': nsym}
 
+def decode_signal(carriers):
+    bits = [1 if c.real > 0 else 0 for c in carriers]
+    deint = deinterleave(bits, 6)
+    dec = depunc_viterbi(deint, 6, terminated=True)
+    sig24 = dec[:24]
+    strbits = ''.join(map(str, sig24))
+    rate = RATE_BITS.get(strbits[:4], 0)
+    length = int(strbits[5:17][::-1], 2)
+    parity_ok = sum(sig24[:18]) % 2 == 0
+    return rate, length, parity_ok, sig24
+
+
+def extract_signal_symbols(iq, start, nsym):
+    """Return (list_of_48_carrier_lists, coarse_cfo_rad) starting at SIGNAL."""
+    samples = iq[start:]
+    sts = samples[80:160]
+    coarse = cmath.phase(sum(sts[i]*sts[i+16].conjugate() for i in range(len(sts)-16)))/16
+    data = np.array([c*cmath.exp(complex(0, nn*coarse)) for nn, c in enumerate(samples[320:], start=128)])
+    lts = samples[160+32:160+160]
+    lts = np.array([c*cmath.exp(complex(0, nn*coarse)) for nn, c in enumerate(lts)])
+    lts1 = np.fft.fft(lts[:64]); lts2 = np.fft.fft(lts[64:128])
+    gain = dict((c, (lts1[FFT_MAPPING[c]]+lts2[FFT_MAPPING[c]])/2*LTS_REF[c]) for c in SUBCARRIERS)
+    out = []
+    idx = 0
+    for s in range(nsym):
+        if idx+80 > len(data): break
+        symbol = np.fft.fft(data[idx+16:idx+80]); idx += 80
+        symd = dict((c, symbol[FFT_MAPPING[c]]) for c in SUBCARRIERS)
+        p = POLARITY[s % len(POLARITY)]
+        for c, pp in zip(PILOT_SUBCARRIERS, [p,p,p,-p]):
+            symd[c] *= pp
+        beta = cmath.phase(sum(symd[c].conjugate()*gain[c] for c in PILOT_SUBCARRIERS))
+        carriers = []
+        for c in SUBCARRIERS:
+            if c in PILOT_SUBCARRIERS: continue
+            symd[c] *= cmath.exp(complex(0, beta))
+            symd[c] /= gain[c]
+            carriers.append(symd[c])
+        out.append(carriers)
+    return out, coarse
+
+
+def run_signal_checks(files):
+    for path in files:
+        iq = load(str(path))
+        starts = find_packets(iq, stride=2)
+        name = path.name[:26]
+        if not starts:
+            print(f'{name}: no packets found')
+            continue
+        start, _ = max(starts, key=lambda x: x[1])
+        syms, cfo = extract_signal_symbols(iq, start, 4)
+        if not syms:
+            print(f'{name}: no symbols')
+            continue
+        rate, length, pok, _ = decode_signal(syms[0])
+        print(f'{name}: start={start} rate={rate} len={length} parity_ok={pok} cfo={cfo*20e6/(2*np.pi):.0f}Hz nsyms_found={len(syms)}')
+
+
 def main():
     ap = argparse.ArgumentParser()
     default_dir = Path(__file__).resolve().parents[4] / "thirdparty/open-sdr/openofdm/testing_inputs/conducted"
     ap.add_argument('--input-dir', default=str(default_dir))
+    ap.add_argument('--signal', action='store_true', help='Run SIGNAL-field / coarse CFO check instead of full PSDU+FCS decode')
     args = ap.parse_args()
     files = sorted(Path(args.input_dir).glob('dot11a_*.dat'))
     if not files:
         print(f'no captures found in {args.input_dir}')
         sys.exit(1)
+    if args.signal:
+        run_signal_checks(files)
+        return
     failures = 0
     for path in files:
         name = path.name.split('_qos')[0]

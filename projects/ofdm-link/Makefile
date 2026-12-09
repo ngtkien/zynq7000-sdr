@@ -3,16 +3,16 @@
 CLI := ./ofdm-link
 
 .PHONY: help doctor doctor-offline config \
-	qpsk-file-demo qpsk-file-rx qpsk-file-tx \
-	qpsk-video-rx qpsk-video-tx qpsk-video-demo qpsk-video-bench \
-	file-demo file-rx file-tx \
-	video-rx video-tx video-demo video-bench \
-	ofdm-demo ofdm-bench ofdm-file \
-	ofdm-video-rx ofdm-video-tx ofdm-video-headless ofdm-video-record \
+	qpsk-file-rx qpsk-file-tx \
+	qpsk-video-rx qpsk-video-tx \
+	file-rx file-tx \
+	video-rx video-tx \
+	ofdm-bench ofdm-file-rx ofdm-file-tx \
+	ofdm-video-rx ofdm-video-tx \
+	ofdm-lr-video-rx ofdm-lr-video-tx \
 	waveform-basic waveform-mod waveform-ofdm \
 	sim sim-all sim-e2e sim-gui refdec \
-	app app-test test-unit \
-	package-file package-video package-full
+	app app-test test-unit
 
 help: ## Show available targets
 	@echo "ofdm-link targets (wraps $(CLI)):"
@@ -28,9 +28,6 @@ doctor-offline: ## Check host deps and assets without probing boards
 config: ## Show resolved configuration (bench.env + env overrides)
 	@$(CLI) config
 
-qpsk-file-demo: ## Run QPSK file-transfer RX + TX on this PC
-	@$(CLI) qpsk-file-demo
-
 qpsk-file-rx: ## Run QPSK file-transfer RX only
 	@$(CLI) qpsk-file-rx
 
@@ -43,28 +40,19 @@ qpsk-video-rx: ## Run QPSK live-video RX only (start before TX)
 qpsk-video-tx: ## Run QPSK live-video TX only (30s MP4 loop)
 	@$(CLI) qpsk-video-tx
 
-qpsk-video-demo: ## Run QPSK live-video RX + TX on one PC
-	@$(CLI) qpsk-video-demo
-
-qpsk-video-bench: ## Run automated QPSK live-video benchmark (RUN=name)
-	@$(CLI) qpsk-video-bench $(or $(RUN),bench-demo)
-
-file-demo: qpsk-file-demo
 file-rx: qpsk-file-rx
 file-tx: qpsk-file-tx
 video-rx: qpsk-video-rx
 video-tx: qpsk-video-tx
-video-demo: qpsk-video-demo
-video-bench: qpsk-video-bench
-
-ofdm-demo: ## Run full 2-board OFDM OTA suite (bench+file+720p)
-	@$(CLI) ofdm-demo
 
 ofdm-bench: ## Run multi-rate (6..36 Mbps) OFDM OTA benchmark
 	@$(CLI) ofdm-bench
 
-ofdm-file: ## Run >=256 KB SHA-256 OFDM file transfer
-	@$(CLI) ofdm-file
+ofdm-file-rx: ## Run >=256 KB SHA-256 OFDM file-transfer RX (start before TX)
+	@$(CLI) ofdm-file-rx
+
+ofdm-file-tx: ## Run >=256 KB SHA-256 OFDM file-transfer TX
+	@$(CLI) ofdm-file-tx
 
 ofdm-video-rx: ## Run 720p MJPEG OFDM RX GUI
 	@$(CLI) ofdm-video-rx
@@ -72,11 +60,11 @@ ofdm-video-rx: ## Run 720p MJPEG OFDM RX GUI
 ofdm-video-tx: ## Run 720p MJPEG OFDM TX
 	@$(CLI) ofdm-video-tx
 
-ofdm-video-headless: ## Run 720p MJPEG OFDM headless benchmark
-	@$(CLI) ofdm-video-headless
+ofdm-lr-video-rx: ## Run 1 km H.264/H.265 1x2 MRC RX GUI
+	@$(CLI) ofdm-lr-video-rx
 
-ofdm-video-record: ## Record dual TX/RX 720p OFDM GUI demo
-	@$(CLI) ofdm-video-record
+ofdm-lr-video-tx: ## Run 1 km H.264/H.265 1x2 MRC TX GUI
+	@$(CLI) ofdm-lr-video-tx
 
 waveform-basic: ## Run OOK/AM/NBFM/2-FSK waveform-lab demos
 	@$(CLI) waveform basic
@@ -115,12 +103,3 @@ test-unit: ## Run offline unit tests (QPSK, OVID+GF256, bench-env, sdcard, cimg)
 			if [[ -e "$$s" ]]; then bash "$$s"; fi; \
 		done; \
 		python3 -m unittest discover -s tests -p "test_*.py" -v'
-
-package-file: ## Build portable file-transfer tarball under dist/
-	@$(CLI) package file
-
-package-video: ## Build portable live-video tarball under dist/
-	@$(CLI) package video
-
-package-full: ## Build full SD/firmware/host/evidence bundle under output/
-	@$(CLI) package full

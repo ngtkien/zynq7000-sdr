@@ -163,20 +163,6 @@ live-video-demo/
   run-tx.sh / run-rx.sh       ← thin wrappers (added by packager)
 ```
 
-Build from the monorepo:
-
-```bash
-# Host app only
-projects/ofdm-link/scripts/package-qpsk-live-video-host.sh
-# → projects/ofdm-link/dist/ofdm-link-live-video-YYYYMMDD.tar.gz
-
-# Full deliverable: SD/BOOT/FPGA-in-BOOT/kernel/rootfs + host + docs
-projects/ofdm-link/scripts/package-qpsk-live-video-bundle.sh
-# → output/plutosky-qpsk-live-video-demo-YYYYMMDD/
-# → output/plutosky-qpsk-live-video-demo-YYYYMMDD.tar.gz
-#    (gitignored under /output/)
-```
-
 Nothing else from `sim/`, `legacy/`, openwifi, or ZedBoard docs is
 required to run or explain this demo.
 

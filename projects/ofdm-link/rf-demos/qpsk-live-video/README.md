@@ -5,8 +5,7 @@ JPEG video over the vendor-firmware QPSK link (same RF path as file-transfer).
 **Standalone kit (OS / FPGA / portable split):** [`DEMO-KIT.md`](DEMO-KIT.md)  
 **Full operator guide:** [`../../docs/live-video-streaming-demo.md`](../../docs/live-video-streaming-demo.md)  
 **Datapath (TX→RX):** [`../../docs/live-video-datapath.md`](../../docs/live-video-datapath.md)  
-**Milestone reports:** [live-video-qpsk.md](../../reports/rf-demos/live-video-qpsk.md), [live-video-mp4-split-pc.md](../../reports/rf-demos/live-video-mp4-split-pc.md)  
-**Package tarball:** `../../scripts/package-qpsk-live-video-host.sh`
+**Milestone reports:** [live-video-qpsk.md](../../reports/rf-demos/live-video-qpsk.md), [live-video-mp4-split-pc.md](../../reports/rf-demos/live-video-mp4-split-pc.md)
 
 ## Bench split
 
@@ -76,40 +75,6 @@ python3 projects/ofdm-link/rf-demos/qpsk-live-video/TX/video_tx.py \
 
 - `--android-bind` (env `VIDEO_NET_BIND`, default `127.0.0.1`): bind address for the TCP listener; pass `0.0.0.0` only if you explicitly want all interfaces.
 - `--android-token` (env `VIDEO_NET_TOKEN`, default empty): when set, the client must send the exact UTF-8 token bytes at the start of the TCP connection before `[4-byte big-endian uint32 length][JPEG bytes]` frames.
-
-## One-host / Hyprland
-
-```bash
-projects/ofdm-link/scripts/run-qpsk-live-video-ws9.sh
-```
-
-That starts RX then TX on workspace 9 (both boards on one Linux PC).
-
-## Per-frame latency measurement
-
-Both `video_tx.py` and `video_rx.py` accept `--metrics-log` (and record both `mono` and UTC `wall` timestamps per frame without modifying the RF packet format):
-
-```bash
-# On RX host (start first)
-projects/ofdm-link/scripts/run-qpsk-live-video-rx.sh --metrics-log /tmp/rx-metrics.jsonl
-
-# On TX host
-projects/ofdm-link/scripts/run-qpsk-live-video-tx.sh --duration 30 --metrics-log /tmp/tx-metrics.jsonl
-```
-
-Copy the RX log to the analysis host (if TX and RX ran on two separate PCs) and analyze:
-
-```bash
-# Single PC (shared monotonic clock)
-python3 projects/ofdm-link/rf-demos/qpsk-live-video/analyze_benchmark.py \
-  --tx-log /tmp/tx-metrics.jsonl --rx-log /tmp/rx-metrics.jsonl \
-  --clock mono --per-frame-csv /tmp/per-frame-latency.csv
-
-# Two separate distant PCs (ensure both hosts are NTP/Chrony-synced; optionally pass --clock-offset-ms)
-python3 projects/ofdm-link/rf-demos/qpsk-live-video/analyze_benchmark.py \
-  --tx-log /tmp/tx-metrics.jsonl --rx-log /tmp/rx-metrics.jsonl \
-  --clock wall --per-frame-csv /tmp/per-frame-latency.csv
-```
 
 ## Multi-stage GUI inspector
 
