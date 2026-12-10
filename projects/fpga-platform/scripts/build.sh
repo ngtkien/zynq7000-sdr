@@ -65,11 +65,11 @@ export ADI_IGNORE_VERSION_CHECK=1
 export REQUIRED_VIVADO_VERSION=2026.1
 # shellcheck source=projects/fpga-platform/scripts/adi-libs.sh
 source "$ROOT/projects/fpga-platform/scripts/adi-libs.sh"
-if missing=$(fpga_platform_adi_ips_missing "$ADI_HDL_DIR"); [[ -n "$missing" ]]; then
+if missing=$(fpga_platform_adi_ips_missing "$ADI_HDL_DIR" "$BOARD"); [[ -n "$missing" ]]; then
   if [[ $WITH_LIBS -eq 1 ]]; then
-    "$ROOT/projects/fpga-platform/scripts/build-libs.sh"
+    "$ROOT/projects/fpga-platform/scripts/build-libs.sh" "$BOARD"
   else
-    fpga_platform_require_adi_libs
+    fpga_platform_require_adi_libs "$BOARD"
   fi
 fi
 # shellcheck source=projects/fpga-platform/scripts/vivado-env.sh
@@ -78,7 +78,7 @@ fpga_platform_prepare_vivado
 
 mkdir -p "$BUILD"
 cp "$BOARDDIR"/system_project.tcl "$BOARDDIR"/system_bd.tcl \
-   "$BOARDDIR"/system_top.v "$BOARDDIR"/system_constr.xdc "$BUILD/"
+   "$BOARDDIR"/system_top.v "$BOARDDIR"/system_constr*.xdc "$BUILD/"
 
 cd "$BUILD"
 if [[ $PROJECT_ONLY -eq 1 ]]; then
@@ -142,28 +142,13 @@ if [[ $PROJECT_ONLY -eq 1 ]]; then
   echo "== project ready in $BUILD"
   [[ -n $xpr ]] && echo "   GUI: vivado \"$xpr\""
 else
-  BIT_FILE=$BUILD/plutosky_7020.runs/impl_1/system_top.bit
-  if [[ -f "$BIT_FILE" ]]; then
+  BIT_FILE=$BUILD/${BOARD}.runs/impl_1/system_top.bit
+  [[ -f "$BIT_FILE" ]] || BIT_FILE=$(find "$BUILD" -maxdepth 4 -name 'system_top.bit' | head -1 || true)
+  if [[ -n "$BIT_FILE" && -f "$BIT_FILE" ]]; then
     mkdir -p "$BUILD/release"
-    python3 - "$BIT_FILE" "$BUILD/release/system_top.bit.bin" <<'PY'
-import sys
-src, dst = sys.argv[1], sys.argv[2]
-with open(src, 'rb') as fh:
-    data = fh.read()
-sync = data.find(b'\xaa\x99\x55\x66')
-if sync < 0:
-    sys.exit("sync word not found — not a valid .bit file")
-payload = data[sync:]
-pad = (-len(payload)) % 4
-if pad:
-    payload += b'\x00' * pad
-out = bytearray()
-for i in range(0, len(payload), 4):
-    out += payload[i:i+4][::-1]
-with open(dst, 'wb') as fh:
-    fh.write(bytes(out))
-print(f"   bit.bin written: {dst} ({len(out)} bytes)")
-PY
+    python3 "$ROOT/projects/fpga-platform/scripts/bit_to_bitbin.py" \
+      "$BIT_FILE" "$BUILD/release/system_top.bit.bin" \
+      --board "$BOARD" --profile "$PROFILE"
   fi
   echo "== build finished, artifacts in $BUILD"
 fi

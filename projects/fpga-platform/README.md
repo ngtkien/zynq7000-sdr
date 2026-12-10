@@ -84,12 +84,14 @@ inside this repository, no manual GUI steps.
 
 ```
 boards/plutosky_7020/     CLG400 board target
+boards/zedboard_fmcomms2/ CLG484 ZedBoard + AD-FMCOMMS2/3 board target (`direct l_clk DMAC`)
 rtl/user_slot/            user DSP slot profiles (`dfe_rf` v2.1, shared CDC XDC)
 rtl/ofdm_phy/             `ofdm_phy` v4.2 + `ofdm_trx_siso` v5.0 (HW TX + 256-QAM + SFO + mailbox)
 rtl/ofdm_mimo/            `ofdm_rx_mimo` v5.1 (dual-ch 1x2 MRC / 2x2 Alamouti + 256-QAM)
+target/sdr-node-ctl       portable POSIX /bin/sh target FW->PL->AD9361 controller (PlutoSky + ZedBoard)
 scripts/build.sh          workload-aware batch build runner (Vivado 2026.1)
-scripts/load-bypass-fpga.sh  runtime PL reload on vendor rootfs
-scripts/package-boot.sh   .bit → .bit.bin (+ optional BOOT.BIN)
+scripts/load-fpga.sh      package-checked multi-board runtime PL reload (wraps load-bypass-fpga.sh)
+scripts/package-boot.sh   .bit → .bit.bin + bitstream-meta.json (+ optional BOOT.BIN)
 docs/                     block-design, runtime-load, dfe-rf-slot, ofdm-phy-slot, test-plan
 tests/                    sim testbenches (`sim/`), HW tests (`hw/`), SSH libs (`lib/`), RF (`rf/`)
 ```

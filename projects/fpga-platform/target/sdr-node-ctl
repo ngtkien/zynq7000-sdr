@@ -1,0 +1,862 @@
+#!/bin/sh
+# Portable FW -> PL -> AD9361 target control utility for Zynq-7020 SDR boards.
+# Supports PlutoSky 7020 (vendor v0.38 / PetaLinux) and ZedBoard + AD-FMCOMMS2/3
+# (ADI Kuiper Linux) using pure POSIX /bin/sh with zero Python dependency.
+#
+# Subcommands:
+#   sdr-node-ctl [--sysroot DIR] [--mock-mmio-file FILE] status [--json] [--probe-slot]
+#   sdr-node-ctl load-fpga <profile_or_path.bit.bin> [--expected-board B] [--part P]
+#   sdr-node-ctl mode <raw-iio|ofdm-hyb-rx|ofdm-standalone-rx|ofdm-standalone-tx|ofdm-mimo-rx> [--require-2rx]
+#   sdr-node-ctl rf <get|set> [--freq HZ] [--rx-lo HZ] [--tx-lo HZ] [--fs HZ] [--bw HZ]
+#                             [--rx-gain DB] [--rx0-gain DB] [--rx1-gain DB]
+#                             [--gain-mode manual|slow_attack|fast_attack]
+#                             [--tx-atten DB] [--ensm fdd|sleep|alert] [--tx-source dma|pl|dds]
+#   sdr-node-ctl reg <read|write> <hex_offset> [hex_value]
+
+set -eu
+
+SYSROOT=${SDR_NODE_SYSROOT:-}
+MOCK_MMIO_FILE=${SDR_NODE_MOCK_MMIO:-}
+SLOT_MAGIC_EXPECT="0x44464531"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --sysroot)
+      SYSROOT=${2:?missing dir for --sysroot}
+      shift 2
+      ;;
+    --mock-mmio-file)
+      MOCK_MMIO_FILE=${2:?missing file for --mock-mmio-file}
+      shift 2
+      ;;
+    -h|--help)
+      sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+[ $# -ge 1 ] || { echo "Usage: sdr-node-ctl {status|load-fpga|mode|rf|reg} ..." >&2; exit 2; }
+CMD=$1
+shift
+
+die() {
+  echo "sdr-node-ctl: ERROR: $*" >&2
+  exit 1
+}
+
+read_txt() {
+  _path="$1"
+  _def="${2:-}"
+  if [ -r "$_path" ]; then
+    tr -d '\000\r' < "$_path" | head -n 1
+  else
+    printf '%s' "$_def"
+  fi
+}
+
+find_iio_dev() {
+  _want="$1"
+  for _d in "$SYSROOT"/sys/bus/iio/devices/iio:device*; do
+    [ -d "$_d" ] || continue
+    if [ "$(read_txt "$_d/name")" = "$_want" ]; then
+      printf '%s' "$_d"
+      return 0
+    fi
+  done
+  return 1
+}
+
+norm_hex32() {
+  case "$1" in
+    0x*|0X*)
+      _hex=${1#0x}
+      _hex=${_hex#0X}
+      _hex=$(printf '%s' "$_hex" | tr 'a-f' 'A-F')
+      while [ "${#_hex}" -lt 8 ]; do
+        _hex="0$_hex"
+      done
+      printf '0x%s' "$_hex"
+      ;;
+    *)
+      printf '0x%08X' "$1" 2>/dev/null || printf '%s' "$1"
+      ;;
+  esac
+}
+
+mmio_read() {
+  _addr=$(norm_hex32 "$1")
+  if [ -n "$MOCK_MMIO_FILE" ]; then
+    [ -f "$MOCK_MMIO_FILE" ] || return 1
+    _val=$(awk -F= -v a="$_addr" '
+      toupper($1) == toupper(a) {print $2; found=1; exit}
+      END {if (!found) exit 1}
+    ' "$MOCK_MMIO_FILE" 2>/dev/null || true)
+    [ -n "$_val" ] || return 1
+    norm_hex32 "$_val"
+    return 0
+  fi
+  if command -v devmem >/dev/null 2>&1; then
+    _out=$( (devmem "$_addr") 2>/dev/null || true )
+    [ -n "$_out" ] || return 1
+    printf '%s' "$_out" | awk '{print $1}'
+    return 0
+  fi
+  return 1
+}
+
+mmio_write() {
+  _addr=$(norm_hex32 "$1")
+  _val=$(norm_hex32 "$2")
+  if [ -n "$MOCK_MMIO_FILE" ]; then
+    _tmp="${MOCK_MMIO_FILE}.tmp.$$"
+    touch "$MOCK_MMIO_FILE"
+    awk -F= -v a="$_addr" -v v="$_val" '
+      BEGIN {done=0}
+      toupper($1) == toupper(a) {print a "=" v; done=1; next}
+      NF >= 2 {print $0}
+      END {if (!done) print a "=" v}
+    ' "$MOCK_MMIO_FILE" > "$_tmp"
+    mv "$_tmp" "$MOCK_MMIO_FILE"
+    return 0
+  fi
+  command -v devmem >/dev/null 2>&1 || die "devmem command not available"
+  devmem "$_addr" 32 "$_val" >/dev/null
+}
+
+proc_running() {
+  _name="$1"
+  if [ -n "$SYSROOT" ]; then
+    [ -f "$SYSROOT/var/run/${_name}.pid" ] && return 0
+    return 1
+  fi
+  pidof "$_name" >/dev/null 2>&1 && return 0
+  pgrep -x "$_name" >/dev/null 2>&1 && return 0
+  return 1
+}
+
+stop_proc() {
+  _name="$1"
+  if [ -n "$SYSROOT" ]; then
+    rm -f "$SYSROOT/var/run/${_name}.pid"
+    return 0
+  fi
+  killall "$_name" >/dev/null 2>&1 || true
+  sleep 0.2
+  killall -9 "$_name" >/dev/null 2>&1 || true
+}
+
+start_iiod_if_missing() {
+  if [ -n "$SYSROOT" ]; then
+    mkdir -p "$SYSROOT/var/run"
+    echo "100" > "$SYSROOT/var/run/iiod.pid"
+    return 0
+  fi
+  if proc_running iiod; then
+    return 0
+  fi
+  _bin=""
+  for _cand in /usr/sbin/iiod /usr/bin/iiod; do
+    if [ -x "$_cand" ]; then
+      _bin=$_cand
+      break
+    fi
+  done
+  [ -n "$_bin" ] || return 0
+  if command -v start-stop-daemon >/dev/null 2>&1; then
+    start-stop-daemon -S -b -q -m -p /var/run/iiod.pid -x "$_bin" -- -D >/dev/null 2>&1 </dev/null || true
+  else
+    "$_bin" -D >/dev/null 2>&1 </dev/null &
+  fi
+  sleep 0.5
+}
+
+detect_board() {
+  DT_MODEL=$(read_txt "$SYSROOT/proc/device-tree/model" "")
+  SYSID_PRESENT=0
+  SYSID_STR=""
+  for _sd in "$SYSROOT"/sys/bus/platform/devices/*axi-sysid*; do
+    if [ -d "$_sd" ]; then
+      SYSID_PRESENT=1
+      if [ -r "$_sd/sysid" ]; then
+        SYSID_STR=$(read_txt "$_sd/sysid" "")
+      fi
+      break
+    fi
+  done
+
+  _ml=$(printf '%s' "$DT_MODEL" | tr 'A-Z' 'a-z')
+  case "$_ml" in
+    *zed*|*zedboard*|*fmcomms*)
+      BOARD_FAMILY="zedboard_fmcomms2"
+      EXPECTED_PART="7z020clg484"
+      HAS_TX_PA="false"
+      MAX_OFDM_FS=50000000
+      ;;
+    *pluto*|*z7020*)
+      BOARD_FAMILY="plutosky_7020"
+      EXPECTED_PART="7z020clg400"
+      HAS_TX_PA="true"
+      MAX_OFDM_FS=61440000
+      ;;
+    *)
+      if [ "$SYSID_PRESENT" -eq 1 ]; then
+        BOARD_FAMILY="zedboard_fmcomms2"
+        EXPECTED_PART="7z020clg484"
+        HAS_TX_PA="false"
+        MAX_OFDM_FS=50000000
+      else
+        BOARD_FAMILY="unknown"
+        EXPECTED_PART="unknown"
+        HAS_TX_PA="false"
+        MAX_OFDM_FS=61440000
+      fi
+      ;;
+  esac
+}
+
+detect_fpga_slot() {
+  _force_probe=${1:-0}
+  FPGA_STATE=$(read_txt "$SYSROOT/sys/class/fpga_manager/fpga0/state" "unknown")
+  KNOWN_PROFILE=$(read_txt "$SYSROOT/var/run/sdr-node-profile" "")
+  if [ -z "$KNOWN_PROFILE" ] && [ -n "$SYSID_STR" ]; then
+    case "$SYSID_STR" in
+      *fpga-platform:*)
+        KNOWN_PROFILE=${SYSID_STR#*fpga-platform:}
+        KNOWN_PROFILE=$(printf '%s' "$KNOWN_PROFILE" | awk '{print $1}')
+        ;;
+    esac
+  fi
+
+  SLOT_MAGIC=""
+  SLOT_VERSION=""
+  SLOT_PRESENT="false"
+  FPGA_PROFILE=${KNOWN_PROFILE:-unknown}
+  RX_CHANNELS_CPACK=2
+
+  _should_probe=0
+  if [ "$_force_probe" -eq 1 ]; then
+    _should_probe=1
+  elif [ "$KNOWN_PROFILE" = "bypass" ] || [ "$KNOWN_PROFILE" = "vendor" ]; then
+    _should_probe=0
+  elif [ -e "$SYSROOT/dev/uio0" ] || [ -n "$KNOWN_PROFILE" ] || [ -n "$MOCK_MMIO_FILE" ]; then
+    _should_probe=1
+  fi
+
+  if [ "$_should_probe" -eq 1 ]; then
+    _m=$(mmio_read 0x43C00000 || true)
+    if [ "$_m" = "$SLOT_MAGIC_EXPECT" ]; then
+      SLOT_MAGIC=$_m
+      SLOT_VERSION=$(mmio_read 0x43C00004 || printf '0x00000000')
+      SLOT_PRESENT="true"
+      case "$SLOT_VERSION" in
+        0x00020101|0x00020001)
+          FPGA_PROFILE="dfe_rf"
+          RX_CHANNELS_CPACK=2
+          ;;
+        0x00040202|0x00040102|0x00040002|0x00030002)
+          FPGA_PROFILE="ofdm_phy"
+          RX_CHANNELS_CPACK=1
+          ;;
+        0x00050002)
+          FPGA_PROFILE="ofdm_trx_siso"
+          RX_CHANNELS_CPACK=1
+          ;;
+        0x00050103)
+          FPGA_PROFILE="ofdm_rx_mimo"
+          RX_CHANNELS_CPACK=2
+          ;;
+      esac
+    fi
+  fi
+
+  if [ "$SLOT_PRESENT" = "false" ] && [ -z "$KNOWN_PROFILE" ]; then
+    FPGA_PROFILE="bypass_or_vendor"
+  fi
+}
+
+discover_sysfs_bindings() {
+  SPI_DRV="$SYSROOT/sys/bus/spi/drivers/ad9361"
+  ADC_DRV="$SYSROOT/sys/bus/platform/drivers/cf_axi_adc"
+  DDS_DRV="$SYSROOT/sys/bus/platform/drivers/cf_axi_dds"
+  DMA_DRV="$SYSROOT/sys/bus/platform/drivers/dma-axi-dmac"
+
+  SPI_DEVS=""
+  for _p in "$SPI_DRV"/spi*; do
+    [ -e "$_p" ] || continue
+    SPI_DEVS="$SPI_DEVS $(basename "$_p")"
+  done
+  [ -n "$SPI_DEVS" ] || {
+    for _p in "$SYSROOT"/sys/bus/spi/devices/spi*; do
+      [ -e "$_p" ] || continue
+      if [ "$(read_txt "$_p/modalias" "")" = "spi:ad9361" ] || [ -z "$SYSROOT" -a -e "$_p" ]; then
+        case "$(basename "$_p")" in
+          spi*.0) SPI_DEVS="$SPI_DEVS $(basename "$_p")" ;;
+        esac
+      fi
+    done
+  }
+  [ -n "$SPI_DEVS" ] || SPI_DEVS="spi0.0"
+
+  ADC_DEVS=""
+  for _p in "$ADC_DRV"/79020000.*; do
+    [ -e "$_p" ] || continue
+    ADC_DEVS="$ADC_DEVS $(basename "$_p")"
+  done
+  [ -n "$ADC_DEVS" ] || ADC_DEVS="79020000.cf-ad9361-lpc"
+
+  DDS_DEVS=""
+  for _p in "$DDS_DRV"/79024000.*; do
+    [ -e "$_p" ] || continue
+    DDS_DEVS="$DDS_DEVS $(basename "$_p")"
+  done
+  [ -n "$DDS_DEVS" ] || DDS_DEVS="79024000.cf-ad9361-dds-core-lpc"
+
+  DMA_DEVS=""
+  for _p in "$DMA_DRV"/7c400000.* "$DMA_DRV"/7c420000.*; do
+    [ -e "$_p" ] || continue
+    DMA_DEVS="$DMA_DEVS $(basename "$_p")"
+  done
+  if [ -z "$DMA_DEVS" ]; then
+    for _p in "$SYSROOT"/sys/bus/platform/devices/7c400000.* "$SYSROOT"/sys/bus/platform/devices/7c420000.*; do
+      [ -e "$_p" ] || continue
+      DMA_DEVS="$DMA_DEVS $(basename "$_p")"
+    done
+  fi
+}
+
+normalize_part_family() {
+  printf '%s' "$1" | tr 'A-Z' 'a-z' | sed -n 's/.*\(7z020clg[0-9]\{3\}\).*/\1/p'
+}
+
+resolve_firmware_for_profile() {
+  _prof="$1"
+  _fw_dir="$SYSROOT/lib/firmware"
+  for _cand in \
+    "fpga_${BOARD_FAMILY}_${_prof}.bit.bin" \
+    "fpga_plutosky_${_prof}.bit.bin" \
+    "fpga_platform_${_prof}.bit.bin" \
+    "fpga_${_prof}.bit.bin"; do
+    # Avoid suggesting a plutosky-prefixed image on ZedBoard
+    if [ "$BOARD_FAMILY" = "zedboard_fmcomms2" ]; then
+      case "$_cand" in
+        fpga_plutosky_*) continue ;;
+      esac
+    fi
+    if [ -f "$_fw_dir/$_cand" ]; then
+      printf '%s' "$_cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+validate_bitstream_identity() {
+  _fw_name="$1"
+  _exp_board="$2"
+  _exp_part="$3"
+
+  detect_board
+
+  if [ -n "$_exp_board" ] && [ "$BOARD_FAMILY" != "unknown" ] && [ "$_exp_board" != "$BOARD_FAMILY" ]; then
+    echo "sdr-node-ctl: ERROR: REFUSING CROSS-BOARD FLASH: target=${BOARD_FAMILY} (${EXPECTED_PART}), bitstream board=${_exp_board} (${_fw_name})" >&2
+    exit 2
+  fi
+
+  _norm_part=""
+  if [ -n "$_exp_part" ]; then
+    _norm_part=$(normalize_part_family "$_exp_part")
+  fi
+  if [ -n "$_norm_part" ] && [ "$EXPECTED_PART" != "unknown" ] && [ "$_norm_part" != "$EXPECTED_PART" ]; then
+    echo "sdr-node-ctl: ERROR: REFUSING CROSS-PART FLASH: target=${BOARD_FAMILY} (${EXPECTED_PART}), bitstream part=${_exp_part} (${_fw_name})" >&2
+    exit 2
+  fi
+
+  _lc_name=$(printf '%s' "$_fw_name" | tr 'A-Z' 'a-z')
+  if [ "$BOARD_FAMILY" = "zedboard_fmcomms2" ]; then
+    case "$_lc_name" in
+      *plutosky*|*clg400*)
+        echo "sdr-node-ctl: ERROR: REFUSING CROSS-BOARD FLASH: target=${BOARD_FAMILY} (${EXPECTED_PART}) cannot load ${_fw_name}" >&2
+        exit 2
+        ;;
+    esac
+  elif [ "$BOARD_FAMILY" = "plutosky_7020" ]; then
+    case "$_lc_name" in
+      *zedboard*|*fmcomms*|*clg484*)
+        echo "sdr-node-ctl: ERROR: REFUSING CROSS-BOARD FLASH: target=${BOARD_FAMILY} (${EXPECTED_PART}) cannot load ${_fw_name}" >&2
+        exit 2
+        ;;
+    esac
+  fi
+}
+
+cmd_status() {
+  _json=0
+  _probe=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) _json=1; shift ;;
+      --probe-slot) _probe=1; shift ;;
+      *) die "unknown status option: $1" ;;
+    esac
+  done
+
+  detect_board
+  detect_fpga_slot "$_probe"
+  _phy=$(find_iio_dev "ad9361-phy" || true)
+
+  _ensm=""; _rx_lo=""; _tx_lo=""; _fs=""; _rx_bw=""; _tx_bw=""
+  _rx0_g=""; _rx1_g=""; _tx0_a=""; _tx1_a=""; _temp=""
+  if [ -n "$_phy" ]; then
+    _ensm=$(read_txt "$_phy/ensm_mode" "")
+    _rx_lo=$(read_txt "$_phy/out_altvoltage0_RX_LO_frequency" "")
+    _tx_lo=$(read_txt "$_phy/out_altvoltage1_TX_LO_frequency" "")
+    _fs=$(read_txt "$_phy/in_voltage_sampling_frequency" "")
+    _rx_bw=$(read_txt "$_phy/in_voltage_rf_bandwidth" "")
+    _tx_bw=$(read_txt "$_phy/out_voltage_rf_bandwidth" "")
+    _rx0_g=$(read_txt "$_phy/in_voltage0_hardwaregain" "")
+    _rx1_g=$(read_txt "$_phy/in_voltage1_hardwaregain" "")
+    _tx0_a=$(read_txt "$_phy/out_voltage0_hardwaregain" "")
+    _tx1_a=$(read_txt "$_phy/out_voltage1_hardwaregain" "")
+    _temp=$(read_txt "$_phy/in_temp0_input" "")
+  fi
+
+  _iiod="false"; proc_running iiod && _iiod="true"
+  _txd="false"; proc_running pluto_ofdm_tx_daemon && _txd="true"
+  _rxd="false"; proc_running pluto_ofdm_rx_daemon && _rxd="true"
+
+  _has_2r2t="false"
+  if [ -n "$_phy" ] && [ -e "$_phy/in_voltage1_hardwaregain" ]; then
+    _has_2r2t="true"
+  fi
+
+  if [ "$_json" -eq 1 ]; then
+    printf '{\n'
+    printf '  "board_family": "%s",\n' "$BOARD_FAMILY"
+    printf '  "expected_part": "%s",\n' "$EXPECTED_PART"
+    printf '  "has_tx_pa": %s,\n' "$HAS_TX_PA"
+    printf '  "dt_model": "%s",\n' "$(printf '%s' "$DT_MODEL" | sed 's/"/\\"/g')"
+    printf '  "fpga_state": "%s",\n' "$FPGA_STATE"
+    printf '  "fpga_profile": "%s",\n' "$FPGA_PROFILE"
+    printf '  "user_slot_present": %s,\n' "$SLOT_PRESENT"
+    printf '  "user_slot_magic": "%s",\n' "${SLOT_MAGIC:-}"
+    printf '  "user_slot_version": "%s",\n' "${SLOT_VERSION:-}"
+    printf '  "rx_channels_cpack": %d,\n' "$RX_CHANNELS_CPACK"
+    printf '  "ad9361_2r2t": %s,\n' "$_has_2r2t"
+    printf '  "iiod_running": %s,\n' "$_iiod"
+    printf '  "ofdm_tx_daemon_running": %s,\n' "$_txd"
+    printf '  "ofdm_rx_daemon_running": %s,\n' "$_rxd"
+    printf '  "ensm_mode": "%s",\n' "$_ensm"
+    printf '  "rx_lo_hz": "%s",\n' "$_rx_lo"
+    printf '  "tx_lo_hz": "%s",\n' "$_tx_lo"
+    printf '  "fs_hz": "%s",\n' "$_fs"
+    printf '  "rx_bw_hz": "%s",\n' "$_rx_bw"
+    printf '  "tx_bw_hz": "%s",\n' "$_tx_bw"
+    printf '  "rx0_gain_db": "%s",\n' "$_rx0_g"
+    printf '  "rx1_gain_db": "%s",\n' "$_rx1_g"
+    printf '  "tx0_atten_db": "%s",\n' "$_tx0_a"
+    printf '  "tx1_atten_db": "%s",\n' "$_tx1_a"
+    printf '  "temp_millic": "%s"\n' "$_temp"
+    printf '}\n'
+  else
+    echo "Board Family : $BOARD_FAMILY ($EXPECTED_PART, has_tx_pa=$HAS_TX_PA)"
+    echo "DT Model     : ${DT_MODEL:-unknown}"
+    echo "FPGA State   : $FPGA_STATE (profile=$FPGA_PROFILE, cpack_rx=$RX_CHANNELS_CPACK)"
+    echo "User Slot    : present=$SLOT_PRESENT magic=${SLOT_MAGIC:-none} ver=${SLOT_VERSION:-none}"
+    echo "Daemons      : iiod=$_iiod ofdm_tx=$_txd ofdm_rx=$_rxd"
+    echo "AD9361       : ensm=$_ensm rx_lo=$_rx_lo tx_lo=$_tx_lo fs=$_fs rx_gain=($_rx0_g,$_rx1_g) tx_atten=($_tx0_a,$_tx1_a)"
+  fi
+}
+
+sysfs_write() {
+  _file="$1"
+  _val="$2"
+  if [ -n "$SYSROOT" ]; then
+    printf '%s\n' "$_val" >> "$_file"
+  else
+    printf '%s\n' "$_val" > "$_file"
+  fi
+}
+
+do_load_fpga() {
+  _target="$1"
+  _exp_board="${2:-}"
+  _exp_part="${3:-}"
+  _prof_hint="${4:-}"
+
+  detect_board
+
+  _fw_dir="$SYSROOT/lib/firmware"
+  mkdir -p "$_fw_dir"
+
+  _fw_name=$(basename "$_target")
+  validate_bitstream_identity "$_fw_name" "$_exp_board" "$_exp_part"
+
+  case "$_target" in
+    */*)
+      [ -f "$_target" ] || die "Bitstream file not found: $_target"
+      if [ "$(cd "$(dirname "$_target")" && pwd)/$(basename "$_target")" != "$(cd "$_fw_dir" && pwd)/$_fw_name" ]; then
+        cp -f "$_target" "$_fw_dir/$_fw_name"
+      fi
+      ;;
+    *.bit.bin)
+      [ -f "$_fw_dir/$_fw_name" ] || die "Firmware not found: $_fw_dir/$_fw_name"
+      ;;
+    *)
+      _prof_hint="$_target"
+      _fw_name=$(resolve_firmware_for_profile "$_target" || true)
+      [ -n "$_fw_name" ] || die "No /lib/firmware bitstream found for board=$BOARD_FAMILY profile=$_target"
+      validate_bitstream_identity "$_fw_name" "$_exp_board" "$_exp_part"
+      ;;
+  esac
+
+  if [ -z "$_prof_hint" ]; then
+    case "$_fw_name" in
+      *ofdm_trx_siso*) _prof_hint="ofdm_trx_siso" ;;
+      *ofdm_rx_mimo*)  _prof_hint="ofdm_rx_mimo" ;;
+      *ofdm_phy*)      _prof_hint="ofdm_phy" ;;
+      *dfe_rf*)        _prof_hint="dfe_rf" ;;
+      *bypass*)        _prof_hint="bypass" ;;
+    esac
+  fi
+
+  discover_sysfs_bindings
+
+  stop_proc pluto_ofdm_tx_daemon
+  stop_proc pluto_ofdm_rx_daemon
+  stop_proc iiod
+
+  # Unbind in safe dependency order (PHY -> ADC -> DDS -> DMACs)
+  for _d in $SPI_DEVS; do
+    if [ -e "$SPI_DRV/$_d" ] && [ -w "$SPI_DRV/unbind" ]; then
+      sysfs_write "$SPI_DRV/unbind" "$_d"
+    fi
+  done
+  for _d in $ADC_DEVS; do
+    if [ -e "$ADC_DRV/$_d" ] && [ -w "$ADC_DRV/unbind" ]; then
+      sysfs_write "$ADC_DRV/unbind" "$_d"
+    fi
+  done
+  for _d in $DDS_DEVS; do
+    if [ -e "$DDS_DRV/$_d" ] && [ -w "$DDS_DRV/unbind" ]; then
+      sysfs_write "$DDS_DRV/unbind" "$_d"
+    fi
+  done
+  for _d in $DMA_DEVS; do
+    if [ -e "$DMA_DRV/$_d" ] && [ -w "$DMA_DRV/unbind" ]; then
+      sysfs_write "$DMA_DRV/unbind" "$_d"
+    fi
+  done
+
+  _fpga_mgr="$SYSROOT/sys/class/fpga_manager/fpga0"
+  [ -d "$_fpga_mgr" ] || die "fpga_manager fpga0 not found under $_fpga_mgr"
+  printf '0\n' > "$_fpga_mgr/flags"
+  if ! printf '%s\n' "$_fw_name" > "$_fpga_mgr/firmware"; then
+    die "fpga_manager failed writing $_fw_name"
+  fi
+  if [ -n "$SYSROOT" ]; then
+    printf 'operating\n' > "$_fpga_mgr/state"
+  fi
+  _state=$(read_txt "$_fpga_mgr/state" "unknown")
+  [ "$_state" = "operating" ] || die "fpga0 state=$_state (expected operating)"
+
+  # Rebind in dependency order (DMACs -> ad9361 SPI -> DDS + ADC)
+  for _d in $DMA_DEVS; do
+    if [ ! -e "$DMA_DRV/$_d" ] || [ -n "$SYSROOT" ]; then
+      [ -w "$DMA_DRV/bind" ] && sysfs_write "$DMA_DRV/bind" "$_d" 2>/dev/null || true
+    fi
+  done
+  for _d in $SPI_DEVS; do
+    if [ ! -e "$SPI_DRV/$_d" ] || [ -n "$SYSROOT" ]; then
+      [ -w "$SPI_DRV/bind" ] && sysfs_write "$SPI_DRV/bind" "$_d" 2>/dev/null || true
+    fi
+  done
+  [ -z "$SYSROOT" ] && sleep 1.5
+  _retries=6
+  while [ "$_retries" -gt 0 ]; do
+    _all_bound=1
+    for _d in $DDS_DEVS; do
+      if [ ! -e "$DDS_DRV/$_d" ] || [ -n "$SYSROOT" ]; then
+        [ -w "$DDS_DRV/bind" ] && sysfs_write "$DDS_DRV/bind" "$_d" 2>/dev/null || true
+      fi
+      [ -e "$DDS_DRV/$_d" ] || _all_bound=0
+    done
+    for _d in $ADC_DEVS; do
+      if [ ! -e "$ADC_DRV/$_d" ] || [ -n "$SYSROOT" ]; then
+        [ -w "$ADC_DRV/bind" ] && sysfs_write "$ADC_DRV/bind" "$_d" 2>/dev/null || true
+      fi
+      [ -e "$ADC_DRV/$_d" ] || _all_bound=0
+    done
+    if [ "$_all_bound" -eq 1 ]; then
+      break
+    fi
+    _retries=$((_retries - 1))
+    [ -z "$SYSROOT" ] && sleep 0.5
+  done
+
+  find_iio_dev "cf-ad9361-lpc" >/dev/null || die "cf-ad9361-lpc failed to probe after FPGA reload"
+  mkdir -p "$SYSROOT/var/run"
+  if [ -n "$_prof_hint" ]; then
+    printf '%s\n' "$_prof_hint" > "$SYSROOT/var/run/sdr-node-profile"
+  fi
+  start_iiod_if_missing
+  echo "Loaded FPGA firmware: $_fw_name (board=$BOARD_FAMILY fpga0=$_state profile=${_prof_hint:-unknown})"
+}
+
+cmd_load_fpga() {
+  _target=""
+  _exp_board=""
+  _exp_part=""
+  _prof_hint=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --expected-board) _exp_board=${2:?missing board}; shift 2 ;;
+      --part) _exp_part=${2:?missing part}; shift 2 ;;
+      --profile) _prof_hint=${2:?missing profile}; shift 2 ;;
+      *)
+        if [ -z "$_target" ]; then
+          _target="$1"
+          shift
+        else
+          die "unexpected argument to load-fpga: $1"
+        fi
+        ;;
+    esac
+  done
+  [ -n "$_target" ] || die "load-fpga requires <profile_or_path.bit.bin>"
+  do_load_fpga "$_target" "$_exp_board" "$_exp_part" "$_prof_hint"
+}
+
+ensure_profile_or_fail() {
+  _need="$1"
+  detect_board
+  detect_fpga_slot 0
+  case "$_need" in
+    2rx)
+      [ "$RX_CHANNELS_CPACK" -eq 2 ] && return 0
+      for _try in bypass dfe_rf ofdm_rx_mimo; do
+        if resolve_firmware_for_profile "$_try" >/dev/null 2>&1; then
+          do_load_fpga "$_try" "$BOARD_FAMILY" "$EXPECTED_PART" "$_try"
+          detect_fpga_slot 0
+          return 0
+        fi
+      done
+      echo "sdr-node-ctl: ERROR: NEED_2RX_FPGA_RELOAD: active profile=$FPGA_PROFILE has cpack_rx=$RX_CHANNELS_CPACK; stage bypass or ofdm_rx_mimo .bit.bin" >&2
+      exit 3
+      ;;
+    ofdm_rx)
+      case "$FPGA_PROFILE" in
+        ofdm_phy|ofdm_trx_siso|ofdm_rx_mimo) return 0 ;;
+      esac
+      for _try in ofdm_trx_siso ofdm_phy ofdm_rx_mimo; do
+        if resolve_firmware_for_profile "$_try" >/dev/null 2>&1; then
+          do_load_fpga "$_try" "$BOARD_FAMILY" "$EXPECTED_PART" "$_try"
+          detect_fpga_slot 1
+          return 0
+        fi
+      done
+      echo "sdr-node-ctl: ERROR: NEED_OFDM_FPGA_RELOAD: active profile=$FPGA_PROFILE; stage ofdm_phy or ofdm_trx_siso .bit.bin" >&2
+      exit 3
+      ;;
+    ofdm_tx)
+      [ "$FPGA_PROFILE" = "ofdm_trx_siso" ] && return 0
+      if resolve_firmware_for_profile "ofdm_trx_siso" >/dev/null 2>&1; then
+        do_load_fpga "ofdm_trx_siso" "$BOARD_FAMILY" "$EXPECTED_PART" "ofdm_trx_siso"
+        detect_fpga_slot 1
+        return 0
+      fi
+      echo "sdr-node-ctl: ERROR: NEED_OFDM_TX_FPGA_RELOAD: active profile=$FPGA_PROFILE; stage ofdm_trx_siso .bit.bin" >&2
+      exit 3
+      ;;
+    ofdm_mimo)
+      [ "$FPGA_PROFILE" = "ofdm_rx_mimo" ] && return 0
+      if resolve_firmware_for_profile "ofdm_rx_mimo" >/dev/null 2>&1; then
+        do_load_fpga "ofdm_rx_mimo" "$BOARD_FAMILY" "$EXPECTED_PART" "ofdm_rx_mimo"
+        detect_fpga_slot 1
+        return 0
+      fi
+      echo "sdr-node-ctl: ERROR: NEED_OFDM_MIMO_FPGA_RELOAD: active profile=$FPGA_PROFILE; stage ofdm_rx_mimo .bit.bin" >&2
+      exit 3
+      ;;
+  esac
+}
+
+cmd_mode() {
+  [ $# -ge 1 ] || die "mode requires <raw-iio|ofdm-hyb-rx|ofdm-standalone-rx|ofdm-standalone-tx|ofdm-mimo-rx>"
+  _mode="$1"
+  shift
+  _req_2rx=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --require-2rx) _req_2rx=1; shift ;;
+      *) die "unknown mode option: $1" ;;
+    esac
+  done
+
+  detect_board
+  detect_fpga_slot 0
+
+  case "$_mode" in
+    raw-iio)
+      stop_proc pluto_ofdm_tx_daemon
+      stop_proc pluto_ofdm_rx_daemon
+      if [ "$_req_2rx" -eq 1 ]; then
+        ensure_profile_or_fail 2rx
+      fi
+      if [ "$SLOT_PRESENT" = "true" ]; then
+        mmio_write 0x43C0000C 0x00000083
+        mmio_write 0x43C00050 0x00000001
+        if [ "$SLOT_VERSION" = "0x00050002" ]; then
+          mmio_write 0x43C00090 0x00000000
+        fi
+      fi
+      start_iiod_if_missing
+      echo "Mode ready: raw-iio (board=$BOARD_FAMILY profile=$FPGA_PROFILE cpack_rx=$RX_CHANNELS_CPACK)"
+      ;;
+    ofdm-hyb-rx)
+      stop_proc pluto_ofdm_rx_daemon
+      ensure_profile_or_fail ofdm_rx
+      mmio_write 0x43C0000C 0x00000084
+      if [ "$SLOT_VERSION" = "0x00050002" ] || [ "$SLOT_VERSION" = "0x00050103" ]; then
+        mmio_write 0x43C00050 0x00001917
+      else
+        mmio_write 0x43C00050 0x00000917
+      fi
+      start_iiod_if_missing
+      echo "Mode ready: ofdm-hyb-rx (board=$BOARD_FAMILY profile=$FPGA_PROFILE ver=$SLOT_VERSION)"
+      ;;
+    ofdm-standalone-rx)
+      ensure_profile_or_fail ofdm_rx
+      mmio_write 0x43C0000C 0x00000083
+      if [ "$SLOT_VERSION" = "0x00050002" ] || [ "$SLOT_VERSION" = "0x00050103" ]; then
+        mmio_write 0x43C00050 0x00001901
+      else
+        mmio_write 0x43C00050 0x00000901
+      fi
+      echo "Mode ready: ofdm-standalone-rx (board=$BOARD_FAMILY profile=$FPGA_PROFILE ver=$SLOT_VERSION)"
+      ;;
+    ofdm-standalone-tx)
+      ensure_profile_or_fail ofdm_tx
+      mmio_write 0x43C0000C 0x00000083
+      mmio_write 0x43C00050 0x00001901
+      mmio_write 0x79024418 0x00000002
+      mmio_write 0x79024458 0x00000002
+      echo "Mode ready: ofdm-standalone-tx (board=$BOARD_FAMILY DAC_DDS_SEL=2 ver=$SLOT_VERSION)"
+      ;;
+    ofdm-mimo-rx)
+      ensure_profile_or_fail ofdm_mimo
+      mmio_write 0x43C0000C 0x00000083
+      mmio_write 0x43C00050 0x00001901
+      echo "Mode ready: ofdm-mimo-rx (board=$BOARD_FAMILY profile=$FPGA_PROFILE ver=$SLOT_VERSION)"
+      ;;
+    *)
+      die "unknown mode '$_mode'"
+      ;;
+  esac
+}
+
+cmd_rf() {
+  [ $# -ge 1 ] || die "rf requires <get|set>"
+  _act="$1"
+  shift
+  if [ "$_act" = "get" ]; then
+    cmd_status --json
+    return 0
+  fi
+  [ "$_act" = "set" ] || die "unknown rf action: $_act"
+
+  detect_board
+  detect_fpga_slot 0
+  _phy=$(find_iio_dev "ad9361-phy") || die "ad9361-phy IIO device not present"
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --ensm)      printf '%s' "$2" > "$_phy/ensm_mode"; shift 2 ;;
+      --freq)      printf '%s' "$2" > "$_phy/out_altvoltage0_RX_LO_frequency"
+                   printf '%s' "$2" > "$_phy/out_altvoltage1_TX_LO_frequency"; shift 2 ;;
+      --rx-lo)     printf '%s' "$2" > "$_phy/out_altvoltage0_RX_LO_frequency"; shift 2 ;;
+      --tx-lo)     printf '%s' "$2" > "$_phy/out_altvoltage1_TX_LO_frequency"; shift 2 ;;
+      --fs)
+        _fs_val=$2
+        case "$FPGA_PROFILE" in
+          ofdm_*)
+            if [ "$BOARD_FAMILY" = "zedboard_fmcomms2" ] && [ "${_fs_val%%.*}" -gt "$MAX_OFDM_FS" ]; then
+              die "ZedBoard -1 OFDM build caps sample rate at ${MAX_OFDM_FS} Hz (requested $_fs_val)"
+            fi
+            ;;
+        esac
+        printf '%s' "$_fs_val" > "$_phy/in_voltage_sampling_frequency"
+        printf '%s' "$_fs_val" > "$_phy/out_voltage_sampling_frequency"
+        shift 2
+        ;;
+      --bw)        printf '%s' "$2" > "$_phy/in_voltage_rf_bandwidth"
+                   printf '%s' "$2" > "$_phy/out_voltage_rf_bandwidth"; shift 2 ;;
+      --gain-mode)
+        printf '%s' "$2" > "$_phy/in_voltage0_gain_control_mode"
+        [ -e "$_phy/in_voltage1_gain_control_mode" ] && printf '%s' "$2" > "$_phy/in_voltage1_gain_control_mode"
+        shift 2
+        ;;
+      --rx-gain)
+        printf '%s' "$2" > "$_phy/in_voltage0_hardwaregain"
+        [ -e "$_phy/in_voltage1_hardwaregain" ] && printf '%s' "$2" > "$_phy/in_voltage1_hardwaregain"
+        shift 2
+        ;;
+      --rx0-gain)  printf '%s' "$2" > "$_phy/in_voltage0_hardwaregain"; shift 2 ;;
+      --rx1-gain)
+        [ -e "$_phy/in_voltage1_hardwaregain" ] && printf '%s' "$2" > "$_phy/in_voltage1_hardwaregain"
+        shift 2
+        ;;
+      --tx-atten)
+        _att=$(printf '%s' "$2" | sed 's/^-//')
+        printf '-%s' "$_att" > "$_phy/out_voltage0_hardwaregain"
+        [ -e "$_phy/out_voltage1_hardwaregain" ] && printf '-%s' "$_att" > "$_phy/out_voltage1_hardwaregain"
+        shift 2
+        ;;
+      --tx-source)
+        case "$2" in
+          dma|pl) _sel=2 ;;
+          dds)    _sel=0 ;;
+          *)      die "invalid --tx-source '$2' (expected dma|pl|dds)" ;;
+        esac
+        mmio_write 0x79024418 "$_sel"
+        mmio_write 0x79024458 "$_sel"
+        shift 2
+        ;;
+      *) die "unknown rf option: $1" ;;
+    esac
+  done
+  cmd_status --json
+}
+
+cmd_reg() {
+  [ $# -ge 2 ] || die "reg requires <read|write> <hex_offset> [hex_value]"
+  _act="$1"
+  _off_str="$2"
+  _val_str="${3:-}"
+  _off=$(( _off_str ))
+  [ "$_off" -ge 0 ] && [ "$_off" -lt 4096 ] && [ $(( _off & 3 )) -eq 0 ] || die "invalid aligned offset: $_off_str"
+  _phys=$(printf '0x%08X' $((0x43C00000 + _off)))
+  if [ "$_act" = "read" ]; then
+    _rb=$(mmio_read "$_phys") || die "register read failed at $_phys"
+    echo "$_phys = $_rb"
+  elif [ "$_act" = "write" ]; then
+    [ -n "$_val_str" ] || die "reg write requires <hex_value>"
+    mmio_write "$_phys" "$_val_str"
+    _rb=$(mmio_read "$_phys" || echo "unreadable")
+    echo "$_phys <- $_val_str (readback $_rb)"
+  else
+    die "unknown reg action: $_act"
+  fi
+}
+
+case "$CMD" in
+  status)    cmd_status "$@" ;;
+  load-fpga) cmd_load_fpga "$@" ;;
+  mode)      cmd_mode "$@" ;;
+  rf)        cmd_rf "$@" ;;
+  reg)       cmd_reg "$@" ;;
+  *)         die "unknown subcommand '$CMD' (expected status|load-fpga|mode|rf|reg)" ;;
+esac

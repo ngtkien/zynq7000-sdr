@@ -74,3 +74,4 @@ projects/*/refs/**/*.pdf
 /projects/ofdm-link/rf-demos/ofdm-ota/*.so
 
 projects/ofdm-link/results/*
+/projects/sdr-lab/lab-nodes.env

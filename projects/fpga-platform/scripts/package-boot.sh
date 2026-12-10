@@ -11,29 +11,15 @@ BUILD=${1:?build dir containing system_top.bit and .sdk/system_top.xsa}
 OUT=${2:?output dir}
 mkdir -p "$OUT"
 
-BIT=$BUILD/plutosky_7020.runs/impl_1/system_top.bit
-[ -f "$BIT" ] || BIT=$(find "$BUILD" -name 'system_top.bit' | head -1)
-XSA=$(find "$BUILD" -maxdepth 2 -name 'system_top.xsa' | head -1)
+ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
+BIT=$(find "$BUILD" -maxdepth 4 -name 'system_top.bit' | head -1 || true)
+XSA=$(find "$BUILD" -maxdepth 2 -name 'system_top.xsa' | head -1 || true)
 [ -f "$BIT" ] || { echo "no bitstream found in $BUILD"; exit 1; }
 
-# 1) bit -> bit.bin: Zynq-7000 FPGA manager needs 32-bit word byte-swap.
-python3 - "$BIT" "$OUT/system_top.bit.bin" <<'PY'
-import sys, struct
-src, dst = sys.argv[1], sys.argv[2]
-data = open(src, 'rb').read()
-# skip the .bit header: everything before the sync word 0xAA995566 (byte order of the .bit container)
-sync = data.find(b'\xaa\x99\x55\x66')
-if sync < 0:
-    sys.exit("sync word not found — not a valid .bit file")
-payload = data[sync:]
-pad = (-len(payload)) % 4
-payload += b'\x00' * pad
-out = bytearray()
-for i in range(0, len(payload), 4):
-    out += payload[i:i+4][::-1]
-open(dst, 'wb').write(bytes(out))
-print(f"bit.bin written: {dst} ({len(out)} bytes)")
-PY
+# 1) bit -> bit.bin + bitstream-meta.json (Zynq-7000 FPGA manager 32-bit word byte-swap)
+python3 "$ROOT/projects/fpga-platform/scripts/bit_to_bitbin.py" \
+  "$BIT" "$OUT/system_top.bit.bin" \
+  ${BOARD:+--board "$BOARD"} ${PROFILE:+--profile "$PROFILE"}
 
 # 2) BOOT.BIN via bootgen when FSBL is available.
 FSBL=$(find "$BUILD" -name 'fsbl.elf' -o -name 'fsbl*executable*' 2>/dev/null | head -1)

@@ -1,0 +1,23 @@
+// Standalone Device Tree Overlay for fpga-platform user_slot_0 @ 0x43C00000
+// on ZedBoard + AD-FMCOMMS2/3 (ADI Kuiper Linux).
+// Compile: dtc -@ -I dts -O dtb -o output/fpga-platform/zedboard_fmcomms2-user-slot.dtbo \
+//          projects/fpga-platform/boards/zedboard_fmcomms2/zynq-zed-fmcomms2-user-slot.dts
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "xlnx,zynq-7000";
+
+	fragment@0 {
+		target-path = "/fpga-axi@0";
+		__overlay__ {
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			user_slot_0: user-slot@43c00000 {
+				compatible = "generic-uio";
+				reg = <0x43c00000 0x1000>;
+			};
+		};
+	};
+};

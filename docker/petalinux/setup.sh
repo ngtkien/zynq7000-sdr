@@ -38,10 +38,11 @@ info() { echo "petalinux-docker: $*"; }
 need() { command -v "$1" >/dev/null 2>&1 || die "missing command: $1"; }
 
 find_installer() {
-  local cand
-  cand=$(ls "$INSTALLER_DIR"/petalinux-v2022.2*installer*.run 2>/dev/null | head -1 || true)
-  if [[ -z "$cand" ]]; then
-    cand=$(ls "$HOME"/work/xilinx/petalinux-v2022.2*installer*.run 2>/dev/null | head -1 || true)
+  local cand=""
+  if [[ -n "${PETALINUX_INSTALLER:-}" && -f "${PETALINUX_INSTALLER}" ]]; then
+    cand=$PETALINUX_INSTALLER
+  else
+    cand=$(ls "$INSTALLER_DIR"/petalinux-v2022.2*installer*.run 2>/dev/null | head -1 || true)
   fi
   if [[ -n "$cand" ]]; then
     readlink -f "$cand"
@@ -59,7 +60,7 @@ cmd_build() {
 cmd_install() {
   local installer
   installer=$(find_installer)
-  [[ -n "$installer" && -f "$installer" ]] || die "download the PetaLinux 2022.2 installer from AMD and place it in $INSTALLER_DIR (see header of this script)"
+  [[ -n "$installer" && -f "$installer" ]] || die "download the PetaLinux 2022.2 installer from AMD and place it in $INSTALLER_DIR or set PETALINUX_INSTALLER=/path/to/installer.run (see header of this script)"
   cmd_start_if_needed
   docker exec -u petalinux "$CONTAINER" true 2>/dev/null || die "container not running"
   if docker exec -u petalinux "$CONTAINER" test -f "$PLNX_DIR/settings.sh"; then

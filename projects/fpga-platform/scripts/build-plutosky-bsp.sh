@@ -79,9 +79,10 @@ if [[ $FORCE_REMOTE -eq 1 || ( $is_local_plnx -eq 0 && -n "${BUILD_MACHINE_SSH:-
   remote_rel=${REMOTE_ZEDBOARD_DIR:-zedboard-sdr-build}
 
   zed_info "syncing BSP sources, standalone C daemons, and XSA/bitstreams to $ssh_host"
-  ssh "$ssh_host" "mkdir -p '$remote_rel/projects/fpga-platform/scripts' '$remote_rel/$BSP_SRC_REL' '$remote_rel/$STANDALONE_SRC_REL' '$remote_rel/scripts/lib' '$remote_rel/output/fpga-platform/linux-bsp/plutosky_7020'"
+  ssh "$ssh_host" "mkdir -p '$remote_rel/projects/fpga-platform/scripts' '$remote_rel/projects/fpga-platform/target' '$remote_rel/$BSP_SRC_REL' '$remote_rel/$STANDALONE_SRC_REL' '$remote_rel/scripts/lib' '$remote_rel/output/fpga-platform/linux-bsp/plutosky_7020'"
   rsync -az "$ROOT/scripts/lib/" "$ssh_host:$remote_rel/scripts/lib/"
   rsync -az "$SCRIPT_DIR/build-plutosky-bsp.sh" "$ssh_host:$remote_rel/projects/fpga-platform/scripts/build-plutosky-bsp.sh"
+  rsync -az "$ROOT/projects/fpga-platform/target/sdr-node-ctl" "$ssh_host:$remote_rel/projects/fpga-platform/target/sdr-node-ctl"
   rsync -az --delete "$ROOT/$BSP_SRC_REL/" "$ssh_host:$remote_rel/$BSP_SRC_REL/"
   rsync -az \
     "$ROOT/$STANDALONE_SRC_REL/ofdm_standalone_common.h" \
@@ -226,6 +227,7 @@ EOF
   mkdir -p "$app_dir/files"
   cp -f "$bsp_src/recipes-apps/plutosky-sdr-ctl/plutosky-sdr-ctl.bb" "$app_dir/"
   cp -f "$bsp_src/recipes-apps/plutosky-sdr-ctl/files/pluto-rf-ctl" "$app_dir/files/"
+  cp -f "$ROOT/projects/fpga-platform/target/sdr-node-ctl" "$app_dir/files/"
   cp -f "$bsp_src/recipes-apps/plutosky-sdr-ctl/files/plutosky-init" "$app_dir/files/"
   cp -f "$st_src/ofdm_standalone_common.h" "$app_dir/files/"
   cp -f "$st_src/pluto_ofdm_tx_daemon.c" "$app_dir/files/"

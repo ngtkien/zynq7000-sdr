@@ -9,6 +9,7 @@ SRC_URI = " \
     file://pluto_ofdm_tx_daemon.c \
     file://pluto_ofdm_rx_daemon.c \
     file://pluto-rf-ctl \
+    file://sdr-node-ctl \
     file://plutosky-init \
 "
 
@@ -33,6 +34,7 @@ do_install() {
     install -m 0755 "${B}/pluto_ofdm_tx_daemon" "${D}${bindir}/pluto_ofdm_tx_daemon"
     install -m 0755 "${B}/pluto_ofdm_rx_daemon" "${D}${bindir}/pluto_ofdm_rx_daemon"
     install -m 0755 "${WORKDIR}/pluto-rf-ctl" "${D}${bindir}/pluto-rf-ctl"
+    install -m 0755 "${WORKDIR}/sdr-node-ctl" "${D}${bindir}/sdr-node-ctl"
 
     install -d "${D}${sysconfdir}/init.d"
     install -m 0755 "${WORKDIR}/plutosky-init" "${D}${sysconfdir}/init.d/plutosky-init"
@@ -49,6 +51,7 @@ FILES:${PN} += " \
     ${bindir}/pluto_ofdm_tx_daemon \
     ${bindir}/pluto_ofdm_rx_daemon \
     ${bindir}/pluto-rf-ctl \
+    ${bindir}/sdr-node-ctl \
     ${sysconfdir}/init.d/plutosky-init \
     ${nonarch_base_libdir}/firmware \
 "

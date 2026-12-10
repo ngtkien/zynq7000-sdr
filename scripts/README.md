@@ -79,6 +79,19 @@ the only way to skip confirmation (`SDCARD_YES` in environment/env files is
 ignored). Use `--dry-run` to validate device checks without writing.
 See `docs/sdcard-flash.md` for details.
 
+## Source packaging — `package-source.sh`
+
+```bash
+scripts/package-source.sh                         # build output/zynq7000-sdr-source-YYYYMMDD.tar.gz + .sha256
+scripts/package-source.sh --out /tmp/src.tar.gz   # custom output path
+```
+
+Bundles tracked and non-ignored source files into a portable `zynq7000-sdr/`
+archive while enforcing `SECURITY.md` exclusions (omits `.git/`, `thirdparty/`,
+`output/`, bitstreams/XSA/HDF, `.env` files, and `projects/ofdm-link/results/`
+except the two pure-float openofdm reference CSVs needed by Octave tests), then
+extracts and audits the archive in a temporary directory.
+
 ## Retired scripts
 
 Experimental and superseded scripts (OLED/FMCOMMS2 helpers, the pre-merge
