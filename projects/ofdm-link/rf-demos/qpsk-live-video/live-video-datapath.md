@@ -7,7 +7,7 @@ How one frame goes from the TX host to the RX display.
 | Code | `rf-demos/qpsk-live-video/` |
 | Air format | Differential QPSK @ 2.45 GHz, **1.024 Mbit/s** (not Wi-Fi) |
 | DSP location | **Host PCs only** — board FPGA is AD9361 + DMA (vendor `v0.38`) |
-| Kit / flash | [`DEMO-KIT.md`](../rf-demos/qpsk-live-video/DEMO-KIT.md) · [`live-video-streaming-demo.md`](live-video-streaming-demo.md) |
+| Kit / flash | [`DEMO-KIT.md`](DEMO-KIT.md) · [`live-video-streaming-demo.md`](live-video-streaming-demo.md) |
 
 ---
 
@@ -234,5 +234,5 @@ Measured encode→reassembly latency (M-D1-GR, same host): median **~161 ms**.
 ## Related
 
 - [`live-video-streaming-demo.md`](live-video-streaming-demo.md) — how to run  
-- [`../reports/rf-demos/live-video-qpsk.md`](../reports/rf-demos/live-video-qpsk.md) — metrics  
-- [`../reports/rf-demos/live-video-mp4-split-pc.md`](../reports/rf-demos/live-video-mp4-split-pc.md) — split-PC / MP4  
+- [`../../reports/rf-demos/live-video-qpsk.md`](../../reports/rf-demos/live-video-qpsk.md) — metrics  
+- [`../../reports/rf-demos/live-video-mp4-split-pc.md`](../../reports/rf-demos/live-video-mp4-split-pc.md) — split-PC / MP4  

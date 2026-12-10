@@ -15,7 +15,7 @@ bench (Linux TX / Mac RX), with a timed 30 s stream and clear operator docs.
   duration 30 s), `run-qpsk-live-video-ws9.sh` for one-host Hyprland.
 - Absolute path handling for `--video-file` after `cd` into `TX/`.
 - Bench role swap documented: TX `192.168.5.201` (Linux), RX `192.168.5.200` (Mac).
-- Operator guide: [`docs/live-video-streaming-demo.md`](../../docs/live-video-streaming-demo.md).
+- Operator guide: [`rf-demos/qpsk-live-video/live-video-streaming-demo.md`](../../rf-demos/qpsk-live-video/live-video-streaming-demo.md).
 
 ## Evidence
 
@@ -31,7 +31,7 @@ bench (Linux TX / Mac RX), with a timed 30 s stream and clear operator docs.
 | No camera required | MP4 or test pattern streams | `file` mode + `sample.mp4` | yes |
 | Split PC | Mac RX first, Linux TX ≥30 s | documented + launchers | yes |
 | Timed stop | TX alert after duration | **send video done done** | yes |
-| Operator docs | Single runbook | `docs/live-video-streaming-demo.md` | yes |
+| Operator docs | Single runbook | `rf-demos/qpsk-live-video/live-video-streaming-demo.md` | yes |
 
 ## Deviations / surprises
 

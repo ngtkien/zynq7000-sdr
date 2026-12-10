@@ -19,7 +19,7 @@ All file and video transfer launchers are split strictly into TX and RX scripts 
 - `lib/linux-gui-env.sh` — shared session/Qt detection (Linux + macOS)
 
 See `../rf-demos/qpsk-file-transfer/README.md`, `../rf-demos/qpsk-live-video/DEMO-KIT.md`,
-`../rf-demos/qpsk-live-video/README.md`, `../rf-demos/ofdm-ota/README.md`, and `../docs/live-video-streaming-demo.md`.
+`../rf-demos/qpsk-live-video/README.md`, `../rf-demos/ofdm-ota/README.md`, and `../rf-demos/qpsk-live-video/live-video-streaming-demo.md`.
 
 ---
 

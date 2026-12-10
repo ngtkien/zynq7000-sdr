@@ -79,4 +79,4 @@ Measured normalized F4 cluster centroids across `4,096` captured symbols:
 ## Related
 
 - [live-video-qpsk-e2e-report.md](live-video-qpsk-e2e-report.md) — End-to-end architecture, parameter sweep, and bench acceptance metrics
-- [../../docs/live-video-datapath.md](../../docs/live-video-datapath.md) — Stage-by-stage QPSK video datapath reference
+- [../../rf-demos/qpsk-live-video/live-video-datapath.md](../../rf-demos/qpsk-live-video/live-video-datapath.md) — Stage-by-stage QPSK video datapath reference

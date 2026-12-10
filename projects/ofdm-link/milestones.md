@@ -34,7 +34,7 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[!]` blocked
 | 11a | M-D0-GR — file transfer over vendor-firmware GNU Radio link | file transferred over real two-board RF link, sha256 verified | [x] | [file-transfer-qpsk.md](reports/rf-demos/file-transfer-qpsk.md) |
 | 12 | M-D1 — video streaming over real openwifi link | live video over the link, measurable fps/latency | [!] blocked | VID1 transport remains host-validated; blocked by openwifi clg400 retarget |
 | 12a | M-D1-GR — live video over vendor-firmware GNU Radio link | live video over real two-board RF link, measurable fps/latency | [x] | [live-video-qpsk.md](reports/rf-demos/live-video-qpsk.md) |
-| 12a2 | M-D1b — MP4 source + split-PC operator path | no camera; Linux TX / Mac RX; timed 30 s; operator docs | [x] | [live-video-mp4-split-pc.md](reports/rf-demos/live-video-mp4-split-pc.md), [operator guide](docs/live-video-streaming-demo.md) |
+| 12a2 | M-D1b — MP4 source + split-PC operator path | no camera; Linux TX / Mac RX; timed 30 s; operator docs | [x] | [live-video-mp4-split-pc.md](reports/rf-demos/live-video-mp4-split-pc.md), [operator guide](rf-demos/qpsk-live-video/live-video-streaming-demo.md) |
 | 12a3 | E2E technical report (live-video QPSK) | English E2E report: theory, DSP, test, metrics, package | [x] | [live-video-qpsk-e2e-report.md](reports/rf-demos/live-video-qpsk-e2e-report.md) |
 | 12b | M-WAVEFORM-LAB — multi-waveform RF demo campaign | OOK/AM/FM/FSK/PSK/QAM/OFDM evidence and metrics archived | [x] | [waveform-lab-campaign.md](reports/rf-demos/waveform-lab-campaign.md) |
 | 13 | M-B1 — 20–30 m link characterization | RSSI/loss/throughput table at 4 distances | [ ] | can be re-scoped to the GNU Radio vendor link if desired |

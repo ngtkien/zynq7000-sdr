@@ -133,8 +133,8 @@ Expect TX alert **send video done done** after 30 s. Stop RX with Ctrl-C when fi
 
 For `--source-mode net` (TCP JPEG input to the host TX), `video_tx.py` binds to `127.0.0.1:4701` by default. Pass `--android-bind <host-ip>` (or `0.0.0.0` explicitly) and `--android-token <secret>` (env `VIDEO_NET_BIND` / `VIDEO_NET_TOKEN`) when accepting remote connections; when a token is set, the sender must transmit the exact UTF-8 token bytes first, followed by `[4-byte !I length][JPEG bytes]` frames.
 
-Datapath detail (framing, CRC, demod chain): see `docs/live-video-datapath.md`
-in the monorepo, or the copy shipped inside the tarball as `DATAPATH.md`.
+Datapath detail (framing, CRC, demod chain): see [`live-video-datapath.md`](live-video-datapath.md)
+in this directory.
 
 ---
 
@@ -145,7 +145,8 @@ Minimum files for a portable kit:
 ```text
 live-video-demo/
   DEMO-KIT.md                 ← this file (start here)
-  DATAPATH.md                 ← optional but recommended
+  live-video-datapath.md      ← byte-level datapath reference
+  live-video-streaming-demo.md ← operator runbook
   qpsk_video_common.py        ← shared wire protocol, I/O workers, Qt bridge
   stage_monitor.py            ← GNU Radio probes & stage-inspector widgets
   TX/
@@ -178,4 +179,4 @@ required to run or explain this demo.
 6. RX host: clock sync → CMA EQ → Costas → diff decode → bits  
 7. RX host: find SYNC, check CRCs, rebuild JPEG → Qt window  
 
-Full stage write-up: `DATAPATH.md` / monorepo `docs/live-video-datapath.md`.
+Full stage write-up: [`live-video-datapath.md`](live-video-datapath.md).

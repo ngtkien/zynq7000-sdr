@@ -6,10 +6,10 @@ Operator guide for streaming JPEG video over the vendor-firmware PlutoSky RF
 link. This is **not** 802.11/openwifi; it uses the same QPSK transport as the
 file-transfer demo.
 
-Companion code: [`../rf-demos/qpsk-live-video/`](../rf-demos/qpsk-live-video/)  
-**Standalone kit (OS / FPGA / package):** [`../rf-demos/qpsk-live-video/DEMO-KIT.md`](../rf-demos/qpsk-live-video/DEMO-KIT.md)  
+Companion code: [`rf-demos/qpsk-live-video/`](./)  
+**Standalone kit (OS / FPGA / package):** [`DEMO-KIT.md`](DEMO-KIT.md)  
 **Datapath (TX → RF → RX in detail):** [`live-video-datapath.md`](live-video-datapath.md)  
-Earlier acceptance evidence: [`../reports/rf-demos/live-video-qpsk.md`](../reports/rf-demos/live-video-qpsk.md)
+Earlier acceptance evidence: [`../../reports/rf-demos/live-video-qpsk.md`](../../reports/rf-demos/live-video-qpsk.md)
 
 ---
 
@@ -64,7 +64,7 @@ ip addr add 192.168.5.200/24 dev eth0    # RX board
 
 ### Shared media
 
-Default clip: [`../../samples/sample.mp4`](../../samples/sample.mp4)  
+Default clip: [`../../../samples/sample.mp4`](../../../samples/sample.mp4)  
 Symlink for convenience: `rf-demos/qpsk-live-video/TX/sample.mp4`
 
 ---
@@ -178,8 +178,8 @@ encode-to-reassembly latency on a one-host bench.
 
 | Script | Purpose |
 |---|---|
-| [`scripts/run-qpsk-live-video-rx.sh`](../scripts/run-qpsk-live-video-rx.sh) | RX only (Mac or Linux); start first |
-| [`scripts/run-qpsk-live-video-tx.sh`](../scripts/run-qpsk-live-video-tx.sh) | TX only on this PC; default 30 s + MP4 |
+| [`scripts/run-qpsk-live-video-rx.sh`](../../scripts/run-qpsk-live-video-rx.sh) | RX only (Mac or Linux); start first |
+| [`scripts/run-qpsk-live-video-tx.sh`](../../scripts/run-qpsk-live-video-tx.sh) | TX only on this PC; default 30 s + MP4 |
 
 Environment overrides: `TX_URI`, `RX_URI`, `VIDEO_TX_DURATION`, `VIDEO_SOURCE_MODE`,
 `VIDEO_FILE`, `OFDM_DEMO_WS`.
@@ -227,6 +227,6 @@ Full stage-by-stage write-up: [`live-video-datapath.md`](live-video-datapath.md)
 ## 11. Related docs
 
 - **Datapath detail:** [`live-video-datapath.md`](live-video-datapath.md)
-- File-transfer demo (same RF link, different host framing): [`../rf-demos/qpsk-file-transfer/README.md`](../rf-demos/qpsk-file-transfer/README.md)
-- All examples index: [`../EXAMPLES.md`](../EXAMPLES.md)
-- Original M-D1-GR metrics report: [`../reports/rf-demos/live-video-qpsk.md`](../reports/rf-demos/live-video-qpsk.md)
+- File-transfer demo (same RF link, different host framing): [`../qpsk-file-transfer/README.md`](../qpsk-file-transfer/README.md)
+- All examples index: [`../../EXAMPLES.md`](../../EXAMPLES.md)
+- Original M-D1-GR metrics report: [`../../reports/rf-demos/live-video-qpsk.md`](../../reports/rf-demos/live-video-qpsk.md)

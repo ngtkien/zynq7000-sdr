@@ -294,5 +294,5 @@ M-D1b extended the baseline with `ffmpeg`-looped MP4 input (`projects/samples/sa
 - [live-video-mp4-split-pc.md](live-video-mp4-split-pc.md) — M-D1b MP4 source and split-PC operator path
 - [file-transfer-qpsk.md](file-transfer-qpsk.md) — M-D0-GR QPSK file transfer
 - [clg400-vs-clg484-rootcause.md](../hardware-openwifi/clg400-vs-clg484-rootcause.md) & [hybrid-fit-control-experiment.md](../hardware-openwifi/hybrid-fit-control-experiment.md) — `clg400` vs `clg484` proof
-- [../../docs/live-video-streaming-demo.md](../../docs/live-video-streaming-demo.md) & [../../docs/live-video-datapath.md](../../docs/live-video-datapath.md) — operator guide and byte-level datapath
+- [../../rf-demos/qpsk-live-video/live-video-streaming-demo.md](../../rf-demos/qpsk-live-video/live-video-streaming-demo.md) & [../../rf-demos/qpsk-live-video/live-video-datapath.md](../../rf-demos/qpsk-live-video/live-video-datapath.md) — operator guide and byte-level datapath
 - [../../rf-demos/qpsk-live-video/DEMO-KIT.md](../../rf-demos/qpsk-live-video/DEMO-KIT.md) — standalone kit overview

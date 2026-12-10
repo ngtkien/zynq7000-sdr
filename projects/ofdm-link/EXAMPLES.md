@@ -99,7 +99,7 @@ Streams 640×360 @ 8 fps Motion JPEG over `1.024 Mbps` differential QPSK (`614 k
 ./ofdm-link qpsk-video-tx --duration 30 --source-mode net --android-bind 127.0.0.1 --listen-port 4701
 ```
 
-Operator details: [`docs/live-video-streaming-demo.md`](docs/live-video-streaming-demo.md) and [`docs/live-video-datapath.md`](docs/live-video-datapath.md).
+Operator details: [`rf-demos/qpsk-live-video/live-video-streaming-demo.md`](rf-demos/qpsk-live-video/live-video-streaming-demo.md) and [`rf-demos/qpsk-live-video/live-video-datapath.md`](rf-demos/qpsk-live-video/live-video-datapath.md).
 
 ---
 
@@ -152,7 +152,7 @@ Requires `ofdm_phy` / `ofdm_trx_siso` / `ofdm_rx_mimo` loaded on the PlutoSky bo
 ./ofdm-link ofdm-lr-video-tx --codec h264 --sample-rate 5000000 --tx-atten 35
 ```
 
-See [`rf-demos/ofdm-ota/README.md`](rf-demos/ofdm-ota/README.md), [`reports/rf-demos/ofdm-ota-2board.md`](reports/rf-demos/ofdm-ota-2board.md), [`reports/rf-demos/long-range-video-1km.md`](reports/rf-demos/long-range-video-1km.md), and [`docs/em-to-antenna-and-ofdm-datapath.md`](docs/em-to-antenna-and-ofdm-datapath.md).
+See [`rf-demos/ofdm-ota/README.md`](rf-demos/ofdm-ota/README.md), [`reports/rf-demos/ofdm-ota-2board.md`](reports/rf-demos/ofdm-ota-2board.md), [`reports/rf-demos/long-range-video-1km.md`](reports/rf-demos/long-range-video-1km.md), and the 9-episode illustrated course at [`docs/em-to-antenna-and-ofdm-datapath.md`](docs/em-to-antenna-and-ofdm-datapath.md).
 
 ---
 
