@@ -28,6 +28,8 @@ cd projects/fm-radio
 
 ### A. Live Broadcast FM with PyQt5 GUI + Host Speaker
 
+![FM receiver tuned to 95.6 MHz with the RF spectrum and I/Q phasor](docs/assets/fm_gui_tab1_rf_phasor.png)
+
 ```bash
 # Tune to broadcast WBFM 95.6 MHz with voice enhancement and local speaker output
 ./RX/fm_rx.py --rx-uri ip:192.168.5.201 --freq 95.6e6 --rx-gain 50 --voice-enhance --local-audio

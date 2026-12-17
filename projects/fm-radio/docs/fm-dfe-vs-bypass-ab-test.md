@@ -9,11 +9,11 @@
 
 ## 1. Visual Comparison & Live GUI Capture
 
-Local capture of DFE v2.1 vs Bypass Reference Comparison (95.6 MHz VOH FM) in `assets/fm_dfe_vs_bypass_comparison.png`.
+![DFE v2.1 vs Bypass Reference Comparison (95.6 MHz VOH FM)](assets/fm_dfe_vs_bypass_comparison.png)
 
 ### Live PyQt5 GUI Screenshot During `DFE DC-Blocker ON` (`CTRL = 0x00000066`)
 
-Local capture of RX/fm_rx.py Live GUI with dfe_rf v2.1 RX_DC_EN=1 in `assets/fm_gui_dfe_dc_active.png`.
+![RX/fm_rx.py Live GUI with dfe_rf v2.1 RX_DC_EN=1](assets/fm_gui_dfe_dc_active.png)
 
 ---
 

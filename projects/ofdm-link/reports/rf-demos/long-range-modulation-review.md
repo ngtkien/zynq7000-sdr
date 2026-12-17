@@ -96,6 +96,8 @@ estimates using NF = 5 dB, coherent/non-coherent Eb/N0 requirements at BER ≈ 1
 | 802.11b DSSS 1 Mbps | 22 MHz | 1.0 Mbps | ≈ −95 dBm (reference) | 110.8 dB (est.) | New RTL | +7.8 dB vs 2.5 MSPS BPSK; wideband |
 | Analog NBFM composite video | ~6 MHz | analog | ≈ −89.2 dBm (est.) | 105.0 dB (est.) | Waveform-lab software only | Simple fallback (no FEC/encryption/telemetry quality) |
 
+![Occupied bandwidth and link budget for candidate waveforms](assets/long-range-review-candidates.png)
+
 See the [two-board sweep](video-link-sweep.md) for the follow-up measurements.
 
 ### 3.2 Why narrowband OFDM + DFE + FEC wins for the PoC
@@ -204,6 +206,8 @@ or backup, and/or a commercial 2.4 GHz FEM around the AD9361 front-end.
 
 (Values in parentheses are decoded 720p frames and GF(256) blocks recovered by FEC in a
 nominal 8 s run; frame counts vary with the startup period.)
+
+![Measured OFDM packet error rates and estimated range by antenna gain](assets/long-range-review-sensitivity.png)
 
 ### 4.3 Measured sensitivity and IEEE reference comparison
 

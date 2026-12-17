@@ -381,12 +381,14 @@ TX attenuation 30 dB). Every trace below is a real PL frame captured from
 `sa_daemon` (UDP 9902) and rendered from the raw frame data; no simulation is
 involved.
 
-Local capture of Bench setup in `docs/images/pl_sa_bench_setup.png`.
+![Bench setup](docs/images/pl_sa_bench_setup.png)
+
 *Bench setup: `tx_signal.py` on `.201 TX1` -> 30 dB pad -> `.200` `sa_fft`
 user slot (x16 ADC gain, DDC/CIC, 4096-pt FFT + zero-span, banked RAM) ->
 `sa_daemon` UDP 9902 -> host `vna-sa`.*
 
-Local capture of Gallery in `docs/images/pl_sa_gallery.png`.
+![Gallery](docs/images/pl_sa_gallery.png)
+
 *Gallery — four TX-generated waveforms measured on the same PL SA: CW,
 two-tone with IMD3, FM with 99 % occupied bandwidth, and a 10 ms / 100 ms
 pulse train with zero-span and edge trigger.*
@@ -440,23 +442,23 @@ Terminal 2 — measurement on the PL spectrum analyzer (`.200` runs `sa_daemon`)
 
 **CW 1.0003 GHz — spectrum, peak marker and noise floor**
 
-Local capture of CW spectrum in `docs/images/pl_sa_cw.png`.
+![CW spectrum](docs/images/pl_sa_cw.png)
 
 **Two-tone 50 kHz — tone resolution, spacing and IMD3**
 
-Local capture of Two-tone spectrum in `docs/images/pl_sa_two_tone.png`.
+![Two-tone spectrum](docs/images/pl_sa_two_tone.png)
 
 **AM 1 kHz depth 0.80 — spectral sidebands and zero-span envelope**
 
-Local capture of AM spectrum and zero-span envelope in `docs/images/pl_sa_am.png`.
+![AM spectrum and zero-span envelope](docs/images/pl_sa_am.png)
 
 **FM 1 kHz modulation, 25 kHz deviation — 99 % occupied bandwidth and deviation estimate**
 
-Local capture of FM spectrum in `docs/images/pl_sa_fm.png`.
+![FM spectrum](docs/images/pl_sa_fm.png)
 
 **Pulse train 10 ms / 100 ms — zero-span trace, width/period/duty and edge trigger**
 
-Local capture of Pulse zero-span and trigger in `docs/images/pl_sa_pulse.png`.
+![Pulse zero-span and trigger](docs/images/pl_sa_pulse.png)
 
 *Notes: PL spectrum frames are calibrated in true ADC dBFS (the DDC scales the
 12-bit ADC stream x16 and the daemon adds the Hann +4.26 dB window
