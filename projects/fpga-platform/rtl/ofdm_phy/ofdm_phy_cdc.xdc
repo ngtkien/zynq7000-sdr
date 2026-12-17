@@ -4,7 +4,7 @@
 # 5) Phase C2 decoder completion toggle synchronizers (s_axi_aclk -> l_clk)
 set_max_delay -datapath_only \
   -from [get_cells -hier -filter {NAME =~ *user_slot_0/*u_rx_decoder/*_done_tog* && IS_SEQUENTIAL}] \
-  -to   [get_cells -hier -filter {NAME =~ *user_slot_0/*u_frame_gate/dec_*_done_sync1_reg* && IS_SEQUENTIAL}] \
+  -to   [get_cells -hier -filter {NAME =~ *user_slot_0/*u_frame_gate/*dec_*_done_sync1_reg* && IS_SEQUENTIAL}] \
   4.000
 
 # 6) Phase C2 async FIFO u_rx_to_dec_fifo (l_clk -> s_axi_aclk) Gray pointers & RAM-to-rd_data

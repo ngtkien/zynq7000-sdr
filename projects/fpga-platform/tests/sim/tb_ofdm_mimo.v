@@ -171,6 +171,16 @@ module tb_ofdm_mimo;
     end
   endtask
 
+  // The decoder consumes a single FIFO word for both antennas.
+  always @(posedge l_clk) begin
+    if (!l_rst && !dut.lclk_fifo_rst_w) begin
+      if (dut.dec0_wr_en_w !== dut.dec1_wr_en_w)
+        fail_msg("MIMO frame gates disagree on write enable");
+      if (dut.dec0_wr_en_w && dut.dec0_wr_data_w[35:32] !== dut.dec1_wr_data_w[35:32])
+        fail_msg("MIMO frame gates disagree on burst metadata");
+    end
+  end
+
   task automatic check_eq(input string name, input [31:0] got, input [31:0] exp);
     begin
       if (got !== exp) begin

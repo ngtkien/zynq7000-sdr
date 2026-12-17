@@ -290,8 +290,8 @@ ad_connect  axi_ad9361/l_clk axi_ad9361/clk
 
 set fpga_profile [expr {[info exists ::env(FPGA_PLATFORM_PROFILE)] ? $::env(FPGA_PLATFORM_PROFILE) : "bypass"}]
 puts "INFO: fpga-platform profile = $fpga_profile"
-if {$fpga_profile ne "bypass" && $fpga_profile ne "dfe_rf" && $fpga_profile ne "ofdm_phy" && $fpga_profile ne "ofdm_trx_siso" && $fpga_profile ne "ofdm_rx_mimo"} {
-  error "ERROR: unknown FPGA_PLATFORM_PROFILE '$fpga_profile' (expected bypass, dfe_rf, ofdm_phy, ofdm_trx_siso, or ofdm_rx_mimo)"
+if {$fpga_profile ne "bypass" && $fpga_profile ne "dfe_rf" && $fpga_profile ne "sa_fft" && $fpga_profile ne "sa_fft8k" && $fpga_profile ne "ofdm_phy" && $fpga_profile ne "ofdm_trx_siso" && $fpga_profile ne "ofdm_rx_mimo"} {
+  error "ERROR: unknown FPGA_PLATFORM_PROFILE '$fpga_profile' (expected bypass, dfe_rf, sa_fft, sa_fft8k, ofdm_phy, ofdm_trx_siso, or ofdm_rx_mimo)"
 }
 
 ad_connect axi_ad9361/l_clk rx_fir_decimator/aclk
@@ -308,6 +308,47 @@ if {$fpga_profile eq "dfe_rf"} {
   update_compile_order -fileset sources_1
 
   create_bd_cell -type module -reference user_slot_dfe_rf user_slot_0
+  ad_connect axi_ad9361/l_clk user_slot_0/l_clk
+  ad_connect axi_ad9361/rst   user_slot_0/l_rst
+
+  # RX ch0 splice: axi_ad9361 -> user_slot_0 -> rx_fir_decimator
+  ad_connect axi_ad9361/adc_valid_i0  user_slot_0/rx_in_valid_i0
+  ad_connect axi_ad9361/adc_enable_i0 user_slot_0/rx_in_enable_i0
+  ad_connect axi_ad9361/adc_data_i0   user_slot_0/rx_in_data_i0
+  ad_connect axi_ad9361/adc_valid_q0  user_slot_0/rx_in_valid_q0
+  ad_connect axi_ad9361/adc_enable_q0 user_slot_0/rx_in_enable_q0
+  ad_connect axi_ad9361/adc_data_q0   user_slot_0/rx_in_data_q0
+
+  ad_connect user_slot_0/rx_out_valid_i0  rx_fir_decimator/valid_in_0
+  ad_connect user_slot_0/rx_out_enable_i0 rx_fir_decimator/enable_in_0
+  ad_connect user_slot_0/rx_out_data_i0   rx_fir_decimator/data_in_0
+  ad_connect user_slot_0/rx_out_valid_q0  rx_fir_decimator/valid_in_1
+  ad_connect user_slot_0/rx_out_enable_q0 rx_fir_decimator/enable_in_1
+  ad_connect user_slot_0/rx_out_data_q0   rx_fir_decimator/data_in_1
+} elseif {$fpga_profile eq "sa_fft" || $fpga_profile eq "sa_fft8k"} {
+  set _slot_dir [file normalize [file join $::env(FPGA_PLATFORM_DIR) rtl sa_fft]]
+  set _ofdm_dir [file normalize [file join $::env(FPGA_PLATFORM_DIR) rtl ofdm_phy]]
+  add_files -norecurse [list \
+    [file join $_slot_dir sa_defs.vh] \
+    [file join $_slot_dir sa_nco_mixer.v] \
+    [file join $_slot_dir sa_cic_decim.v] \
+    [file join $_slot_dir sa_window.v] \
+    [file join $_slot_dir sa_fft_engine.v] \
+    [file join $_slot_dir sa_zerospan.v] \
+    [file join $_slot_dir sa_csr.v] \
+    [file join $_ofdm_dir ofdm_async_fifo.v] \
+    [file join $_ofdm_dir ofdm_fft_sdf.v] \
+    [file join $_slot_dir user_slot_sa_fft.v] \
+    [file join $_slot_dir user_slot_sa_fft8k.v]]
+  add_files -fileset constrs_1 -norecurse [file join $_slot_dir sa_cdc.xdc]
+  set_property include_dirs [list $_slot_dir] [get_filesets sources_1]
+  update_compile_order -fileset sources_1
+
+  if {$fpga_profile eq "sa_fft8k"} {
+    create_bd_cell -type module -reference user_slot_sa_fft8k user_slot_0
+  } else {
+    create_bd_cell -type module -reference user_slot_sa_fft user_slot_0
+  }
   ad_connect axi_ad9361/l_clk user_slot_0/l_clk
   ad_connect axi_ad9361/rst   user_slot_0/l_rst
 
@@ -585,7 +626,7 @@ ad_cpu_interconnect 0x7C400000 axi_ad9361_adc_dma
 ad_cpu_interconnect 0x7C420000 axi_ad9361_dac_dma
 ad_cpu_interconnect 0x7C430000 axi_spi
 ad_cpu_interconnect 0x7C440000 axi_tdd_0
-if {$fpga_profile eq "dfe_rf"} {
+if {$fpga_profile eq "dfe_rf" || $fpga_profile eq "sa_fft" || $fpga_profile eq "sa_fft8k"} {
   ad_cpu_interconnect 0x43C00000 user_slot_0 s_axi
 } elseif {$fpga_profile eq "ofdm_phy" || $fpga_profile eq "ofdm_trx_siso" || $fpga_profile eq "ofdm_rx_mimo"} {
   ad_cpu_interconnect 0x43C00000 user_slot_0 s_axi

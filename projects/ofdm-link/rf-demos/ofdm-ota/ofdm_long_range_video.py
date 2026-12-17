@@ -100,7 +100,8 @@ def compute_link_metrics(rate_mbps: int, sample_rate_hz: int, frame_bytes: int =
     cp_us = 0.8 / max(scale, 1e-6)
     cp_multipath_m = cp_us * 299.792458
     bw_gain_db = -10.0 * math.log10(max(scale, 1e-6))
-    samples_20m = phy.compute_frame_samples(frame_bytes, rate_mbps)
+    # The RX helper starts at T1. TX also emits the 160-sample STF and 32-sample GI2.
+    samples_20m = 192 + phy.compute_frame_samples(frame_bytes, rate_mbps)
     air_ms = (samples_20m / float(sample_rate_hz)) * 1000.0
     return {
         'lsig_rate_mbps': int(rate_mbps),
@@ -111,6 +112,11 @@ def compute_link_metrics(rate_mbps: int, sample_rate_hz: int, frame_bytes: int =
         'bw_sensitivity_gain_db': round(bw_gain_db, 2),
         'frame_air_ms': round(air_ms, 3),
     }
+
+
+def auto_bitrate_kbps(rate_mbps: int, sample_rate: int, default: int) -> int:
+    """Leave room for TS overhead and bursty I frames at the lowest PHY rate."""
+    return 275 if rate_mbps * sample_rate <= 6 * 2_500_000 else default
 
 
 def ideal_constellation_points(rate_mbps: int) -> tuple[str, np.ndarray]:
@@ -504,10 +510,16 @@ def packetize_ts_block(
 class OlrvBlockAssembler:
     """Reassembles OLRV MPEG-TS FEC blocks with GF(256) Cauchy MDS erasure recovery."""
 
-    def __init__(self, max_pending: int = 8):
-        self.max_pending = int(max_pending)
+    def __init__(self, max_pending: int = 8, reorder_s: float = 0.15, *, expect_start=False):
+        self.expect_start = expect_start
+        self.max_pending = max(1, int(max_pending))
+        self.reorder_s = max(0.0, float(reorder_s))
+        self._ready = collections.deque()
+        self._retired = collections.deque(maxlen=8)
+        self.blocks_missing = 0
+        self.partial_tail = 0
         self._lock = threading.Lock()
-        self.pending = collections.OrderedDict()
+        self.pending = {}
         self.session = None
         self.last_completed_seq = -1
         self.blocks_ok = 0
@@ -553,6 +565,9 @@ class OlrvBlockAssembler:
                 'fec_chunks_recovered': self.fec_chunks_recovered,
                 'blocks_crc_err': self.blocks_crc_err,
                 'blocks_dropped': self.blocks_dropped,
+                'blocks_missing': self.blocks_missing,
+                'partial_tail': self.partial_tail,
+                'pending_blocks': len(self.pending),
                 'data_pkts_rx': self.data_pkts_rx,
                 'fec_pkts_rx': self.fec_pkts_rx,
                 'last_hdr': dict(self.last_hdr) if self.last_hdr is not None else None,
@@ -567,21 +582,77 @@ class OlrvBlockAssembler:
                 'recent_blocks': [dict(b) for b in self.recent_blocks],
             }
 
+    def _release(self, now, final=False, expected=None):
+        """Release ordered blocks. Only a later block proves a gap on RX alone."""
+        while self.pending:
+            first = min(self.pending)
+            entry = self.pending[first]
+            want = self.last_completed_seq + 1
+            if first == want and 'result' in entry:
+                if entry['result'] is not None:
+                    self._ready.append((first, entry['result']))
+                del self.pending[first]
+                self.last_completed_seq = first
+                continue
+
+            # Allow late chunks until the first newer block has waited long enough.
+            newer = [v['at'] for seq, v in self.pending.items() if seq > want]
+            if not final and len(self.pending) <= self.max_pending and (
+                    not newer or now - min(newer) < self.reorder_s):
+                break
+            if first > want:
+                # Count a long blackout arithmetically, never allocate per missing ID.
+                gap = first - want
+                self.blocks_missing += gap
+                self.blocks_dropped += gap
+                self.last_completed_seq = first - 1
+                self._record_block(want, 0, entry['k'], entry['m'], 0, 0, 'MISSING')
+                continue
+            del self.pending[first]
+            self.last_completed_seq = first
+            if not newer and (expected is None or first >= expected):
+                self.partial_tail += 1
+                continue
+            self.blocks_dropped += 1
+            count = sum(i < entry['k'] for i in entry['pkts'])
+            self._record_block(first, count, entry['k'], entry['m'], 0, 0, 'DROPPED')
+        if final and expected is not None:
+            missing = max(0, expected - self.last_completed_seq - 1)
+            self.blocks_missing += missing
+            self.blocks_dropped += missing
+            self.last_completed_seq += missing
+
+    def drain(self, *, final=False, expected=None):
+        """Return any additional blocks unlocked by a late arrival or timeout."""
+        with self._lock:
+            self._release(time.monotonic(), final, expected)
+            results = list(self._ready)
+            self._ready.clear()
+            return results
+
     def feed(self, payload: bytes):
         """Accept a 1148 B payload or 1152 B PSDU; return (block_seq, ts_bytes) or None."""
         if len(payload) < OLRV_PAYLOAD_BYTES:
             return None
         magic, ptype, m_parity, sess, bseq, bcrc, cidx, k_cnt = OLRV_HDR.unpack_from(payload, 0)
-        if magic != OLRV_MAGIC or k_cnt == 0 or k_cnt > 64:
+        if magic != OLRV_MAGIC or not 1 <= k_cnt <= 64 or m_parity > 64:
+            return None
+        if not ((ptype == OLRV_DATA and cidx < k_cnt) or
+                (ptype == OLRV_FEC and k_cnt <= cidx < k_cnt + m_parity)):
             return None
 
         with self._lock:
-            if self.session is None:
+            now = time.monotonic()
+            if sess != self.session:
+                if sess in self._retired:
+                    return None
+                if self.session is not None:
+                    self._release(now, final=True)
+                    self._retired.append(self.session)
                 self.session = sess
-            elif sess != self.session:
-                self.session = sess
-                self.pending.clear()
-                self.last_completed_seq = -1
+                # RX may have joined a running sender. Do not charge earlier IDs.
+                self.last_completed_seq = -1 if self.expect_start else bseq - 1
+            self._release(now)
 
             self.last_hdr = {
                 'session': int(sess),
@@ -594,32 +665,21 @@ class OlrvBlockAssembler:
                 'psdu_bytes': len(payload),
             }
 
-            if bseq <= self.last_completed_seq:
-                return None
-
             entry = self.pending.get(bseq)
+            if bseq <= self.last_completed_seq or (entry and (
+                    'result' in entry or entry['crc'] != bcrc or entry['k'] != k_cnt
+                    or entry['m'] != m_parity or cidx in entry['pkts'])):
+                return self._ready.popleft() if self._ready else None
             if entry is None:
-                while len(self.pending) >= self.max_pending:
-                    old_seq, old_ent = self.pending.popitem(last=False)
-                    if old_seq > self.last_completed_seq:
-                        self.blocks_dropped += 1
-                        old_data = sum(1 for i in range(old_ent['k']) if i in old_ent['pkts'])
-                        self._record_block(old_seq, old_data, old_ent['k'], old_ent['m'], 0, 0, 'DROPPED')
-                entry = {'crc': bcrc, 'k': k_cnt, 'm': m_parity, 'pkts': {}}
+                entry = {'crc': bcrc, 'k': k_cnt, 'm': m_parity, 'pkts': {}, 'at': now}
                 self.pending[bseq] = entry
 
-            if m_parity > entry['m']:
-                entry['m'] = m_parity
-
             body = payload[OLRV_HDR.size:OLRV_HDR.size + OLRV_CHUNK_BYTES]
-            if ptype == OLRV_DATA and cidx < k_cnt:
+            entry['pkts'][cidx] = body
+            if ptype == OLRV_DATA:
                 self.data_pkts_rx += 1
-                if cidx not in entry['pkts']:
-                    entry['pkts'][cidx] = body
-            elif ptype == OLRV_FEC and k_cnt <= cidx < k_cnt + entry['m']:
+            else:
                 self.fec_pkts_rx += 1
-                if cidx not in entry['pkts']:
-                    entry['pkts'][cidx] = body
 
             self.last_grid = {
                 'block_seq': int(bseq),
@@ -647,17 +707,7 @@ class OlrvBlockAssembler:
 
                 saved_indices = sorted(entry['pkts'].keys())
                 data_rx_cnt = sum(1 for i in range(k_cnt) if i in entry['pkts'])
-                self.pending.pop(bseq, None)
-                stale = [s for s in list(self.pending.keys()) if s < bseq]
-                for s in stale:
-                    s_ent = self.pending.pop(s, None)
-                    if s > self.last_completed_seq and s_ent is not None:
-                        self.blocks_dropped += 1
-                        s_data = sum(1 for i in range(s_ent['k']) if i in s_ent['pkts'])
-                        self._record_block(s, s_data, s_ent['k'], s_ent['m'], 0, 0, 'DROPPED')
-
                 if (zlib.crc32(raw) & 0xFFFFFFFF) == entry['crc']:
-                    self.last_completed_seq = bseq
                     self.blocks_ok += 1
                     if missing_sys > 0:
                         self.blocks_fec_recovered += 1
@@ -677,18 +727,14 @@ class OlrvBlockAssembler:
                     self._record_block(
                         bseq, data_rx_cnt, k_cnt, entry['m'], missing_sys, len(trimmed), blk_status
                     )
-                    return bseq, trimmed
-                self.blocks_crc_err += 1
-                self.last_grid = {
-                    'block_seq': int(bseq),
-                    'k_chunks': int(k_cnt),
-                    'm_parity': int(entry['m']),
-                    'received_indices': saved_indices,
-                    'recovered_indices': [],
-                    'status': 'CRC_ERR',
-                }
-                self._record_block(bseq, data_rx_cnt, k_cnt, entry['m'], 0, 0, 'CRC_ERR')
-            return None
+                    entry['result'] = trimmed
+                else:
+                    entry['result'] = None
+                    self.blocks_crc_err += 1
+                    self.last_grid['status'] = 'CRC_ERR'
+                    self._record_block(bseq, data_rx_cnt, k_cnt, entry['m'], 0, 0, 'CRC_ERR')
+            self._release(now)
+            return self._ready.popleft() if self._ready else None
 
 
 class MpegTsVideoEncoder:
@@ -804,6 +850,7 @@ class MpegTsVideoDecoder:
         self.frame_times = collections.deque(maxlen=120)
         self.last_rgb = None
         self.last_ts = 0.0
+        self.max_frame_gap_s = 0.0
 
     def start(self):
         if not shutil.which('ffmpeg'):
@@ -852,6 +899,8 @@ class MpegTsVideoDecoder:
                 self.frames_decoded += 1
                 self.frame_times.append(now)
                 self.last_rgb = rgb
+                if self.last_ts:
+                    self.max_frame_gap_s = max(self.max_frame_gap_s, now - self.last_ts)
                 self.last_ts = now
                 idx = self.frames_decoded
             if self.on_frame_cb is not None:
@@ -1140,6 +1189,7 @@ class LongRangeHwController:
 
         self.tx_csr = link.BoardCSR(self.tx_ip) if self.role in ('both', 'tx') else None
         self.rx_csr = link.BoardCSR(self.rx_ip) if self.role in ('both', 'rx') else None
+        self.cleanup_errors = []
         self.tx_daemon_json = {}
         self.rx_daemon_json = {}
         self._started = False
@@ -1153,7 +1203,7 @@ class LongRangeHwController:
                 env = os.environ.copy()
                 env['BOARD_IP'] = self.tx_ip
                 subprocess.run([str(LOAD_FPGA_SH), str(BIT_TRX_SISO)], env=env, check=True)
-                tx_ver = self.tx_csr.read_version()
+                tx_ver = self.tx_csr.read_version(force=True)
                 if tx_ver != VERSION_OFDM_TRX_SISO:
                     raise RuntimeError(f'TX {self.tx_ip} reload failed (0x{tx_ver:08X})')
 
@@ -1165,7 +1215,7 @@ class LongRangeHwController:
                 env = os.environ.copy()
                 env['BOARD_IP'] = self.rx_ip
                 subprocess.run([str(LOAD_FPGA_SH), str(BIT_RX_MIMO)], env=env, check=True)
-                rx_ver = self.rx_csr.read_version()
+                rx_ver = self.rx_csr.read_version(force=True)
                 if rx_ver != VERSION_OFDM_RX_MIMO:
                     raise RuntimeError(f'RX {self.rx_ip} reload failed (0x{rx_ver:08X})')
 
@@ -1481,8 +1531,8 @@ class LongRangeHwController:
                         if line.strip().startswith('{'):
                             self.tx_daemon_json = json.loads(line.strip())
                             break
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.cleanup_errors.append(f'TX daemon stop failed ({type(exc).__name__})')
             if self.rx_csr is not None:
                 try:
                     rx_out = self.rx_csr._run_ssh(
@@ -1500,8 +1550,8 @@ class LongRangeHwController:
                         if line.strip().startswith('{'):
                             self.rx_daemon_json = json.loads(line.strip())
                             break
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.cleanup_errors.append(f'RX daemon stop failed ({type(exc).__name__})')
             self._started = False
 
         for csr, safe_ofdm in ((self.tx_csr, 0x00001901), (self.rx_csr, 0x00001901)):
@@ -1516,12 +1566,12 @@ class LongRangeHwController:
                     (REG_OFDM_TX_CTRL, 0x04005D24),
                     (REG_OFDM_MIMO_CTRL, 0x00000001),
                 ])
-            except Exception:
-                pass
+            except Exception as exc:
+                self.cleanup_errors.append(f'CSR reset failed ({type(exc).__name__})')
             try:
                 csr.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                self.cleanup_errors.append(f'CSR close failed ({type(exc).__name__})')
 
 
 class LongRangeVideoEngine:
@@ -1547,7 +1597,7 @@ class LongRangeVideoEngine:
         width: int = 1280,
         height: int = 720,
         fps: float = 15.0,
-        bitrate_kbps: int = 500,
+        bitrate_kbps: int = 0,
         k_chunks: int = 6,
         m_parity: int = 3,
         tx_udp_port: int = 9001,
@@ -1585,9 +1635,12 @@ class LongRangeVideoEngine:
         self.width = int(width)
         self.height = int(height)
         self.fps = float(fps)
-        self.bitrate_kbps = int(bitrate_kbps)
+        self.bitrate_kbps = int(bitrate_kbps) or auto_bitrate_kbps(
+            self.rate_mbps, self.sample_rate, 500 if self.sample_rate >= 5_000_000 else 350)
         self.k_chunks = int(k_chunks)
         self.m_parity = int(m_parity)
+        if not 1 <= self.k_chunks <= 64 or not 0 <= self.m_parity <= 64:
+            raise ValueError('OLRV requires 1..64 data and 0..64 parity chunks')
         self.tx_udp_port = int(tx_udp_port)
         self.rx_tcp_port = int(rx_tcp_port)
         self.hw_setup = bool(hw_setup)
@@ -1600,6 +1653,15 @@ class LongRangeVideoEngine:
         self.capture_iq = bool(capture_iq)
 
         self.link_metrics = compute_link_metrics(self.rate_mbps, self.sample_rate)
+        self.pkt_gap_s = max(0.001, self.link_metrics['frame_air_ms'] * 0.00115)
+        # A 6+3 BPSK group occupies about 129 ms. Flushing partial groups
+        # every 120 ms spends the entire packet budget on padding.
+        group_s = (self.k_chunks + self.m_parity) * self.pkt_gap_s
+        self.flush_s = min(0.17, max(0.12, 1.25 * group_s))
+        self.link_metrics['flush_ms'] = round(self.flush_s * 1000, 2)
+        self.link_metrics['ts_ceiling_kbps'] = round(
+            8 * OLRV_CHUNK_BYTES * self.k_chunks /
+            ((self.k_chunks + self.m_parity) * self.pkt_gap_s * 1000), 2)
         self.hw = None
         if self.hw_setup:
             self.hw = LongRangeHwController(
@@ -1630,7 +1692,7 @@ class LongRangeVideoEngine:
         self._ts_rec_file = None
         self._ts_rec_path = ''
         self.mp4_saved = ''
-        self.assembler = OlrvBlockAssembler()
+        self.assembler = OlrvBlockAssembler(expect_start=self.role == 'both')
         self.stop_ev = threading.Event()
         self._threads = []
         self._tx_sock = None
@@ -1649,6 +1711,18 @@ class LongRangeVideoEngine:
         self.last_tx_hdr = None
         self.tx_blocks = 0
         self.tx_packets = 0
+        self.tx_send_errors = 0
+        self.tx_complete_blocks = 0
+        self.tx_max_queue_ms = 0.0
+        self.tx_padded_bytes = 0
+        self._rx_stop = threading.Event()
+        self._last_rx_at = None
+        self._max_rx_gap = 0.0
+        self._rx_end = None
+        self._block_times = collections.OrderedDict()
+        self._latencies = collections.deque(maxlen=4096)
+        self._latency_lock = threading.Lock()
+        self._max_block_ms = 0.0
         self.tx_ts_bytes = 0
         self.rx_psdu_packets = 0
         self.rx_ts_bytes = 0
@@ -1656,6 +1730,8 @@ class LongRangeVideoEngine:
 
     def start(self):
         self.stop_ev.clear()
+        self._rx_stop.clear()
+        self._rx_end = None
         self._threads.clear()
         self.start_ts = time.monotonic()
 
@@ -1714,13 +1790,14 @@ class LongRangeVideoEngine:
             t.start()
 
     def _tx_udp_loop(self):
-        sess = int(time.time()) & 0xFFFF
+        sess = int.from_bytes(os.urandom(2), 'big')
         bseq = 0
         block_cap = self.k_chunks * OLRV_CHUNK_BYTES
         ts_buf = bytearray()
         last_flush = time.monotonic()
+        oldest = last_flush
         # Pace UDP writes slightly slower than PHY wire time to avoid board TX queue drops
-        pkt_gap_s = max(0.001, (self.link_metrics['frame_air_ms'] / 1000.0) * 1.15)
+        pkt_gap_s = self.pkt_gap_s
         next_send_ts = time.monotonic()
 
         while not self.stop_ev.is_set():
@@ -1728,9 +1805,12 @@ class LongRangeVideoEngine:
             if not chunk:
                 time.sleep(0.01)
                 continue
-            ts_buf.extend(chunk)
             now = time.monotonic()
-            while len(ts_buf) >= block_cap or (len(ts_buf) >= TS_PKT_BYTES and (now - last_flush) >= 0.12):
+            if not ts_buf:
+                oldest = now
+            ts_buf.extend(chunk)
+            while (len(ts_buf) >= block_cap or
+                   (len(ts_buf) >= TS_PKT_BYTES and now - last_flush >= self.flush_s)):
                 take = min(len(ts_buf), block_cap)
                 take -= (take % TS_PKT_BYTES)
                 if take == 0:
@@ -1738,6 +1818,10 @@ class LongRangeVideoEngine:
                 block = bytes(ts_buf[:take])
                 del ts_buf[:take]
                 last_flush = time.monotonic()
+                self.tx_max_queue_ms = max(self.tx_max_queue_ms, (last_flush - oldest) * 1000)
+                self.tx_padded_bytes += block_cap - take
+                # read_chunk returns at most one block. Any remainder is new.
+                oldest = now
 
                 pkts = packetize_ts_block(block, sess, bseq, k_chunks=self.k_chunks, m_parity=self.m_parity)
                 hdr_crc = OLRV_HDR.unpack_from(pkts[0], 0)[5] if pkts else 0
@@ -1763,6 +1847,13 @@ class LongRangeVideoEngine:
                         )
                         with self._iq_lock:
                             self._tx_iq_snap = tx_snap
+                if self.stop_ev.is_set():
+                    return
+                if self.role == 'both':
+                    with self._latency_lock:
+                        self._block_times[bseq] = time.monotonic()
+                        if len(self._block_times) > 128:
+                            self._block_times.popitem(last=False)
                 bseq += 1
                 self.tx_blocks += 1
                 self.tx_ts_bytes += take
@@ -1770,24 +1861,42 @@ class LongRangeVideoEngine:
                     if self.stop_ev.is_set():
                         break
                     wait_s = next_send_ts - time.monotonic()
-                    if wait_s > 0:
-                        time.sleep(wait_s)
+                    if wait_s > 0 and self.stop_ev.wait(wait_s):
+                        return
                     try:
                         self._tx_sock.sendto(pkt, (self.tx_host, self.tx_udp_port))
                         self.tx_packets += 1
                     except OSError:
-                        pass
+                        self.tx_send_errors += 1
                     next_send_ts = time.monotonic() + pkt_gap_s
+                else:
+                    self.tx_complete_blocks += 1
+
+    def _deliver_block(self, seq, ts_bytes):
+        if self.role == 'both':
+            with self._latency_lock:
+                start = self._block_times.pop(seq, None)
+                if start is not None:
+                    delay = (time.monotonic() - start) * 1000
+                    self._latencies.append(delay)
+                    self._max_block_ms = max(self._max_block_ms, delay)
+        if ts_bytes:
+            self.rx_ts_bytes += len(ts_bytes)
+            if self._ts_rec_file is not None:
+                self._ts_rec_file.write(ts_bytes)
+            self.decoder.feed_ts(ts_bytes)
 
     def _rx_tcp_loop(self):
         buf = bytearray()
-        while not self.stop_ev.is_set():
+        while not self._rx_stop.is_set():
             sock = self._rx_sock
             if sock is None:
                 break
             try:
                 data = sock.recv(65536)
             except socket.timeout:
+                for block in self.assembler.drain():
+                    self._deliver_block(*block)
                 continue
             except OSError:
                 break
@@ -1801,6 +1910,10 @@ class LongRangeVideoEngine:
                 psdu = bytes(buf[2:2 + flen])
                 del buf[:2 + flen]
                 self.rx_psdu_packets += 1
+                now = time.monotonic()
+                if self._last_rx_at is not None:
+                    self._max_rx_gap = max(self._max_rx_gap, now - self._last_rx_at)
+                self._last_rx_at = now
                 if self.capture_iq and not self.hw_setup:
                     now_iq = time.monotonic()
                     if now_iq - self._last_rx_iq_ts >= 0.20:
@@ -1825,12 +1938,9 @@ class LongRangeVideoEngine:
                                 self._last_locked_rx_iq = snap
                 res = self.assembler.feed(psdu)
                 if res is not None:
-                    _, ts_bytes = res
-                    if ts_bytes:
-                        self.rx_ts_bytes += len(ts_bytes)
-                        if self._ts_rec_file is not None:
-                            self._ts_rec_file.write(ts_bytes)
-                        self.decoder.feed_ts(ts_bytes)
+                    self._deliver_block(*res)
+                for block in self.assembler.drain():
+                    self._deliver_block(*block)
 
     def _telemetry_loop(self):
         while not self.stop_ev.wait(0.8):
@@ -1918,10 +2028,15 @@ class LongRangeVideoEngine:
             return self._rx_iq_snap, self._tx_iq_snap
 
     def snapshot_metrics(self) -> dict:
-        elapsed = max(0.01, time.monotonic() - self.start_ts)
+        elapsed = max(0.01, (self._rx_end or time.monotonic()) - self.start_ts)
         with self._telem_lock:
             telem = dict(self.live_telem)
         asm = self.assembler.get_stage_snapshot()
+        end = self._rx_end or time.monotonic()
+        gap = max(self._max_rx_gap, end - self._last_rx_at if self._last_rx_at else 0)
+        with self._latency_lock:
+            p95 = round(float(np.percentile(self._latencies, 95)), 2) if self._latencies else None
+            peak = round(self._max_block_ms, 2) if self._latencies else None
         out = {
             'target_range_profile': '1km_narrowband_mrc',
             'role': self.role,
@@ -1945,6 +2060,17 @@ class LongRangeVideoEngine:
             'link_metrics': self.link_metrics,
             'tx_blocks': self.tx_blocks,
             'tx_packets': self.tx_packets,
+            'tx_complete_blocks': self.tx_complete_blocks,
+            'tx_send_errors': self.tx_send_errors,
+            'tx_max_queue_ms': round(self.tx_max_queue_ms, 2),
+            'tx_padded_bytes': self.tx_padded_bytes,
+            'video_source': (Path(self.video_path).name if os.path.isfile(self.video_path)
+                             else 'testsrc') if self.encoder else None,
+            'max_rx_gap_s': round(gap, 4),
+            'max_frame_gap_s': round(max(self.decoder.max_frame_gap_s,
+                                         end - self.decoder.last_ts if self.decoder.last_ts else 0), 4),
+            'block_latency_p95_ms': p95,
+            'block_latency_max_ms': peak,
             'tx_ts_bytes': self.tx_ts_bytes,
             'rx_psdu_packets': self.rx_psdu_packets,
             'rx_ts_bytes': self.rx_ts_bytes,
@@ -1958,6 +2084,9 @@ class LongRangeVideoEngine:
                 'fec_chunks_recovered': asm['fec_chunks_recovered'],
                 'blocks_crc_err': asm['blocks_crc_err'],
                 'blocks_dropped': asm['blocks_dropped'],
+                'blocks_missing': asm['blocks_missing'],
+                'partial_tail': asm['partial_tail'],
+                'pending_blocks': asm['pending_blocks'],
                 'data_pkts_rx': asm['data_pkts_rx'],
                 'fec_pkts_rx': asm['fec_pkts_rx'],
             },
@@ -1990,6 +2119,7 @@ class LongRangeVideoEngine:
                 out['hw_rx_daemon'] = self.hw.rx_daemon_json
             if self.role in ('both', 'tx'):
                 out['hw_tx_daemon'] = self.hw.tx_daemon_json
+            out['cleanup_errors'] = list(self.hw.cleanup_errors)
         return out
 
     def record_history_point(self, min_interval_s: float = 0.0) -> list[dict]:
@@ -2019,8 +2149,18 @@ class LongRangeVideoEngine:
 
     def stop(self):
         self.stop_ev.set()
+        if self._rx_end is None:
+            self._rx_end = time.monotonic()
         if self.encoder is not None:
             self.encoder.close()
+        # Keep receiving briefly after the producer stops. A partially sent
+        # final block is not a radio loss.
+        if self.role == 'both' and self._rx_sock is not None:
+            deadline = time.monotonic() + 0.35
+            while (self.assembler.blocks_ok < self.tx_complete_blocks and
+                   time.monotonic() < deadline):
+                time.sleep(0.01)
+        self._rx_stop.set()
         for sock_attr in ('_tx_sock', '_rx_sock'):
             s = getattr(self, sock_attr)
             if s is not None:
@@ -2032,6 +2172,9 @@ class LongRangeVideoEngine:
         for t in self._threads:
             t.join(timeout=1.5)
         self._threads.clear()
+        expected = self.tx_complete_blocks if self.role == 'both' else None
+        for block in self.assembler.drain(final=True, expected=expected):
+            self._deliver_block(*block)
         self.decoder.close()
 
         if self._ts_rec_file is not None:
@@ -2164,7 +2307,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--width', type=int, default=1280)
     p.add_argument('--height', type=int, default=720)
     p.add_argument('--fps', type=float, default=15.0)
-    p.add_argument('--bitrate-kbps', type=int, default=0, help='0 = auto (500 @ >=5M, 350 @ <5M)')
+    p.add_argument('--bitrate-kbps', type=int, default=0, help='0 = auto (275 at 0.75 Mbps, otherwise 500 @ >=5M or 350 @ <5M)')
     p.add_argument('--k-chunks', type=int, default=6)
     p.add_argument('--m-parity', type=int, default=3)
     p.add_argument('--tx-udp-port', type=int, default=9001)
@@ -2289,7 +2432,8 @@ def main(argv=None):
             args.tx_ip = args.board_ip
         else:
             raise SystemExit('error: use --tx-ip and --rx-ip when --role=both')
-    bitrate = args.bitrate_kbps if args.bitrate_kbps > 0 else (500 if args.sample_rate >= 5_000_000 else 350)
+    bitrate = args.bitrate_kbps if args.bitrate_kbps > 0 else auto_bitrate_kbps(
+        args.rate, args.sample_rate, 500 if args.sample_rate >= 5_000_000 else 350)
 
     if args.headless or args.ansi_video:
         use_cli = True

@@ -1,0 +1,12 @@
+{
+  "seed": 20261216,
+  "source": "sample.mp4",
+  "frames": 90,
+  "ts_bytes": 294408,
+  "ts_sha256": "79c514bb32f946cbd13db8aa9b731dbe9e57ba6b28a7ae3a6f022515722c6e9b",
+  "ts_kbps": 392.544,
+  "rows": 128,
+  "packets": 50688,
+  "reference": "Independent refdec passed both modes",
+  "method": "Offline complex baseband, SISO, AWGN, 0.8 us echo at -10 dB, 0.3 ppm CFO"
+}

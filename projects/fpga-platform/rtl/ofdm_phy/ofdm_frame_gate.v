@@ -11,7 +11,8 @@
 //   - Paces return words from u_dec_to_rx_fifo (s_axi_aclk -> l_clk) at in_valid
 //     when gate_en=1 and (out_fft_en || strm_mode!=0).
 module ofdm_frame_gate #(
-  parameter integer BUF_ADDR_W = 10
+  parameter integer BUF_ADDR_W = 10,
+  parameter integer DONE_IS_LOCAL = 0
 ) (
   input  wire               clk,
   input  wire               rst,
@@ -117,10 +118,32 @@ module ofdm_frame_gate #(
   // -------------------------------------------------------------------------
   // 2. 2-FF CDC synchronizers for decoder completion toggles (s_axi_aclk -> l_clk)
   // -------------------------------------------------------------------------
-  (* ASYNC_REG = "TRUE" *) reg dec_burst_done_sync1_reg;
-  (* ASYNC_REG = "TRUE" *) reg dec_burst_done_sync2_reg;
-  (* ASYNC_REG = "TRUE" *) reg dec_strm_done_sync1_reg;
-  (* ASYNC_REG = "TRUE" *) reg dec_strm_done_sync2_reg;
+  // MIMO synchronizes once before fan-out so the gates see the same cycle.
+  wire burst_done_local, strm_done_local;
+  generate
+    if (DONE_IS_LOCAL) begin : g_local
+      assign burst_done_local = dec_burst_done_tog;
+      assign strm_done_local = dec_strm_done_tog;
+    end else begin : g_sync
+      (* ASYNC_REG = "TRUE" *) reg dec_burst_done_sync1_reg, dec_burst_done_sync2_reg;
+      (* ASYNC_REG = "TRUE" *) reg dec_strm_done_sync1_reg, dec_strm_done_sync2_reg;
+      always @(posedge clk) begin
+        if (rst) begin
+          dec_burst_done_sync1_reg <= 1'b0;
+          dec_burst_done_sync2_reg <= 1'b0;
+          dec_strm_done_sync1_reg  <= 1'b0;
+          dec_strm_done_sync2_reg  <= 1'b0;
+        end else begin
+          dec_burst_done_sync1_reg <= dec_burst_done_tog;
+          dec_burst_done_sync2_reg <= dec_burst_done_sync1_reg;
+          dec_strm_done_sync1_reg  <= dec_strm_done_tog;
+          dec_strm_done_sync2_reg  <= dec_strm_done_sync1_reg;
+        end
+      end
+      assign burst_done_local = dec_burst_done_sync2_reg;
+      assign strm_done_local = dec_strm_done_sync2_reg;
+    end
+  endgenerate
 
   reg dec_burst_done_prev_r;
   reg dec_strm_done_prev_r;
@@ -329,10 +352,6 @@ module ofdm_frame_gate #(
       out_i                    <= 16'sd0;
       out_q                    <= 16'sd0;
       gated_sample_cnt         <= 32'd0;
-      dec_burst_done_sync1_reg <= 1'b0;
-      dec_burst_done_sync2_reg <= 1'b0;
-      dec_strm_done_sync1_reg  <= 1'b0;
-      dec_strm_done_sync2_reg  <= 1'b0;
       dec_burst_done_prev_r    <= 1'b0;
       dec_strm_done_prev_r     <= 1'b0;
       dec_burst_done_seen      <= 1'b0;
@@ -342,17 +361,11 @@ module ofdm_frame_gate #(
         wr_ptr <= wr_ptr + 1'b1;
       end
 
-      // Sync decoder completion toggles into l_clk
-      dec_burst_done_sync1_reg <= dec_burst_done_tog;
-      dec_burst_done_sync2_reg <= dec_burst_done_sync1_reg;
-      dec_strm_done_sync1_reg  <= dec_strm_done_tog;
-      dec_strm_done_sync2_reg  <= dec_strm_done_sync1_reg;
-
       if (state_nonidle_r) begin
-        if (dec_burst_done_sync2_reg != dec_burst_done_prev_r) begin
+        if (burst_done_local != dec_burst_done_prev_r) begin
           dec_burst_done_seen <= 1'b1;
         end
-        if (dec_strm_done_sync2_reg != dec_strm_done_prev_r) begin
+        if (strm_done_local != dec_strm_done_prev_r) begin
           dec_strm_done_seen <= 1'b1;
         end
       end
@@ -449,8 +462,8 @@ module ofdm_frame_gate #(
                                        ((gate_en_r ? {7'd0, cfg_pre_r} : 17'd0) + DEC_MAX_SAMPLES) : 17'd0;
               dec_bram_zero_r       <= !(dec_en_r || ret_stream_r);
               dec_bram_le1_r        <= !(dec_en_r || ret_stream_r);
-              dec_burst_done_prev_r <= dec_burst_done_sync2_reg;
-              dec_strm_done_prev_r  <= dec_strm_done_sync2_reg;
+              dec_burst_done_prev_r <= burst_done_local;
+              dec_strm_done_prev_r  <= strm_done_local;
               dec_burst_done_seen   <= 1'b0;
               dec_strm_done_seen    <= 1'b0;
               if (gate_en_r) begin

@@ -49,6 +49,8 @@ Every `./ofdm-link` command also has a `make` target (`make help`).
 | File transfer (802.11a OFDM OTA, split RX / TX) | `./ofdm-link ofdm-file-rx` / `ofdm-file-tx` | `make ofdm-file-rx` / `ofdm-file-tx` |
 | Live video (802.11a OFDM 720p MJPEG, split RX / TX) | `./ofdm-link ofdm-video-rx` / `ofdm-video-tx` | `make ofdm-video-rx` / `ofdm-video-tx` |
 | 1 km narrowband OFDM video (`ofdm_trx_siso` + `ofdm_rx_mimo`, split RX / TX) | `./ofdm-link ofdm-lr-video-rx` / `ofdm-lr-video-tx` | `make ofdm-lr-video-rx` / `ofdm-lr-video-tx` |
+| Long-range UAV modulation review & bench (DFE + OFDM 2.5/5 MSPS SISO thresholds, link budgets) | — (report) | [long-range-modulation-review.md](reports/rf-demos/long-range-modulation-review.md) |
+| Phase 1 >1 km OTA test plan + field runner (TX + RX + logs + plots, clean stop) | `./scripts/run-long-range-field.sh` | [long-range-ota-test-plan.md](reports/rf-demos/long-range-ota-test-plan.md) |
 | Multi-rate 802.11a OFDM OTA benchmark (`ofdm_phy`, 1 script) | `./ofdm-link ofdm-bench` | `make ofdm-bench` |
 | Waveform-lab RF campaigns (`waveform_lab.py`, 1 script) | `./ofdm-link waveform <basic\|fsk-sweep\|mod-bench\|ofdm\|tx-iq\|rx-iq\|capture>` | `make waveform-basic` / `-mod` / `-ofdm` |
 | Octave 12/12 PHY loopback | `./ofdm-link sim` | `make sim` |

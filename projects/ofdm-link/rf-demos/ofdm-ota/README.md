@@ -15,6 +15,8 @@ PHY decoder.
 - `ofdm_file_transfer.py` — Chunked (`OFTA`, 1200B PSDU) OTA file transfer (>= 256 KB) with carousel repeat and full SHA-256 verification.
 - `ofdm_live_video.py` — HD 1280x720 MJPEG streaming (`OVID`, 1200B PSDU + GF(256) Cauchy MDS erasure FEC, Q=80, >= 12 fps) over 18/24 Mbps OFDM with `--headless` metrics/PNG capture and a PyQt5 live video + constellation GUI.
 - `ofdm_long_range_video.py` — 1 km+ narrowband 720p H.264 / H.265 streaming (`OLRV`, `6 x 188 = 1,128 B` MPEG-TS + GF(256) Cauchy `K=6, M=3` erasure FEC) pairing standalone `.201` (`ofdm_trx_siso` + Polar CORDIC CFR) -> `.200` (`ofdm_rx_mimo` noise-whitened `1x2 MRC` + weak-signal `pwr_floor=16`) at `2.5 / 5.0 MSPS` over `pluto_ofdm_rx_daemon --tcp-listen 9901` (with an optional passive 4-channel 2R2T `cf-ad9361-lpc` I/Q + `C1..C4` constellation probe in GUI mode; report: [long-range-video-1km.md](../../reports/rf-demos/long-range-video-1km.md)).
+- `run_long_range_field.py` — Phase 1 >1 km OTA field runner: plans TX attenuation/RX gain from distance, antenna gain, cable loss and EIRP limit; starts TX+RX, logs `telemetry.jsonl`/`.csv`, writes `summary.json` + `field-plot.png` + `last-frame.png`, and stops cleanly to idle CSRs (`projects/ofdm-link/scripts/run-long-range-field.sh`; test plan: [long-range-ota-test-plan.md](../../reports/rf-demos/long-range-ota-test-plan.md)).
+- `long_range_link_budget.py` — long-range link-budget calculator and charts (measured bench sweep, candidate comparison, fade-margin × antenna-gain × cable-loss sensitivity grid with `--csv`).
 - `ofdm_lr_stage_ui.py` — 8-stage (`S1..S8`) PyQt5 inspector GUI for `ofdm_long_range_video.py` featuring a clickable `PipelineRibbon`, 7 tabs (`Live 720p & Mini Constellations/I-Q Overview`, `C1-C4 RX PHY Constellations`, `RF Baseband I/Q & 512-pt Spectrum + LTF |H[k]|`, `S1-S2 Codec & OLRV GF(256)`, `S3 FPGA TX, Polar CFR & TX I/Q`, `S5-S6 2R2T MRC & OFDM PHY`, `S7 GF(256) Reassembler & FPGA CSR`), custom QPainter scopes, packet anatomy bar, chunk erasure grid, recent-blocks table, and non-blocking Start/Stop RF controls.
 
 ## Quick usage
@@ -38,4 +40,9 @@ python3 projects/ofdm-link/rf-demos/ofdm-ota/ofdm_phy_host.py
 ./projects/ofdm-link/ofdm-link ofdm-lr-video-rx --sample-rate 5000000
 ./projects/ofdm-link/ofdm-link ofdm-lr-video-tx --codec h264 --sample-rate 5000000 --tx-atten 35
 ./projects/ofdm-link/ofdm-link ofdm-lr-video-rx --sample-rate 5000000 --ansi-video  # SSH terminal ASCII/ANSI video
+
+# 6. Phase 1 >1 km field run: TX + RX + logging + plots, clean stop
+./projects/ofdm-link/scripts/run-long-range-field.sh \
+  --site roof-1km --distance-m 1000 --tx-antenna-dbi 14 --rx-antenna-dbi 14 \
+  --duration 60 --role both
 ```

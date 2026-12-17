@@ -161,9 +161,13 @@ class TestBoardRolesAndScripts(unittest.TestCase):
 
     def test_wrapper_scripts_source_bench_env_and_have_no_hardcoded_ips(self):
         scripts = sorted(SCRIPTS_DIR.glob('run-*.sh'))
-        self.assertEqual(len(scripts), 10)
+        combined = SCRIPTS_DIR / 'run-long-range-field.sh'
+        self.assertIn(combined, scripts)
+        pairs = {sc.name[:-6] for sc in scripts if sc.name.endswith('-rx.sh')}
+        self.assertGreaterEqual(len(pairs), 5)
+        self.assertEqual({sc.name for sc in scripts if sc != combined},
+                         {f'{stem}-{role}.sh' for stem in pairs for role in ('rx', 'tx')})
         for sc in scripts:
-            self.assertTrue(sc.name.endswith(('-rx.sh', '-tx.sh')), f'{sc.name} must end with -rx.sh or -tx.sh')
             text = sc.read_text()
             self.assertIn('bench-env.sh', text, f'{sc.name} does not source bench-env.sh')
             self.assertIn('ofdm_load_bench_env', text, f'{sc.name} does not call ofdm_load_bench_env')

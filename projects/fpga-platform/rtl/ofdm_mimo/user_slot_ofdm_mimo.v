@@ -770,7 +770,25 @@ module user_slot_ofdm_mimo (
   wire        [35:0] ret_rd_data_w;
   wire               dec_burst_done_tog_w, dec_strm_done_tog_w;
 
-  ofdm_frame_gate #(.BUF_ADDR_W(10)) u_frame_gate_0 (
+  // Both gates contribute to the same FIFO word. Cross the completion
+  // events once before distributing it to the two sample-domain machines.
+  (* ASYNC_REG = "TRUE" *) reg burst_done_sync1_reg, burst_done_sync2_reg;
+  (* ASYNC_REG = "TRUE" *) reg strm_done_sync1_reg, strm_done_sync2_reg;
+  always @(posedge l_clk) begin
+    if (l_rst_gate_r) begin
+      strm_done_sync1_reg <= 1'b0;
+      strm_done_sync2_reg <= 1'b0;
+      burst_done_sync1_reg <= 1'b0;
+      burst_done_sync2_reg <= 1'b0;
+    end else begin
+      strm_done_sync1_reg <= dec_strm_done_tog_w;
+      strm_done_sync2_reg <= strm_done_sync1_reg;
+      burst_done_sync1_reg <= dec_burst_done_tog_w;
+      burst_done_sync2_reg <= burst_done_sync1_reg;
+    end
+  end
+
+  ofdm_frame_gate #(.BUF_ADDR_W(10), .DONE_IS_LOCAL(1)) u_frame_gate_0 (
     .clk                   (l_clk),
     .rst                   (l_rst_gate_r),
     .stat_clear            (stat_clr_ofdm_r),
@@ -797,8 +815,8 @@ module user_slot_ofdm_mimo (
     .ret_rd_data           (ret_rd_data_w),
     .ret_rd_valid          (ret_rd_valid_w),
     .ret_rd_empty          (ret_rd_empty_w),
-    .dec_burst_done_tog    (dec_burst_done_tog_w),
-    .dec_strm_done_tog     (dec_strm_done_tog_w),
+    .dec_burst_done_tog    (burst_done_sync2_reg),
+    .dec_strm_done_tog     (strm_done_sync2_reg),
     .out_valid             (gate0_out_valid_w),
     .out_i                 (gate0_out_i_w),
     .out_q                 (gate0_out_q_w),
@@ -807,7 +825,7 @@ module user_slot_ofdm_mimo (
     .gated_sample_cnt      (ofdm_out_smp_cnt_w)
   );
 
-  ofdm_frame_gate #(.BUF_ADDR_W(10)) u_frame_gate_1 (
+  ofdm_frame_gate #(.BUF_ADDR_W(10), .DONE_IS_LOCAL(1)) u_frame_gate_1 (
     .clk                   (l_clk),
     .rst                   (l_rst_gate_r),
     .stat_clear            (stat_clr_ofdm_r),
@@ -834,8 +852,8 @@ module user_slot_ofdm_mimo (
     .ret_rd_data           (36'd0),
     .ret_rd_valid          (1'b0),
     .ret_rd_empty          (1'b1),
-    .dec_burst_done_tog    (dec_burst_done_tog_w),
-    .dec_strm_done_tog     (dec_strm_done_tog_w),
+    .dec_burst_done_tog    (burst_done_sync2_reg),
+    .dec_strm_done_tog     (strm_done_sync2_reg),
     .out_valid             (gate1_out_valid_w),
     .out_i                 (gate1_out_i_w),
     .out_q                 (gate1_out_q_w),
