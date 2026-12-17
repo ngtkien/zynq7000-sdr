@@ -7,6 +7,7 @@ import signal
 import socket
 import stat
 import sys
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -30,16 +31,23 @@ class _StagePill(QtWidgets.QPushButton):
         self.setCursor(QtCore.Qt.PointingHandCursor)
         self.setMinimumHeight(46)
         self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self._last_state: str | None = None
+        self._last_text: str | None = None
         self.set_data('--', 'idle')
 
     def set_data(self, value_text: str, state: str = 'idle'):
-        bg, border, fg = _STATE_STYLES.get(state, _STATE_STYLES['idle'])
-        self.setText(f'{self.code}  {self.title}\n{value_text}')
-        self.setStyleSheet(
-            f'QPushButton {{ background:{bg}; color:{fg}; border:1px solid {border}; '
-            f'border-radius:6px; padding:4px 8px; font-size:11px; font-weight:600; text-align:left; }}'
-            f'QPushButton:hover {{ border-width:2px; }}'
-        )
+        txt = f'{self.code}  {self.title}\n{value_text}'
+        if txt != self._last_text:
+            self._last_text = txt
+            self.setText(txt)
+        if state != self._last_state:
+            self._last_state = state
+            bg, border, fg = _STATE_STYLES.get(state, _STATE_STYLES['idle'])
+            self.setStyleSheet(
+                f'QPushButton {{ background:{bg}; color:{fg}; border:1px solid {border}; '
+                f'border-radius:6px; padding:4px 8px; font-size:11px; font-weight:600; text-align:left; }}'
+                f'QPushButton:hover {{ border-width:2px; }}'
+            )
 
 
 class PipelineRibbon(QtWidgets.QFrame):
@@ -89,6 +97,8 @@ class StageCard(QtWidgets.QGroupBox):
         form.setVerticalSpacing(3)
         form.setHorizontalSpacing(10)
         self._labels: dict[str, QtWidgets.QLabel] = {}
+        self._val_cache: dict[str, str] = {}
+        self._col_cache: dict[str, str] = {}
         for k in keys:
             k_lbl = QtWidgets.QLabel(f'{k}:')
             k_lbl.setStyleSheet('color:#94a3b8; font-size:11px; font-weight:500;')
@@ -98,11 +108,13 @@ class StageCard(QtWidgets.QGroupBox):
             self._labels[k] = v_lbl
         vbox.addLayout(form)
         self._bar: QtWidgets.QProgressBar | None = None
+        self._bar_color: str | None = None
         if with_bar:
             self._bar = QtWidgets.QProgressBar()
             self._bar.setRange(0, 1000)
             self._bar.setValue(0)
             self._bar.setMaximumHeight(16)
+            self._bar_color = '#22c55e'
             self._bar.setStyleSheet(
                 'QProgressBar { background:#0b1018; border:1px solid #334155; border-radius:4px; '
                 'text-align:center; color:#f8fafc; font-size:10px; font-weight:600; }'
@@ -113,19 +125,28 @@ class StageCard(QtWidgets.QGroupBox):
     def set_value(self, key: str, value: str, color: str | None = None):
         lbl = self._labels.get(key)
         if lbl is not None:
-            lbl.setText(str(value))
-            if color is not None:
+            sval = str(value)
+            if self._val_cache.get(key) != sval:
+                self._val_cache[key] = sval
+                lbl.setText(sval)
+            if color is not None and self._col_cache.get(key) != color:
+                self._col_cache[key] = color
                 lbl.setStyleSheet(f'color:{color}; font-size:11px; font-family:monospace; font-weight:700;')
 
     def set_bar(self, frac: float, text: str, color: str = '#22c55e'):
         if self._bar is not None:
-            self._bar.setValue(int(max(0.0, min(1.0, frac)) * 1000))
-            self._bar.setFormat(text)
-            self._bar.setStyleSheet(
-                'QProgressBar { background:#0b1018; border:1px solid #334155; border-radius:4px; '
-                'text-align:center; color:#f8fafc; font-size:10px; font-weight:600; }'
-                f'QProgressBar::chunk {{ background:{color}; border-radius:3px; }}'
-            )
+            val = int(max(0.0, min(1.0, frac)) * 1000)
+            if self._bar.value() != val:
+                self._bar.setValue(val)
+            if self._bar.format() != text:
+                self._bar.setFormat(text)
+            if color != self._bar_color:
+                self._bar_color = color
+                self._bar.setStyleSheet(
+                    'QProgressBar { background:#0b1018; border:1px solid #334155; border-radius:4px; '
+                    'text-align:center; color:#f8fafc; font-size:10px; font-weight:600; }'
+                    f'QProgressBar::chunk {{ background:{color}; border-radius:3px; }}'
+                )
 
 
 class FastCurveCanvas(QtWidgets.QWidget):
@@ -156,7 +177,6 @@ class FastCurveCanvas(QtWidgets.QWidget):
 
     def paintEvent(self, _evt):
         p = QtGui.QPainter(self)
-        p.setRenderHint(QtGui.QPainter.Antialiasing, True)
         w, h = self.width(), self.height()
         p.fillRect(0, 0, w, h, QtGui.QColor('#0b1018'))
         p.setPen(QtGui.QPen(QtGui.QColor('#263244'), 1))
@@ -200,17 +220,14 @@ class FastCurveCanvas(QtWidgets.QWidget):
         for xs, ys, col in self._traces:
             if len(xs) < 2 or len(ys) < 2:
                 continue
-            step = max(1, len(xs) // 450)
+            step = max(1, len(xs) // 256)
             xs_s = xs[::step]
             ys_s = ys[::step]
             pxs = pad_l + ((xs_s - x_lo) / dx) * pw
             pys = pad_t + ((self.y_max - np.clip(ys_s, self.y_min, self.y_max)) / dy) * ph
-            path = QtGui.QPainterPath()
-            path.moveTo(float(pxs[0]), float(pys[0]))
-            for x_i, y_i in zip(pxs[1:], pys[1:]):
-                path.lineTo(float(x_i), float(y_i))
+            poly = QtGui.QPolygonF([QtCore.QPointF(float(x_i), float(y_i)) for x_i, y_i in zip(pxs, pys)])
             p.setPen(QtGui.QPen(QtGui.QColor(col), 1.5))
-            p.drawPath(path)
+            p.drawPolyline(poly)
 
         p.setPen(QtGui.QColor('#94a3b8'))
         p.drawText(pad_l, h - 5, f'{x_lo:g}')
@@ -228,16 +245,15 @@ class IqPhasorCanvas(QtWidgets.QWidget):
         self.setMinimumSize(180, 180)
 
     def set_iq(self, iq: np.ndarray):
-        if len(iq) > 600:
-            step = max(1, len(iq) // 600)
-            self._iq = iq[::step][:600]
+        if len(iq) > 240:
+            step = max(1, len(iq) // 240)
+            self._iq = iq[::step][:240]
         else:
             self._iq = iq
         self.update()
 
     def paintEvent(self, _evt):
         p = QtGui.QPainter(self)
-        p.setRenderHint(QtGui.QPainter.Antialiasing, True)
         w, h = self.width(), self.height()
         p.fillRect(0, 0, w, h, QtGui.QColor('#0b1018'))
         p.setPen(QtGui.QPen(QtGui.QColor('#263244'), 1))
@@ -267,14 +283,157 @@ class IqPhasorCanvas(QtWidgets.QWidget):
         p.drawPoints(QtGui.QPolygonF(pts))
 
 
+_LOG_LEVEL_MAP = {
+    'TRACE': 5,
+    'DEBUG': 10,
+    'INFO': 20,
+    'WARN': 30,
+    'ERROR': 40,
+}
+
+_LOG_LEVEL_COLORS = {
+    5: '#64748b',   # TRACE
+    10: '#a78bfa',  # DEBUG
+    20: '#cbd5e1',  # INFO
+    30: '#f59e0b',  # WARN
+    40: '#ef4444',  # ERROR
+}
+
+
+class LogConsoleWidget(QtWidgets.QWidget):
+    """Lightweight read-only runtime event and PlutoSky dmesg viewer."""
+
+    dmesg_requested = QtCore.pyqtSignal()
+    audio_diag_requested = QtCore.pyqtSignal()
+    level_changed = QtCore.pyqtSignal(str)
+
+    def __init__(self, initial_level: str = 'INFO', parent=None):
+        super().__init__(parent)
+        self._records: deque[tuple[int, str]] = deque(maxlen=1200)
+        init_key = str(initial_level).upper() if str(initial_level).upper() in _LOG_LEVEL_MAP else 'INFO'
+        self._min_level = _LOG_LEVEL_MAP[init_key]
+
+        vbox = QtWidgets.QVBoxLayout(self)
+        vbox.setContentsMargins(6, 6, 6, 6)
+        vbox.setSpacing(6)
+
+        bar = QtWidgets.QHBoxLayout()
+        bar.setSpacing(8)
+        lvl_lbl = QtWidgets.QLabel('Level:')
+        lvl_lbl.setStyleSheet('color:#93c5fd; font-weight:600;')
+        self.level_cb = QtWidgets.QComboBox()
+        self.level_cb.addItems(['TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR'])
+        self.level_cb.setCurrentText(init_key)
+        self.level_cb.currentTextChanged.connect(self._on_level_changed)
+
+        self.dmesg_btn = QtWidgets.QPushButton('Fetch Board dmesg')
+        self.dmesg_btn.setToolTip('Run dmesg tail + PL CSR check over SSH on PlutoSky')
+        self.audio_btn = QtWidgets.QPushButton('Audio Sink (pw-top)')
+        self.audio_btn.setToolTip('Inspect host PipeWire stream quantum and XRUN ERR count')
+        self.clear_btn = QtWidgets.QPushButton('Clear')
+        self.autoscroll_chk = QtWidgets.QCheckBox('Auto-scroll')
+        self.autoscroll_chk.setChecked(True)
+        self.pause_chk = QtWidgets.QCheckBox('Pause')
+
+        self.dmesg_btn.clicked.connect(self.dmesg_requested.emit)
+        self.audio_btn.clicked.connect(self.audio_diag_requested.emit)
+
+        for w in (lvl_lbl, self.level_cb, self.dmesg_btn, self.audio_btn, self.clear_btn, self.autoscroll_chk, self.pause_chk):
+            bar.addWidget(w)
+        bar.addStretch(1)
+        vbox.addLayout(bar)
+
+        self.text = QtWidgets.QPlainTextEdit()
+        self.text.setReadOnly(True)
+        self.text.setMaximumBlockCount(600)
+        self.text.setStyleSheet(
+            'QPlainTextEdit { background:#070b11; color:#cbd5e1; border:1px solid #263244; '
+            'font-family:monospace; font-size:11px; }'
+        )
+        self.clear_btn.clicked.connect(self._clear_all)
+        vbox.addWidget(self.text, 1)
+
+    def _clear_all(self):
+        self._records.clear()
+        self.text.clear()
+
+    def _on_level_changed(self, lvl_name: str):
+        self._min_level = _LOG_LEVEL_MAP.get(lvl_name, 20)
+        self.level_changed.emit(lvl_name)
+        self._rerender()
+
+    def _insert_colored(self, lines_by_lvl: list[tuple[int, str]]):
+        if not lines_by_lvl:
+            return
+        cur = self.text.textCursor()
+        cur.movePosition(QtGui.QTextCursor.End)
+        fmt = QtGui.QTextCharFormat()
+        for lvl, ln in lines_by_lvl:
+            fmt.setForeground(QtGui.QColor(_LOG_LEVEL_COLORS.get(lvl, '#cbd5e1')))
+            cur.setCharFormat(fmt)
+            cur.insertText(ln + '\n')
+
+    def _rerender(self):
+        sb = self.text.verticalScrollBar()
+        self.text.clear()
+        matching = [(lvl, ln) for (lvl, ln) in self._records if lvl >= self._min_level]
+        self._insert_colored(matching[-600:])
+        if self.autoscroll_chk.isChecked():
+            sb.setValue(sb.maximum())
+
+    def append_records(self, records: list[tuple[int, str]]):
+        if not records or self.pause_chk.isChecked():
+            return
+        self._records.extend(records)
+        matching = [(lvl, ln) for (lvl, ln) in records if lvl >= self._min_level]
+        if not matching:
+            return
+        sb = self.text.verticalScrollBar()
+        prev_val = sb.value()
+        self._insert_colored(matching)
+        if self.autoscroll_chk.isChecked():
+            sb.setValue(sb.maximum())
+        else:
+            sb.setValue(prev_val)
+
+    def append_lines(self, lines: list[str]):
+        self.append_records([(20, ln) for ln in lines])
+
+
+def _unix_socket_alive(sock_path: Path) -> bool:
+    """Return True if a UNIX domain socket accepts connections right now."""
+    try:
+        if not stat.S_ISSOCK(sock_path.stat().st_mode):
+            return False
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.settimeout(0.15)
+            s.connect(str(sock_path))
+            return True
+        finally:
+            s.close()
+    except OSError:
+        return False
+
+
+def _x11_display_alive(disp: str, xdg_x11_dir: Path) -> bool:
+    m = re.match(r'^(?:unix)?:(\d+)(?:\.\d+)?$', str(disp).strip())
+    if not m:
+        return False
+    return _unix_socket_alive(xdg_x11_dir / f'X{m.group(1)}')
+
+
 def auto_configure_qt_platform():
-    """Detect active Linux Wayland/X11 compositor sockets when QT_QPA_PLATFORM is unset."""
-    if sys.platform == 'darwin' or os.environ.get('QT_QPA_PLATFORM'):
+    """Detect and verify active Linux Wayland/X11 compositor sockets for Qt5."""
+    explicit_qpa = os.environ.get('QT_QPA_PLATFORM', '').strip()
+    if sys.platform == 'darwin' or explicit_qpa in ('offscreen', 'minimal', 'minimalegl', 'vnc', 'eglfs', 'linuxfb'):
         return
+
     uid = os.getuid()
-    xdg = os.environ.get('XDG_RUNTIME_DIR', '').strip() or f'/run/user/{uid}'
+    xdg_raw = os.environ.get('XDG_RUNTIME_DIR', '').strip()
+    xdg = xdg_raw if (xdg_raw and os.path.isdir(xdg_raw)) else f'/run/user/{uid}'
     if os.path.isdir(xdg):
-        os.environ.setdefault('XDG_RUNTIME_DIR', xdg)
+        os.environ['XDG_RUNTIME_DIR'] = xdg
         if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
             hypr_dir = Path(xdg) / 'hypr'
             if hypr_dir.is_dir():
@@ -285,43 +444,55 @@ def auto_configure_qt_platform():
                 )
                 if cands:
                     os.environ['HYPRLAND_INSTANCE_SIGNATURE'] = cands[0].name
-        if not os.environ.get('WAYLAND_DISPLAY'):
+
+        cur_wl = os.environ.get('WAYLAND_DISPLAY', '').strip()
+        if cur_wl and not _unix_socket_alive(Path(xdg) / cur_wl):
+            os.environ.pop('WAYLAND_DISPLAY', None)
+            cur_wl = ''
+        if not cur_wl:
             wl = []
             try:
                 for entry in Path(xdg).iterdir():
-                    if re.fullmatch(r'wayland-\d+', entry.name):
-                        try:
-                            if stat.S_ISSOCK(entry.stat().st_mode):
-                                wl.append(entry.name)
-                        except OSError:
-                            continue
+                    if re.fullmatch(r'wayland-\d+', entry.name) and _unix_socket_alive(entry):
+                        wl.append(entry)
             except OSError:
                 pass
             if wl:
-                wl.sort()
-                os.environ['WAYLAND_DISPLAY'] = wl[0]
-    if not os.environ.get('DISPLAY') and Path('/tmp/.X11-unix').is_dir():
+                wl.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+                os.environ['WAYLAND_DISPLAY'] = wl[0].name
+    else:
+        os.environ.pop('WAYLAND_DISPLAY', None)
+
+    x11_dir = Path('/tmp/.X11-unix')
+    cur_disp = os.environ.get('DISPLAY', '').strip()
+    if cur_disp and x11_dir.is_dir() and re.match(r'^(?:unix)?:\d+', cur_disp):
+        if not _x11_display_alive(cur_disp, x11_dir):
+            os.environ.pop('DISPLAY', None)
+            cur_disp = ''
+    if not os.environ.get('DISPLAY') and x11_dir.is_dir():
         user_x, other_x = [], []
         try:
-            for entry in Path('/tmp/.X11-unix').iterdir():
+            for entry in x11_dir.iterdir():
                 m = re.fullmatch(r'X(\d+)', entry.name)
-                if not m:
+                if not m or not _unix_socket_alive(entry):
                     continue
-                try:
-                    st = entry.stat()
-                    if not stat.S_ISSOCK(st.st_mode):
-                        continue
-                except OSError:
-                    continue
+                st = entry.stat()
                 pair = (int(m.group(1)), f':{m.group(1)}')
                 (user_x if st.st_uid == uid else other_x).append(pair)
         except OSError:
             pass
         if user_x or other_x:
             os.environ['DISPLAY'] = sorted(user_x or other_x)[0][1]
-    if os.environ.get('WAYLAND_DISPLAY'):
+
+    has_wl = bool(os.environ.get('WAYLAND_DISPLAY'))
+    has_x11 = bool(os.environ.get('DISPLAY'))
+    if explicit_qpa == 'xcb' and has_x11:
+        return
+    if explicit_qpa == 'wayland' and has_wl:
+        return
+    if has_wl:
         os.environ['QT_QPA_PLATFORM'] = 'wayland'
-    elif os.environ.get('DISPLAY'):
+    elif has_x11:
         os.environ['QT_QPA_PLATFORM'] = 'xcb'
     else:
         os.environ['QT_QPA_PLATFORM'] = 'offscreen'

@@ -13,10 +13,12 @@ import math
 import os
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
 import wave
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -27,6 +29,14 @@ if _PARENT not in sys.path:
 
 import fm_radio_common as fmc  # noqa: E402
 
+
+_LOG_LEVELS = {
+    'TRACE': 5,
+    'DEBUG': 10,
+    'INFO': 20,
+    'WARN': 30,
+    'ERROR': 40,
+}
 
 _IF_BW_MAP = {
     'auto': 0.0,
@@ -113,6 +123,7 @@ class FmRxEngine:
         self._sim_chan: fmc.SimulatedFmChannel | None = None
         self._sim_band: fmc.MultiStationSimSource | None = None
         self._io_lock = threading.RLock()
+        self._dsp_lock = threading.Lock()
         self._scanner = fmc.FmBandScanner(
             mode=self.mode,
             rx_gain_db=self.rx_gain_db,
@@ -120,6 +131,7 @@ class FmRxEngine:
             lo_offset_hz=self.lo_offset_hz,
         )
 
+        self._pl_dc_restore_uri: str | None = None
         if getattr(args, 'simulate_band', False):
             self._sim_band = fmc.MultiStationSimSource(
                 rx_gain_db=self.rx_gain_db,
@@ -143,7 +155,14 @@ class FmRxEngine:
             )
         else:
             rx_uri = args.rx_uri or f'ip:{args.rx_ip}'
-            if args.ensure_pl_bypass:
+            if getattr(args, 'pl_dc_blocker', False):
+                shift = max(4, min(14, int(getattr(args, 'pl_dc_shift', 6))))
+                if fmc.configure_pl_slot(rx_uri, mode='dc_blocker', dc_shift=shift):
+                    self._pl_dc_restore_uri = rx_uri
+                    self.demod.set_params(pl_dc_active=True)
+                    ctrl_hex = (shift << 4) | 0x06
+                    print(f'[fm-rx] PL dfe_rf RX DC blocker enabled (CTRL=0x{ctrl_hex:08X}, shift={shift})', flush=True)
+            elif args.ensure_pl_bypass:
                 fmc.ensure_pl_bypass(rx_uri)
             self.dev = fmc.PlutoFmRxDevice(
                 uri=rx_uri,
@@ -184,11 +203,37 @@ class FmRxEngine:
             self.metrics_fh = open(args.metrics_json, 'w', encoding='utf-8')
 
         self._stop = threading.Event()
+        self._pause_reader = threading.Event()
         self._lock = threading.Lock()
+        self._log_lock = threading.Lock()
+        req_lvl = str(getattr(args, 'log_level', 'INFO')).upper()
+        self._log_level_name = req_lvl if req_lvl in _LOG_LEVELS else 'INFO'
+        self._log_level_num = _LOG_LEVELS[self._log_level_name]
+        self._log_buf: deque[tuple[int, str]] = deque(maxlen=600)
+        self._log_state: dict = {}
+        self._log_hb_ts = time.monotonic()
+        self._log_hb_blocks = 0
+        self._rx_q: deque[np.ndarray] = deque(maxlen=16)
+        self._rx_cond = threading.Condition()
+        self._rx_drops = 0
         self._hw_poll_ts = 0.0
         self._hw_telem = {'rssi_db': None, 'hw_gain_db': self.rx_gain_db}
+        self._last_sinad_m: dict = {
+            'sinad_db': 0.0,
+            'snr_db': 0.0,
+            'thd_pct': 0.0,
+            'tone_hz': 0.0,
+            'audio_rms_dbfs': -120.0,
+            'freqs_hz': np.array([], dtype=np.float32),
+            'spec_db': np.array([], dtype=np.float32),
+        }
+        self._last_rf_f = np.array([], dtype=np.float32)
+        self._last_rf_p = np.array([], dtype=np.float32)
+        self._last_mpx_f = np.array([], dtype=np.float32)
+        self._last_mpx_p = np.array([], dtype=np.float32)
         self._latest: dict = {
             'blocks': 0,
+            'rx_drops': 0,
             'est_rf_power_dbm': -120.0,
             'noise_floor_dbm': -120.0,
             'cnr_db': 0.0,
@@ -229,7 +274,46 @@ class FmRxEngine:
             'iq_ch': np.zeros(0, dtype=np.complex64),
         }
         self._thread: threading.Thread | None = None
+        self._reader_thread: threading.Thread | None = None
         self._error: str | None = None
+        self.log_event(
+            'INIT',
+            f'uri={args.rx_uri or f"ip:{args.rx_ip}" if self.dev else "SIM"} mode={self.mode} '
+            f'freq={self.freq_hz/1e6:.3f}MHz gain={self.rx_gain_db:.1f}dB({self.gain_mode}) '
+            f'sq={self.squelch_db:.1f}dB dc={"pl_dfe" if self.demod.pl_dc_active else "host_sw"} '
+            f'spk={self.local_audio.status_label() if self.local_audio else "off"} lvl={self._log_level_name}',
+            level='INFO',
+        )
+
+    def set_log_level(self, level: str):
+        lvl_name = str(level).upper()
+        if lvl_name not in _LOG_LEVELS:
+            return
+        self._log_level_name = lvl_name
+        self._log_level_num = _LOG_LEVELS[lvl_name]
+        self.log_event('CTRL', f'Console log level -> {lvl_name}', level='INFO')
+
+    def log_event(self, tag: str, msg: str, level: str = 'INFO'):
+        lvl_name = str(level).upper()
+        lvl_num = _LOG_LEVELS.get(lvl_name, 20)
+        if lvl_num < self._log_level_num and lvl_num < _LOG_LEVELS['INFO']:
+            return
+        ts_str = time.strftime('%H:%M:%S')
+        ms = int((time.time() % 1.0) * 1000.0)
+        line = f'{ts_str}.{ms:03d} [{lvl_name}] [{tag}] {msg}'
+        with self._log_lock:
+            self._log_buf.append((lvl_num, line))
+
+    def drain_log_records(self) -> list[tuple[int, str]]:
+        with self._log_lock:
+            if not self._log_buf:
+                return []
+            recs = list(self._log_buf)
+            self._log_buf.clear()
+            return recs
+
+    def drain_logs(self) -> list[str]:
+        return [ln for (_, ln) in self.drain_log_records()]
 
     def update_params(
         self,
@@ -254,7 +338,6 @@ class FmRxEngine:
         with self._io_lock:
             if freq_hz is not None and float(freq_hz) != self.freq_hz:
                 self.freq_hz = float(freq_hz)
-                self.demod.reset_afc()
                 if self.dev is not None:
                     self.dev.set_frequency(self.freq_hz)
             if rx_gain_db is not None or gain_mode is not None:
@@ -277,9 +360,14 @@ class FmRxEngine:
                     self._sim_band.cal_offset_db = self.cal_offset_db
                 self._scanner.cal_offset_db = self.cal_offset_db
             if mode is not None:
+                self._scanner.mode = mode
+
+        with self._dsp_lock:
+            if freq_hz is not None:
+                self.demod.reset_afc()
+            if mode is not None:
                 self.mode = mode
                 self.sinad.set_band(fmc.FM_MODES[mode]['sinad_band_hz'])
-                self._scanner.mode = mode
             if stereo_mode is not None:
                 self.stereo_mode = str(stereo_mode)
                 self.stereo = (self.stereo_mode != 'mono')
@@ -343,18 +431,24 @@ class FmRxEngine:
         min_cnr_db: float = 8.0,
         include_spurs: bool = False,
     ) -> list[dict]:
-        with self._io_lock:
-            stations = self._scanner.scan_band(
-                self._read_at_lo,
-                start_hz=start_hz,
-                stop_hz=stop_hz,
-                step_hz=step_hz,
-                min_cnr_db=min_cnr_db,
-                include_spurs=include_spurs,
-            )
-            if self.dev is not None:
-                self.dev.set_frequency(self.freq_hz)
-            return stations
+        self._pause_reader.set()
+        try:
+            with self._io_lock:
+                stations = self._scanner.scan_band(
+                    self._read_at_lo,
+                    start_hz=start_hz,
+                    stop_hz=stop_hz,
+                    step_hz=step_hz,
+                    min_cnr_db=min_cnr_db,
+                    include_spurs=include_spurs,
+                )
+                if self.dev is not None:
+                    self.dev.set_frequency(self.freq_hz)
+                with self._rx_cond:
+                    self._rx_q.clear()
+                return stations
+        finally:
+            self._pause_reader.clear()
 
     def seek_station(
         self,
@@ -365,22 +459,28 @@ class FmRxEngine:
         min_cnr_db: float = 8.0,
         include_spurs: bool = False,
     ) -> dict | None:
-        with self._io_lock:
-            hit = self._scanner.seek_station(
-                self._read_at_lo,
-                current_freq_hz=self.freq_hz,
-                direction=direction,
-                start_hz=start_hz,
-                stop_hz=stop_hz,
-                step_hz=step_hz,
-                min_cnr_db=min_cnr_db,
-                include_spurs=include_spurs,
-            )
-            if hit is not None:
-                self.update_params(freq_hz=float(hit['freq_hz']))
-            elif self.dev is not None:
-                self.dev.set_frequency(self.freq_hz)
-            return hit
+        self._pause_reader.set()
+        try:
+            with self._io_lock:
+                hit = self._scanner.seek_station(
+                    self._read_at_lo,
+                    current_freq_hz=self.freq_hz,
+                    direction=direction,
+                    start_hz=start_hz,
+                    stop_hz=stop_hz,
+                    step_hz=step_hz,
+                    min_cnr_db=min_cnr_db,
+                    include_spurs=include_spurs,
+                )
+                if hit is not None:
+                    self.update_params(freq_hz=float(hit['freq_hz']))
+                elif self.dev is not None:
+                    self.dev.set_frequency(self.freq_hz)
+                with self._rx_cond:
+                    self._rx_q.clear()
+                return hit
+        finally:
+            self._pause_reader.clear()
 
     def _compute_psd(self, x: np.ndarray, fs: float, two_sided: bool) -> tuple[np.ndarray, np.ndarray]:
         n = min(4096, 1 << int(math.floor(math.log2(max(256, len(x))))))
@@ -398,41 +498,77 @@ class FmRxEngine:
         psd_db = 10.0 * np.log10(np.maximum((np.abs(spec) ** 2) / norm, 1e-12))
         return freqs.astype(np.float32), psd_db.astype(np.float32)
 
+    def _reader_loop(self):
+        reads = 0
+        try:
+            while not self._stop.is_set():
+                if self._pause_reader.is_set():
+                    time.sleep(0.005)
+                    continue
+                with self._io_lock:
+                    if self._stop.is_set() or self._pause_reader.is_set():
+                        continue
+                    rx_iq = self.dev.read_block()
+                    reads += 1
+                    if len(rx_iq) > 0 and (reads == 1 or (reads % 100) == 0):
+                        hw = self.dev.poll_hw_telemetry()
+                        self._hw_telem = hw
+                        self.rx_gain_db = float(hw['hw_gain_db'])
+                if len(rx_iq) == 0:
+                    continue
+                with self._rx_cond:
+                    if len(self._rx_q) == self._rx_q.maxlen:
+                        self._rx_drops += 1
+                    self._rx_q.append(rx_iq)
+                    self._rx_cond.notify()
+        except Exception as exc:
+            self._error = str(exc)
+            with self._rx_cond:
+                self._rx_cond.notify_all()
+
     def step_once(self):
         t0 = time.monotonic()
-        with self._io_lock:
-            if self._sim_band is not None:
-                rx_iq = self._sim_band.capture(self.freq_hz - self.lo_offset_hz, 48_000)
-                time.sleep(0.005)
-            elif self._sim_chan is not None and self._sim_mod is not None and self._sim_src is not None:
-                aud_in = self._sim_src.next_block(960)
-                dev_scale = 1.0
-                if self.args.sim_source == 'tone' and self.mode == 'wbfm' and not self.args.sim_stereo:
-                    dev_scale = fmc.FM_MODES['wbfm']['default_tone_dev_hz'] / fmc.FM_MODES['wbfm']['max_dev_hz']
-                elif self.args.sim_source == 'tone' and self.mode == 'nbfm':
-                    dev_scale = fmc.FM_MODES['nbfm']['default_tone_dev_hz'] / fmc.FM_MODES['nbfm']['max_dev_hz']
-                tx_iq, _ = self._sim_mod.modulate_block(aud_in, dev_scale=dev_scale)
-                rx_iq = self._sim_chan.apply(tx_iq)
-                # Simulate real-time 20 ms block pacing lightly without slowing tests unnecessarily
-                time.sleep(0.005)
-            else:
-                rx_iq = self.dev.read_block()
-                if len(rx_iq) == 0:
+        if self.dev is not None and self._reader_thread is not None:
+            with self._rx_cond:
+                while not self._rx_q and not self._stop.is_set() and not self._error:
+                    self._rx_cond.wait(timeout=0.1)
+                if self._stop.is_set() or (self._error and not self._rx_q):
                     return
-                if (t0 - self._hw_poll_ts) >= 0.4:
-                    self._hw_poll_ts = t0
-                    self._hw_telem = self.dev.poll_hw_telemetry()
-                    self.rx_gain_db = float(self._hw_telem['hw_gain_db'])
+                rx_iq = self._rx_q.popleft()
+        else:
+            with self._io_lock:
+                if self._sim_band is not None:
+                    rx_iq = self._sim_band.capture(self.freq_hz - self.lo_offset_hz, 48_000)
+                    time.sleep(0.005)
+                elif self._sim_chan is not None and self._sim_mod is not None and self._sim_src is not None:
+                    aud_in = self._sim_src.next_block(960)
+                    dev_scale = 1.0
+                    if self.args.sim_source == 'tone' and self.mode == 'wbfm' and not self.args.sim_stereo:
+                        dev_scale = fmc.FM_MODES['wbfm']['default_tone_dev_hz'] / fmc.FM_MODES['wbfm']['max_dev_hz']
+                    elif self.args.sim_source == 'tone' and self.mode == 'nbfm':
+                        dev_scale = fmc.FM_MODES['nbfm']['default_tone_dev_hz'] / fmc.FM_MODES['nbfm']['max_dev_hz']
+                    tx_iq, _ = self._sim_mod.modulate_block(aud_in, dev_scale=dev_scale)
+                    rx_iq = self._sim_chan.apply(tx_iq)
+                    # Simulate real-time 20 ms block pacing lightly without slowing tests unnecessarily
+                    time.sleep(0.005)
+                else:
+                    rx_iq = self.dev.read_block()
+                    if len(rx_iq) == 0:
+                        return
+                    if (t0 - self._hw_poll_ts) >= 2.0:
+                        self._hw_poll_ts = t0
+                        self._hw_telem = self.dev.poll_hw_telemetry()
+                        self.rx_gain_db = float(self._hw_telem['hw_gain_db'])
 
-        raw_audio_lr, meta = self.demod.demodulate_block(
-            rx_iq,
-            rx_gain_db=self.rx_gain_db,
-            cal_offset_db=self.cal_offset_db,
-        )
-        self.sinad.push(raw_audio_lr)
-        sinad_m = self.sinad.measure(self.test_tone_hz)
-
-        audio_lr, dsp_m = self.audio_dsp.process(raw_audio_lr, squelch_open=bool(meta.get('squelch_open', True)))
+        blk_num = int(self._latest['blocks']) + 1
+        with self._dsp_lock:
+            raw_audio_lr, meta = self.demod.demodulate_block(
+                rx_iq,
+                rx_gain_db=self.rx_gain_db,
+                cal_offset_db=self.cal_offset_db,
+            )
+            self.sinad.push(raw_audio_lr)
+            audio_lr, dsp_m = self.audio_dsp.process(raw_audio_lr, squelch_open=bool(meta.get('squelch_open', True)))
 
         if self.udp_tx is not None and len(audio_lr) > 0:
             self.udp_tx.send_audio(audio_lr)
@@ -442,13 +578,25 @@ class FmRxEngine:
             pcm = np.clip(np.rint(audio_lr * 32767.0), -32768.0, 32767.0).astype('<i2')
             self.wav_file.writeframes(pcm.tobytes())
 
-        rf_f, rf_p = self._compute_psd(meta['z_if480'], float(fmc.IF_SAMPLE_RATE), two_sided=True)
-        mpx_fs = float(fmc.IF_SAMPLE_RATE if self.mode == 'wbfm' else fmc.AUDIO_SAMPLE_RATE)
-        mpx_f, mpx_p = self._compute_psd(meta['mpx'], mpx_fs, two_sided=False)
-        mpx_mask = mpx_f <= (65.0 if self.mode == 'wbfm' else 8.0)
+        want_telem = self._telem_sock is not None and self._telem_dest is not None and (blk_num % 5 == 0)
+        want_gui_fft = (not self.args.headless) and (blk_num == 1 or (blk_num % 4 == 0))
+        want_sinad = want_gui_fft or want_telem or (blk_num == 1) or (blk_num % 10 == 0)
+        if want_sinad:
+            with self._dsp_lock:
+                self._last_sinad_m = self.sinad.measure(self.test_tone_hz)
+        sinad_m = self._last_sinad_m
+
+        if want_gui_fft or want_telem:
+            rf_f, rf_p = self._compute_psd(meta['z_if480'], float(fmc.IF_SAMPLE_RATE), two_sided=True)
+            mpx_fs = float(fmc.IF_SAMPLE_RATE if self.mode == 'wbfm' else fmc.AUDIO_SAMPLE_RATE)
+            mpx_f, mpx_p = self._compute_psd(meta['mpx'], mpx_fs, two_sided=False)
+            mpx_mask = mpx_f <= (65.0 if self.mode == 'wbfm' else 8.0)
+            self._last_rf_f, self._last_rf_p = rf_f, rf_p
+            self._last_mpx_f, self._last_mpx_p = mpx_f[mpx_mask], mpx_p[mpx_mask]
 
         snap = {
-            'blocks': int(self._latest['blocks']) + 1,
+            'blocks': blk_num,
+            'rx_drops': int(self._rx_drops),
             'est_rf_power_dbm': float(meta['est_rf_power_dbm']),
             'noise_floor_dbm': float(meta['noise_floor_dbm']),
             'cnr_db': float(meta['cnr_db']),
@@ -479,10 +627,10 @@ class FmRxEngine:
             'udp_packets': self.udp_tx.packets_sent if self.udp_tx else 0,
             'audio_sink': self.local_audio.status_label() if self.local_audio else 'off',
             'audio_rms_dbfs': float(sinad_m['audio_rms_dbfs']),
-            'rf_freqs_khz': rf_f,
-            'rf_psd_db': rf_p,
-            'mpx_freqs_khz': mpx_f[mpx_mask],
-            'mpx_psd_db': mpx_p[mpx_mask],
+            'rf_freqs_khz': self._last_rf_f,
+            'rf_psd_db': self._last_rf_p,
+            'mpx_freqs_khz': self._last_mpx_f,
+            'mpx_psd_db': self._last_mpx_p,
             'aud_freqs_khz': (sinad_m['freqs_hz'] / 1000.0).astype(np.float32) if len(sinad_m['freqs_hz']) else np.array([], dtype=np.float32),
             'aud_psd_db': sinad_m['spec_db'],
             'audio_scope': audio_lr[:360].copy(),
@@ -490,6 +638,78 @@ class FmRxEngine:
         }
         with self._lock:
             self._latest = snap
+
+        # Emit tiered logs (ERROR / WARN / INFO / DEBUG / TRACE) for GUI Log Console
+        prev = self._log_state
+        if prev.get('sq') != snap['squelch_open']:
+            self.log_event(
+                'S4',
+                f"Squelch -> {'OPEN' if snap['squelch_open'] else 'MUTE'} "
+                f"(C/N={snap['cnr_db']:.1f} dB, Q={snap['quieting_db']:.1f} dB, thr={self.squelch_db:.1f} dB)",
+                level='INFO' if snap['squelch_open'] else 'WARN',
+            )
+            prev['sq'] = snap['squelch_open']
+        if prev.get('wave') != snap['wave_state']:
+            self.log_event(
+                'S2',
+                f"Wave lock -> {snap['wave_state']} (C/N={snap['cnr_db']:.1f} dB, Q={snap['quieting_db']:.1f} dB)",
+                level='WARN' if snap['wave_state'] in ('NO SIGNAL', 'CW/SPUR') else 'INFO',
+            )
+            prev['wave'] = snap['wave_state']
+        if prev.get('stereo') != snap['stereo_locked'] and self.mode == 'wbfm':
+            self.log_event('S3', f"19k Pilot -> {'LOCKED' if snap['stereo_locked'] else 'MONO'} ({snap['pilot_db']:.1f} dBc)", level='INFO')
+            prev['stereo'] = snap['stereo_locked']
+        if abs(prev.get('if_bw', snap['if_bw_hz']) - snap['if_bw_hz']) > 2_000.0 or 'if_bw' not in prev:
+            self.log_event('S2', f"IF ENBW -> {snap['if_bw_hz']/1000.0:.1f} kHz (C/N={snap['cnr_db']:.1f} dB)", level='INFO')
+            prev['if_bw'] = snap['if_bw_hz']
+        if snap['rx_drops'] > prev.get('drops', 0):
+            delta = snap['rx_drops'] - prev.get('drops', 0)
+            self.log_event('S1', f"RX DMA drops +{delta} (total={snap['rx_drops']})", level='WARN')
+        prev['drops'] = snap['rx_drops']
+        if prev.get('sink') != snap['audio_sink']:
+            sink_lvl = 'ERROR' if snap['audio_sink'] == 'unavailable' else 'INFO'
+            self.log_event('S4', f"Audio sink -> {snap['audio_sink']}", level=sink_lvl)
+            prev['sink'] = snap['audio_sink']
+        if snap['blanked_spikes'] >= 80 and (blk_num % 25 == 0):
+            self.log_event('S3', f"High impulse burst: {snap['blanked_spikes']} spikes blanked", level='WARN')
+
+        if self._log_level_num <= _LOG_LEVELS['TRACE'] and (blk_num % 10 == 0):
+            aud_q_len = len(self.local_audio._queue) if self.local_audio else 0
+            self.log_event(
+                'PIPE',
+                f"blk={blk_num} pwr={snap['est_rf_power_dbm']:+.1f} noise={snap['noise_floor_dbm']:+.1f} "
+                f"cnr={snap['cnr_db']:.1f} Q={snap['quieting_db']:.1f} coh={snap['env_coherence']:.2f} "
+                f"spk={snap['blanked_spikes']} agc={snap['agc_db']:+.1f} nr=-{snap['nr_db']:.1f} "
+                f"rxq={len(self._rx_q)} audq={aud_q_len}",
+                level='TRACE',
+            )
+
+        if self._log_level_num <= _LOG_LEVELS['DEBUG'] and (blk_num % 50 == 0):
+            aud_q_len = len(self.local_audio._queue) if self.local_audio else 0
+            self.log_event(
+                'DSP',
+                f"cfo={snap['cfo_hz']:+.0f}Hz(afc={snap['afc_hz']:+.0f}) rssi={snap['rssi_db']} "
+                f"dev={snap['peak_dev_khz']:.1f}/{snap['rms_dev_khz']:.1f}kHz "
+                f"blend={snap['stereo_blend_pct']:.0f}% sinad={snap['sinad_db']:.1f}dB thd={snap['thd_pct']:.2f}% "
+                f"aud_rms={snap['audio_rms_dbfs']:.1f}dBFS rxq={len(self._rx_q)}/16 audq={aud_q_len}/24",
+                level='DEBUG',
+            )
+
+        now_mono = time.monotonic()
+        if (now_mono - self._log_hb_ts) >= 2.0:
+            dt_hb = max(now_mono - self._log_hb_ts, 1e-6)
+            rate_hb = (snap['blocks'] - self._log_hb_blocks) / dt_hb
+            self._log_hb_ts = now_mono
+            self._log_hb_blocks = snap['blocks']
+            hb_lvl = 'WARN' if (self.dev is not None and snap['blocks'] >= 50 and rate_hb < 46.0) else 'INFO'
+            self.log_event(
+                'STAT',
+                f"blk={snap['blocks']} rate={rate_hb:.1f}/s drops={snap['rx_drops']} "
+                f"pwr={snap['est_rf_power_dbm']:+.1f}dBm C/N={snap['cnr_db']:.1f}dB "
+                f"BW={snap['if_bw_hz']/1000.0:.0f}k NR=-{snap['nr_db']:.1f}dB AGC={snap['agc_db']:+.1f}dB "
+                f"sq={'OPEN' if snap['squelch_open'] else 'MUTE'} spk={snap['audio_sink']} dc={meta.get('dc_mode', 'host_sw')}",
+                level=hb_lvl,
+            )
 
         if self.metrics_fh is not None and (snap['blocks'] % 10 == 0):
             rec = {k: snap[k] for k in (
@@ -540,6 +760,9 @@ class FmRxEngine:
 
     def start(self):
         self._stop.clear()
+        if self.dev is not None:
+            self._reader_thread = threading.Thread(target=self._reader_loop, daemon=True, name='IioReaderThread')
+            self._reader_thread.start()
         self._thread = threading.Thread(target=self._run_loop, daemon=True, name='FmRxWorker')
         self._thread.start()
 
@@ -558,14 +781,26 @@ class FmRxEngine:
         self._stop.set()
         if self.dev is not None:
             self.dev.cancel()
+        with self._rx_cond:
+            self._rx_cond.notify_all()
 
     def close(self):
         self.stop_async()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
             self._thread = None
+        if self._reader_thread is not None:
+            self._reader_thread.join(timeout=2.0)
+            self._reader_thread = None
         if self.dev is not None:
             self.dev.close()
+        if getattr(self, '_pl_dc_restore_uri', None):
+            try:
+                fmc.configure_pl_slot(self._pl_dc_restore_uri, mode='bypass')
+                print('[fm-rx] PL dfe_rf restored to bypass (CTRL=0x00000083)', flush=True)
+            except Exception as exc:
+                print(f'[fm-rx] WARN: failed to restore PL bypass on exit: {exc}', file=sys.stderr, flush=True)
+            self._pl_dc_restore_uri = None
         if self.udp_tx is not None:
             self.udp_tx.close()
         if self._telem_sock is not None:
@@ -915,6 +1150,50 @@ def _launch_gui(engine: FmRxEngine, args: argparse.Namespace, stop_flag: dict) -
     grid_mpx.addWidget(plt_aud_time, 1, 0, 1, 2)
     tabs.addTab(tab_mpx, 'MPX Stereo & 1 kHz SINAD Scope')
 
+    log_console = ui.LogConsoleWidget(initial_level=getattr(args, 'log_level', 'INFO'))
+    tabs.addTab(log_console, 'Log Console & dmesg')
+
+    def _fetch_board_dmesg():
+        rx_uri = getattr(args, 'rx_uri', '') or f'ip:{args.rx_ip}'
+        if engine.dev is None:
+            engine.log_event('DMESG', 'Offline simulator active; no PlutoSky hardware connected.', level='INFO')
+            return
+        engine.log_event('DMESG', f'Querying board dmesg & PL CSRs on {rx_uri} ...', level='INFO')
+
+        def _worker():
+            try:
+                lines = fmc.fetch_board_dmesg(rx_uri, lines=60)
+                for ln in lines:
+                    low = ln.lower()
+                    lvl = 'WARN' if any(w in low for w in ('fault', 'error', 'downshift', 'failed')) else 'INFO'
+                    engine.log_event('DMESG', ln, level=lvl)
+            except Exception as exc:
+                engine.log_event('DMESG', f'dmesg fetch failed: {exc}', level='ERROR')
+
+        threading.Thread(target=_worker, daemon=True, name='FmBoardDmesg').start()
+
+    def _fetch_audio_diag():
+        engine.log_event('AUDIO', 'Inspecting PipeWire streams (pw-top -b -n 2) ...', level='INFO')
+
+        def _worker():
+            try:
+                out = subprocess.check_output(['timeout', '2', 'pw-top', '-b', '-n', '2'], text=True, stderr=subprocess.STDOUT)
+                found = False
+                for ln in out.splitlines():
+                    if any(tok in ln for tok in ('QUANT', 'paplay', 'pw-play', 'alsa_output')):
+                        engine.log_event('AUDIO', ln.strip(), level='INFO')
+                        found = True
+                if not found:
+                    engine.log_event('AUDIO', 'No active PipeWire audio streams found.', level='WARN')
+            except Exception as exc:
+                engine.log_event('AUDIO', f'pw-top check failed: {exc}', level='ERROR')
+
+        threading.Thread(target=_worker, daemon=True, name='FmAudioDiag').start()
+
+    log_console.dmesg_requested.connect(_fetch_board_dmesg)
+    log_console.audio_diag_requested.connect(_fetch_audio_diag)
+    log_console.level_changed.connect(engine.set_log_level)
+
     root.addWidget(tabs, 1)
 
     def _tick():
@@ -990,23 +1269,29 @@ def _launch_gui(engine: FmRxEngine, args: argparse.Namespace, stop_flag: dict) -
         card_aud.set_value('Speaker / UDP', f"{sink_str} | UDP {args.udp_audio_dest or 'off'} ({s['udp_packets']})", aud_col)
         card_aud.set_bar(sinad_val / 50.0, f"SINAD {sinad_val:.1f} dB", '#22c55e' if sinad_val >= 12.0 else '#ef4444')
 
-        if len(s['rf_freqs_khz']) > 1:
-            plt_rf.set_traces([(s['rf_freqs_khz'], s['rf_psd_db'], '#38bdf8')])
-        if len(s['iq_ch']) > 1:
-            plt_iq.set_iq(s['iq_ch'])
-        if len(s['mpx_freqs_khz']) > 1:
-            plt_mpx.set_traces([(s['mpx_freqs_khz'], s['mpx_psd_db'], '#f59e0b')])
-        if len(s['aud_freqs_khz']) > 1:
-            plt_aud_spec.set_traces([(s['aud_freqs_khz'], s['aud_psd_db'], '#22c55e')])
-        sc = s['audio_scope']
-        if len(sc) > 1:
-            tms = np.arange(len(sc), dtype=np.float32) * (1000.0 / float(fmc.AUDIO_SAMPLE_RATE))
-            plt_aud_time.set_traces([(tms, sc[:, 0], '#38bdf8'), (tms, sc[:, 1], '#f472b6')])
+        tab_idx = tabs.currentIndex()
+        if tab_idx == 0:
+            if len(s['rf_freqs_khz']) > 1:
+                plt_rf.set_traces([(s['rf_freqs_khz'], s['rf_psd_db'], '#38bdf8')])
+            if len(s['iq_ch']) > 1:
+                plt_iq.set_iq(s['iq_ch'])
+        elif tab_idx == 1:
+            if len(s['mpx_freqs_khz']) > 1:
+                plt_mpx.set_traces([(s['mpx_freqs_khz'], s['mpx_psd_db'], '#f59e0b')])
+            if len(s['aud_freqs_khz']) > 1:
+                plt_aud_spec.set_traces([(s['aud_freqs_khz'], s['aud_psd_db'], '#22c55e')])
+            sc = s['audio_scope']
+            if len(sc) > 1:
+                tms = np.arange(len(sc), dtype=np.float32) * (1000.0 / float(fmc.AUDIO_SAMPLE_RATE))
+                plt_aud_time.set_traces([(tms, sc[:, 0], '#38bdf8'), (tms, sc[:, 1], '#f472b6')])
+        log_recs = engine.drain_log_records()
+        if log_recs:
+            log_console.append_records(log_recs)
 
     win._tick_gui = _tick
     timer = QtCore.QTimer(win)
     timer.timeout.connect(_tick)
-    timer.start(50)
+    timer.start(100)
 
     if args.duration > 0:
         QtCore.QTimer.singleShot(int(args.duration * 1000), _request_quit)
@@ -1030,7 +1315,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--rx-ip', default=fmc.DEFAULT_RX_IP, help='PlutoSky RX IP when --rx-uri is unset')
     p.add_argument('--freq', type=float, default=100.0e6, help='Target RF center frequency in Hz (default 100.0e6)')
     p.add_argument('--mode', choices=['wbfm', 'nbfm'], default='wbfm', help='FM demodulator mode')
-    p.add_argument('--rx-gain', type=float, default=55.0, help='AD9361 RX manual gain in dB (default 55 dB)')
+    p.add_argument('--rx-gain', type=float, default=50.0, help='AD9361 RX manual gain in dB (default 50 dB)')
     p.add_argument('--gain-mode', choices=['manual', 'slow_attack'], default='manual', help='AD9361 RX AGC mode')
     p.add_argument('--lo-offset', type=float, default=fmc.DEFAULT_LO_OFFSET_HZ, help='Low-IF offset in Hz to dodge DC spike')
     p.add_argument('--deemph', type=float, default=50e-6, help='De-emphasis time constant in s (50e-6 EU, 75e-6 US, 0 off)')
@@ -1072,6 +1357,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--sim-source', choices=['tone', 'demo', 'voice'], default='tone', help='Simulated TX audio source')
     p.add_argument('--sim-stereo', action='store_true', help='Enable stereo MPX in offline simulator')
     p.add_argument('--ensure-pl-bypass', action='store_true', help='Reset custom FPGA slot (0x43C00000) to bypass via SSH')
+    p.add_argument('--pl-dc-blocker', action='store_true', help='Enable dfe_rf hardware RX DC blocker on start (CTRL=0x66) and restore bypass (0x83) on exit')
+    p.add_argument('--pl-dc-shift', type=int, default=6, help='dfe_rf RX_DC_SHIFT exponent (4..14, default 6 -> 5.97 kHz @ 2.4 MSPS)')
+    p.add_argument('--log-level', choices=['TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR'], default='INFO', help='GUI/runtime log verbosity level')
     p.add_argument('--headless', action='store_true', help='Run CLI telemetry without PyQt5 GUI')
     p.add_argument('--duration', type=float, default=0.0, help='Stop cleanly after N seconds (0=infinite)')
     return p
@@ -1154,7 +1442,7 @@ def main(argv=None) -> int:
                 if (now - last_print) >= 0.5:
                     s = engine.snapshot()
                     print(
-                        f"[fm-rx] blocks={s['blocks']:4d} rf_pwr={s['est_rf_power_dbm']:+6.2f} dBm "
+                        f"[fm-rx] blocks={s['blocks']:4d} drops={s['rx_drops']} rf_pwr={s['est_rf_power_dbm']:+6.2f} dBm "
                         f"noise={s['noise_floor_dbm']:+6.2f} dBm C/N={s['cnr_db']:5.1f} dB "
                         f"SINAD={s['sinad_db']:5.1f} dB dev={s['peak_dev_khz']:5.1f} kHz "
                         f"eq={engine.audio_dsp.profile} nr=-{s['nr_db']:.1f}dB "

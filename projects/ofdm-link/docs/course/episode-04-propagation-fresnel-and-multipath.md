@@ -25,8 +25,8 @@ Imagine shouting across a calm lake to a friend on the opposite pier:
 ```mermaid
 flowchart LR
     TX["TX Mast Height h_t"] -->|"Direct LOS Ray (d)"| RX["RX Mast Height h_r"]
-    TX -->|"1st Fresnel Boundary\nr1 = 8.66 * sqrt(d_km / f_GHz)"| OBS["60% Rule: Keep >= 0.6*r1 + Earth Bulge\nClear of Roofs / Trees / Ground"]
-    TX -.->|"Ground / Building Echo (d + delta_L)\nPhase Inversion ~ 180 deg"| RX
+    TX -->|"1st Fresnel Boundary<br/>r1 = 8.66 * sqrt(d_km / f_GHz)"| OBS["60% Rule: Keep >= 0.6*r1 + Earth Bulge<br/>Clear of Roofs / Trees / Ground"]
+    TX -.->|"Ground / Building Echo (d + delta_L)<br/>Phase Inversion ~ 180 deg"| RX
     OBS --> RX
 ```
 

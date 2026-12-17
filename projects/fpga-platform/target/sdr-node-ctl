@@ -257,6 +257,10 @@ detect_fpga_slot() {
           FPGA_PROFILE="dfe_rf"
           RX_CHANNELS_CPACK=2
           ;;
+        0x00010006|0x00010007|0x00010008|0x00010009|0x0001000A|0x0001000B)
+          FPGA_PROFILE="sa_fft"
+          RX_CHANNELS_CPACK=1
+          ;;
         0x00040202|0x00040102|0x00040002|0x00030002)
           FPGA_PROFILE="ofdm_phy"
           RX_CHANNELS_CPACK=1
@@ -518,6 +522,7 @@ do_load_fpga() {
       *ofdm_trx_siso*) _prof_hint="ofdm_trx_siso" ;;
       *ofdm_rx_mimo*)  _prof_hint="ofdm_rx_mimo" ;;
       *ofdm_phy*)      _prof_hint="ofdm_phy" ;;
+      *sa_fft*)        _prof_hint="sa_fft" ;;
       *dfe_rf*)        _prof_hint="dfe_rf" ;;
       *bypass*)        _prof_hint="bypass" ;;
     esac

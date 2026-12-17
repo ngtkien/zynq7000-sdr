@@ -23,10 +23,10 @@ Think of sending a `6`-page instruction booklet across a windy canyon (`K = 6` d
 
 ```mermaid
 flowchart LR
-    S1["S1: FFmpeg 720p H.265\n350 kbps MPEG-TS (188 B)"] --> S2["S2: OLRV Slicer (K=6 x 188B)\n+ Cauchy GF(256) Parity (M=3)"]
-    S2 -->|"UDP -> FPGA TX (9 pkts)"| PHY["S3-S6: 802.11a K=7 Viterbi\n+ CRC-32 FCS over Air"]
-    PHY -->|"Any >= 6 of 9 FCS-OK\n(Up to 33.3% loss)"| S7["S7: OlrvBlockAssembler\nGF(256) Matrix Inverse"]
-    S7 --> S8["S8: Clean MPEG-TS Stream\n-> 1280x720 Live Display"]
+    S1["S1: FFmpeg 720p H.265<br/>350 kbps MPEG-TS (188 B)"] --> S2["S2: OLRV Slicer (K=6 x 188B)<br/>+ Cauchy GF(256) Parity (M=3)"]
+    S2 -->|"UDP -> FPGA TX (9 pkts)"| PHY["S3-S6: 802.11a K=7 Viterbi<br/>+ CRC-32 FCS over Air"]
+    PHY -->|"Any >= 6 of 9 FCS-OK<br/>(Up to 33.3% loss)"| S7["S7: OlrvBlockAssembler<br/>GF(256) Matrix Inverse"]
+    S7 --> S8["S8: Clean MPEG-TS Stream<br/>-> 1280x720 Live Display"]
 ```
 
 ![Figure 8.1 — GF(256) Zero-ARQ Recovery, GUI Scope Fault Matrix, and 1/5/15 km Link Margins](assets/ep08_gf256_scopes_link_budget.svg)

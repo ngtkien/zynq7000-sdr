@@ -16,6 +16,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1104,6 +1105,82 @@ class StandaloneDaemonTest(unittest.TestCase):
         self.assertEqual(st["mimo"]["ch1_h_pwr_avg"], 540)
         self.assertEqual(st["mimo"]["rx1_pwr_avg"], 321)
         self.assertAlmostEqual(st["mimo"]["mrc_gain_db"], 1.78, places=1)
+
+    def test_14_tx_daemon_loop_olrv(self) -> None:
+        work = self._make_work_dir("t14")
+        mmio = work / "mmio_tx_olrv.bin"
+        olrv_file = work / "loop.olrv"
+        olrv_hdr = struct.Struct("!4sBBHIIHH")
+
+        # Build 2 blocks x 2 packets (K=1, M=1) = 4 x 1148 B OLRV packets
+        raw_pkts = bytearray()
+        for bseq in (10, 11):
+            body = bytes(((bseq * 17 + i) & 0xFF for i in range(1128)))
+            bcrc = zlib.crc32(body) & 0xFFFFFFFF
+            for idx, ptype in ((0, 1), (1, 2)):
+                hdr = olrv_hdr.pack(b"OLRV", ptype, 1, 0x1234, bseq, bcrc, idx, 1)
+                raw_pkts.extend(hdr + body)
+        olrv_file.write_bytes(bytes(raw_pkts))
+
+        with MockTxHardware(mmio, VER_V5_0) as hw:
+            res = subprocess.run(
+                [
+                    str(self.tx_bin),
+                    "--mmio-file",
+                    str(mmio),
+                    "--rate",
+                    "6",
+                    "--gap-smp",
+                    "128",
+                    "--loop-olrv",
+                    str(olrv_file),
+                    "--max-packets",
+                    "10",
+                    "--session-id",
+                    "0x0920",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=True,
+            )
+
+        st = json.loads(res.stdout)
+        self.assertEqual(st["mode"], "olrv_loop")
+        self.assertEqual(st["packets_tx"], 10)
+        self.assertEqual(st["bytes_tx"], 10 * 1152)
+        self.assertEqual(len(hw.captured), 10)
+
+        expected_bseqs = [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]
+        observed_bseqs = []
+        for idx, cap in enumerate(hw.captured):
+            self.assertEqual(cap["psdu_len"], 1152)
+            self.assertEqual(cap["rate_code"], 0xB)
+            self.assertTrue(cap["fcs_ok"])
+            magic, _ptype, m_par, sess, bseq, _bcrc, cidx, k_cnt = olrv_hdr.unpack_from(cap["psdu"], 0)
+            self.assertEqual(magic, b"OLRV")
+            self.assertEqual(m_par, 1)
+            self.assertEqual(sess, 0x0920)
+            self.assertEqual(k_cnt, 1)
+            self.assertEqual(cidx, idx % 2)
+            observed_bseqs.append(bseq)
+        self.assertEqual(observed_bseqs, expected_bseqs)
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
+class ClipVerificationTest(unittest.TestCase):
+    def test_short_two_pass_clip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.check_output([
+                sys.executable, str(HERE / "build_olrv_clip.py"),
+                "--duration", "3", "--fps", "15", "--verify-loop",
+                "--output", str(Path(tmp) / "loop.bin"),
+            ])
+        summary = json.loads(result)
+        self.assertEqual(summary["verify_frames_decoded"], 90)
+        self.assertEqual(summary["verify_blocks_ok"], 2 * summary["blocks"])
+        self.assertEqual(summary["verify_blocks_dropped"], 0)
+        self.assertEqual(summary["verify_blocks_crc_err"], 0)
 
 
 if __name__ == "__main__":

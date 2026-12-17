@@ -72,6 +72,5 @@ set_property  -dict {PACKAGE_PIN  AA11   IOSTANDARD LVCMOS33}     [get_ports spi
 set_property  -dict {PACKAGE_PIN  Y10    IOSTANDARD LVCMOS33}     [get_ports gpio_muxout_tx]             ; ## JA3
 set_property  -dict {PACKAGE_PIN  AB9    IOSTANDARD LVCMOS33}     [get_ports gpio_muxout_rx]             ; ## JA9
 
-# clocks — 250 MHz (full 61.44 MSPS 2R2T LVDS DDR); overridden to 5.000 ns for
-# deep-pipeline OFDM PHY profiles on -1 speed-grade silicon.
-create_clock -name rx_clk       -period  4.000 [get_ports rx_clk_in_p]
+# rx_clk create_clock is selected per profile in system_project.tcl
+# (system_constr_clk250.xdc for bypass/dfe_rf; system_constr_ofdm.xdc for ofdm_*).

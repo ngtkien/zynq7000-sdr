@@ -26,12 +26,12 @@ Now the electromagnetic wave enters the `SMA` jack of PlutoSky's Analog Devices 
 
 ```mermaid
 flowchart LR
-    ANT["RX1A / RX2A Antenna"] --> LNA_EXT["Optional Masthead LNA\nNF=1.2 dB, G=20 dB"]
-    LNA_EXT -->|"Coax Loss L_c"| AD_LNA["AD9361 LNA + Mixer\nLO = fc (Zero-IF)"]
-    AD_LNA --> ADC["Analog LPF -> 12b ADC\nTarget -12..-18 dBFS RMS"]
-    ADC --> DC["dfe_dc_blocker\n(Removes Zero-IF DC Spike)"]
-    DC --> IQ["dfe_iq_comp\n(2x2 IRR >= +80 dB)"]
-    IQ --> PHY["to OFDM Sync / FFT\n(Episode 6)"]
+    ANT["RX1A / RX2A Antenna"] --> LNA_EXT["Optional Masthead LNA<br/>NF=1.2 dB, G=20 dB"]
+    LNA_EXT -->|"Coax Loss L_c"| AD_LNA["AD9361 LNA + Mixer<br/>LO = fc (Zero-IF)"]
+    AD_LNA --> ADC["Analog LPF -> 12b ADC<br/>Target -12..-18 dBFS RMS"]
+    ADC --> DC["dfe_dc_blocker<br/>(Removes Zero-IF DC Spike)"]
+    DC --> IQ["dfe_iq_comp<br/>(2x2 IRR >= +80 dB)"]
+    IQ --> PHY["to OFDM Sync / FFT<br/>(Episode 6)"]
 ```
 
 ![Figure 5.1 — AD9361 Zero-IF Baseband Artifacts, LNA Placement, and Polar CORDIC CFR](assets/ep05_zeroif_nf_cfr_iq.svg)

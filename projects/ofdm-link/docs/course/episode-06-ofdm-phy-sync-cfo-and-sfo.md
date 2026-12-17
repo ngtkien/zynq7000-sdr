@@ -27,11 +27,11 @@ Now complex `I/Q` samples stream out of AD9361 into our `xc7z020` FPGA (`ofdm_ph
 
 ```mermaid
 flowchart LR
-    RXIQ["ADC I/Q\n2.5 / 5 / 20 MSPS"] --> STF["1. STF Lag-16 AutoCorr\n+ Coarse CORDIC CFO"]
-    STF --> LTF["2. Dual LTF Matched Filter\n(Twin Peaks 64 apart)\n+ Fine CORDIC CFO"]
-    LTF --> CP["3. CP Strip (16+/-1 Slip)\n& 64-pt Streaming FFT"]
-    CP --> EQ["4. LS Channel Est H[k]\n+ Pilot (+/-7, +/-21) CPE\n+ Type-II PI SFO Loop"]
-    EQ --> DEMAP["Soft-LLR QAM Demapper\n-> Viterbi (Ep 8)"]
+    RXIQ["ADC I/Q<br/>2.5 / 5 / 20 MSPS"] --> STF["1. STF Lag-16 AutoCorr<br/>+ Coarse CORDIC CFO"]
+    STF --> LTF["2. Dual LTF Matched Filter<br/>(Twin Peaks 64 apart)<br/>+ Fine CORDIC CFO"]
+    LTF --> CP["3. CP Strip (16+/-1 Slip)<br/>& 64-pt Streaming FFT"]
+    CP --> EQ["4. LS Channel Est H[k]<br/>+ Pilot (+/-7, +/-21) CPE<br/>+ Type-II PI SFO Loop"]
+    EQ --> DEMAP["Soft-LLR QAM Demapper<br/>-> Viterbi (Ep 8)"]
 ```
 
 ![Figure 6.1 — OFDM Subcarrier Orthogonality, Dual-LTF Sync, and SFO Constellation Recovery](assets/ep06_ofdm_cp_sync_cfo_sfo.svg)

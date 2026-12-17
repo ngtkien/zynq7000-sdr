@@ -120,6 +120,28 @@ python3 projects/fpga-platform/tests/hw/tc-hw-dfe-dsp.py --board-ip 192.168.5.20
 #     devmem 0x43C0000C 32 0x00000083
 ```
 
+## Long-range UAV video integration (2026-12-14)
+
+The DFE slot is the data-plane front-end embedded in the long-range OFDM profiles used for
+the 1 km / >5 km UAV video PoC (`ofdm_trx_siso` `0x00050002` on the TX board and
+`ofdm_rx_mimo` `0x00050103` on the ground RX board):
+
+- `ofdm_phy` / `ofdm_trx_siso`: ch0 `dfe_dc_blocker` + `dfe_iq_comp` + `dfe_pwr_meter` on
+  RX and `dfe_tx_cfr_ramp` (Polar CFR + smooth burst ramp) + `dfe_pwr_meter` on TX.
+- `ofdm_rx_mimo`: the full DFE chain on **both** ch0 and ch1 (`0x44/0x48/0xAC/0xB0` IQ
+  compensation CSRs, `0x3C/0xA4/0x40` power telemetry) with matched 7-cycle RX latency.
+
+Re-verification for the long-range review (2026-12-14): Tier-1 RTL simulation
+`tests/sim/run-sim.sh` **8/8 PASS** (`TC-SIM-01..08`, Polar CFR 0.003 deg, RX IQ IRR
+78.6 dB). In the conducted long-range bench (30 dB pad + TX attenuation, 2.495 GHz,
+2.5/5 MSPS OFDM, SISO/1x2 MRC profiles, H.265 video) the DFE was active on every run: TX
+`CTRL=0x00000289` (`TX_CLIP_THRESH=0x00004800`, Polar CFR, 29,313 CFR clips at the 100 dB
+equivalent-loss point) and RX `CTRL=0x00000084` (RX DC blocker). A CFR ON/OFF A/B at
+100 dB equivalent loss decoded error-free in both cases (538/0 vs 531/0 FCS-OK PSDUs),
+confirming the CFR protects the TX envelope without link penalty. See
+[`projects/ofdm-link/reports/rf-demos/long-range-modulation-review.md`](../../ofdm-link/reports/rf-demos/long-range-modulation-review.md)
+for the full modulation review, link budgets and bench sweep.
+
 ## Measured v2.1 (`0x00020101`) verification (2026-12-05)
 
 - **RTL simulation (`TC-SIM-01..08`, `projects/fpga-platform/tests/sim/run-sim.sh`):** **8/8 PASS**.

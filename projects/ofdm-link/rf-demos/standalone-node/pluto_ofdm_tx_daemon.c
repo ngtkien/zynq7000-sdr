@@ -24,12 +24,15 @@
  *   0x800..0xFFC MAILBOX : 512 x 32-bit LE TX PSDU words on AXI write
  */
 
-#define TX_MODE_IDLE   0
-#define TX_MODE_BENCH  1
-#define TX_MODE_UDP    2
-#define TX_MODE_FILE   3
+#define TX_MODE_IDLE      0
+#define TX_MODE_BENCH     1
+#define TX_MODE_UDP       2
+#define TX_MODE_FILE      3
+#define TX_MODE_OLRV_LOOP 4
 
-#define OFTA_MAX_FILE_BYTES (64U * 1024U * 1024U)
+#define OFTA_MAX_FILE_BYTES    (64U * 1024U * 1024U)
+#define OLRV_PAYLOAD_LEN       1148U
+#define OLRV_MAX_LOOP_FILE_BYTES (16U * 1024U * 1024U)
 
 static volatile sig_atomic_t g_stop = 0;
 
@@ -42,6 +45,7 @@ typedef struct {
     const char *mmio_file;
     const char *udp_listen;
     const char *send_file;
+    const char *loop_olrv_file;
     uint64_t phys_addr;
     int mode;
     int rate_mbps;
@@ -413,12 +417,147 @@ static int run_file_mode(const tx_cfg_t *cfg,
     return rc;
 }
 
+static uint32_t read_be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) |
+           ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) |
+           (uint32_t)p[3];
+}
+
+static void write_be16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)((v >> 8) & 0xFFU);
+    p[1] = (uint8_t)(v & 0xFFU);
+}
+
+static void write_be32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)((v >> 24) & 0xFFU);
+    p[1] = (uint8_t)((v >> 16) & 0xFFU);
+    p[2] = (uint8_t)((v >> 8) & 0xFFU);
+    p[3] = (uint8_t)(v & 0xFFU);
+}
+
+static int run_olrv_loop_mode(const tx_cfg_t *cfg,
+                              volatile uint32_t *mmio32,
+                              int is_mmio_file,
+                              tx_stats_t *st) {
+    int fd = open(cfg->loop_olrv_file, O_RDONLY);
+    if (fd < 0) {
+        fprintf(stderr, "error: open('%s') failed: %s\n", cfg->loop_olrv_file, strerror(errno));
+        return -1;
+    }
+
+    struct stat fst;
+    if (fstat(fd, &fst) != 0 || !S_ISREG(fst.st_mode)) {
+        fprintf(stderr, "error: '%s' is not a regular file\n", cfg->loop_olrv_file);
+        close(fd);
+        return -1;
+    }
+    if (fst.st_size < (off_t)OLRV_PAYLOAD_LEN ||
+        (uint64_t)fst.st_size > OLRV_MAX_LOOP_FILE_BYTES ||
+        ((uint64_t)fst.st_size % OLRV_PAYLOAD_LEN) != 0ULL) {
+        fprintf(stderr, "error: '%s' size must be a positive multiple of %u bytes (<= %u)\n",
+                cfg->loop_olrv_file, OLRV_PAYLOAD_LEN, OLRV_MAX_LOOP_FILE_BYTES);
+        close(fd);
+        return -1;
+    }
+
+    size_t total_bytes = (size_t)fst.st_size;
+    size_t n_pkts = total_bytes / OLRV_PAYLOAD_LEN;
+    uint8_t *buf = (uint8_t *)malloc(total_bytes);
+    if (buf == NULL) {
+        fprintf(stderr, "error: out of memory reading '%s'\n", cfg->loop_olrv_file);
+        close(fd);
+        return -1;
+    }
+
+    size_t off = 0;
+    while (off < total_bytes) {
+        ssize_t rd = read(fd, buf + off, total_bytes - off);
+        if (rd < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            fprintf(stderr, "error: read('%s') failed: %s\n", cfg->loop_olrv_file, strerror(errno));
+            free(buf);
+            close(fd);
+            return -1;
+        }
+        if (rd == 0) {
+            break;
+        }
+        off += (size_t)rd;
+    }
+    close(fd);
+
+    if (off != total_bytes) {
+        fprintf(stderr, "error: short read on '%s'\n", cfg->loop_olrv_file);
+        free(buf);
+        return -1;
+    }
+
+    uint32_t min_bseq = 0xFFFFFFFFU;
+    uint32_t max_bseq = 0U;
+    for (size_t i = 0; i < n_pkts; i++) {
+        const uint8_t *p = buf + i * OLRV_PAYLOAD_LEN;
+        if (p[0] != 0x4FU || p[1] != 0x4CU || p[2] != 0x52U || p[3] != 0x56U) {
+            fprintf(stderr, "error: '%s' packet %zu missing OLRV magic\n", cfg->loop_olrv_file, i);
+            free(buf);
+            return -1;
+        }
+        uint32_t bseq = read_be32(p + 8);
+        if (bseq < min_bseq) {
+            min_bseq = bseq;
+        }
+        if (bseq > max_bseq) {
+            max_bseq = bseq;
+        }
+    }
+
+    uint64_t block_span = (uint64_t)(max_bseq - min_bseq) + 1ULL;
+    uint16_t sess_id = cfg->has_session_id
+        ? cfg->session_id
+        : (uint16_t)(((uint32_t)time(NULL) ^ (uint32_t)getpid() ^ 0xA55AU) & 0xFFFFU);
+    if (sess_id == 0U && !cfg->has_session_id) {
+        sess_id = 1U;
+    }
+
+    int rc = 0;
+    uint8_t pkt[OLRV_PAYLOAD_LEN];
+    for (uint64_t pass = 0; !g_stop; pass++) {
+        int limit_hit = 0;
+        for (size_t idx = 0; idx < n_pkts && !g_stop; idx++) {
+            if (cfg->max_packets > 0ULL && st->packets_tx >= cfg->max_packets) {
+                limit_hit = 1;
+                break;
+            }
+            memcpy(pkt, buf + idx * OLRV_PAYLOAD_LEN, OLRV_PAYLOAD_LEN);
+            uint32_t orig_bseq = read_be32(pkt + 8);
+            uint32_t new_bseq = (uint32_t)(((uint64_t)(orig_bseq - min_bseq) + pass * block_span) & 0xFFFFFFFFULL);
+            write_be16(pkt + 6, sess_id);
+            write_be32(pkt + 8, new_bseq);
+            if (tx_send_payload_with_fcs(cfg, mmio32, is_mmio_file, pkt, OLRV_PAYLOAD_LEN, st) != 0) {
+                if (!g_stop) {
+                    rc = -1;
+                }
+                break;
+            }
+        }
+        if (rc != 0 || limit_hit) {
+            break;
+        }
+    }
+
+    free(buf);
+    return rc;
+}
+
 static const char *mode_name(int mode) {
     switch (mode) {
-        case TX_MODE_BENCH: return "bench";
-        case TX_MODE_UDP:   return "udp";
-        case TX_MODE_FILE:  return "file";
-        default:            return "idle";
+        case TX_MODE_BENCH:     return "bench";
+        case TX_MODE_UDP:       return "udp";
+        case TX_MODE_FILE:      return "file";
+        case TX_MODE_OLRV_LOOP: return "olrv_loop";
+        default:                return "idle";
     }
 }
 
@@ -475,6 +614,7 @@ static void print_usage(const char *prog) {
             "  --udp-listen <port>     Listen on UDP <port> or <ip:port> and transmit payloads (1..2040 B)\n"
             "  --max-packets <N>       Stop --udp-listen after N UDP packets (0 = until signal)\n"
             "  --send-file <path>      Transmit file using OFTA META+DATA carousel + EOF beacons\n"
+            "  --loop-olrv <path>      Loop pre-encoded 1148 B OLRV video packets infinitely\n"
             "  --repeats <N>           OFTA carousel rounds for --send-file (default 1)\n"
             "  --eof-beacons <N>       OFTA EOF beacons per round (default 2)\n"
             "  --session-id <N>        Optional 16-bit OFTA session ID (0..65535)\n"
@@ -578,6 +718,10 @@ int main(int argc, char **argv) {
             cfg.mode = TX_MODE_FILE;
             cfg.send_file = argv[++i];
             mode_count++;
+        } else if (strcmp(a, "--loop-olrv") == 0 && i + 1 < argc) {
+            cfg.mode = TX_MODE_OLRV_LOOP;
+            cfg.loop_olrv_file = argv[++i];
+            mode_count++;
         } else if (strcmp(a, "--repeats") == 0 && i + 1 < argc) {
             uint64_t val = 0;
             if (parse_u64(argv[++i], 10, &val) != 0 || val < 1ULL || val > 1000ULL) {
@@ -608,7 +752,7 @@ int main(int argc, char **argv) {
     }
 
     if (mode_count > 1) {
-        fprintf(stderr, "error: specify at most one of --bench-frames, --udp-listen, --send-file\n");
+        fprintf(stderr, "error: specify at most one of --bench-frames, --udp-listen, --send-file, --loop-olrv\n");
         return 2;
     }
 
@@ -676,6 +820,8 @@ int main(int argc, char **argv) {
         run_rc = run_udp_mode(&cfg, mmio.mmio32, mmio.is_mmio_file, udp_sock, &stats);
     } else if (cfg.mode == TX_MODE_FILE) {
         run_rc = run_file_mode(&cfg, mmio.mmio32, mmio.is_mmio_file, &stats);
+    } else if (cfg.mode == TX_MODE_OLRV_LOOP) {
+        run_rc = run_olrv_loop_mode(&cfg, mmio.mmio32, mmio.is_mmio_file, &stats);
     }
 
     /* Wait briefly for the last frame to drain before restoring tx_phy_en=0 */

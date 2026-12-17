@@ -21,9 +21,9 @@ Suppose two antennas (`RX1A` and `RX2A`) sit half a wavelength apart (`>= 60 mm`
 
 ```mermaid
 flowchart LR
-    RX1["RX1A Antenna -> Y0[k], H0[k]\n(Noise sigma0^2)"] -->|"Weight w0 = conj(H0) / sigma0^2"| SUM["Per-Subcarrier Coherent MRC Sum\nOver All 52 Subcarriers k"]
-    RX2["RX2A Antenna -> Y1[k], H1[k]\n(Noise sigma1^2)"] -->|"Weight w1 = conj(H1) / sigma1^2"| SUM
-    SUM -->|"Divide by |H0|^2/sigma0^2 + |H1|^2/sigma1^2"| OUT["Recovered X_hat[k]\nSNR = SNR_0 + SNR_1 (+3 dB gain,\nor +24 dB during single-port fade!)"]
+    RX1["RX1A Antenna -> Y0[k], H0[k]<br/>(Noise sigma0^2)"] -->|"Weight w0 = conj(H0) / sigma0^2"| SUM["Per-Subcarrier Coherent MRC Sum<br/>Over All 52 Subcarriers k"]
+    RX2["RX2A Antenna -> Y1[k], H1[k]<br/>(Noise sigma1^2)"] -->|"Weight w1 = conj(H1) / sigma1^2"| SUM
+    SUM -->|"Divide by |H0|^2/sigma0^2 + |H1|^2/sigma1^2"| OUT["Recovered X_hat[k]<br/>SNR = SNR_0 + SNR_1 (+3 dB gain,<br/>or +24 dB during single-port fade!)"]
 ```
 
 Why does **Noise-Floor Whitening** matter? Imagine two microphones recording a speaker: Mic 0 is clean and quiet (`sigma_0 = 1`), while Mic 1 sits next to a loud fan (`sigma_1 = 4`, `+12 dB` noise!). If you add both mics with equal weighting (`w = H*`) blindly, you dump fan hiss straight into your clean recording! Dividing each mic by its own noise variance (`1 / σ_i²`)—or trimming AD9361's digital `rx1_gain_db` until both digital noise floors match (`σ_0² ≈ σ_1²`)—makes fixed-point hardware MRC mathematically optimal!

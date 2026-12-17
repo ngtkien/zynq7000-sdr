@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="720" viewBox="0 0 1360 720" font-family="Inter, Segoe UI, Liberation Sans, sans-serif">
+<title>PlutoSky FM Radio Receiver System Architecture (RX-Only)</title>
+<defs>
+  <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#8b949e"/>
+  </marker>
+  <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#58a6ff"/>
+  </marker>
+  <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#3fb950"/>
+  </marker>
+  <marker id="arrow-orange" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#f0883e"/>
+  </marker>
+  <marker id="arrow-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#bc8cff"/>
+  </marker>
+</defs>
+<rect width="1360" height="720" fill="#0d1117"/>
+<text x="680" y="34" text-anchor="middle" font-size="19" font-weight="700" fill="#f0f6fc">PlutoSky 7020 / ZedBoard FM Radio Receiver (RX/fm_rx.py) — System Architecture</text>
+<text x="680" y="55" text-anchor="middle" font-size="12" fill="#8b949e">RX-Only Broadcast WBFM &amp; NBFM Reception over Gigabit Ethernet libiio (:30431) with Real-Time DSP &amp; Audio Sinks</text>
+<rect x="30" y="74" width="1300" height="168" rx="8" fill="#15141e" stroke="#bc8cff" stroke-width="1.5" stroke-dasharray="6,4"/>
+<rect x="30" y="74" width="1300" height="28" rx="8" fill="#211b33" stroke="#bc8cff" stroke-width="1.4"/>
+<text x="680.0" y="92.5" text-anchor="middle" font-size="12" font-weight="700" fill="#d2a8ff">RF FRONT-END &amp; SDR HARDWARE  (PlutoSky 7020 / ZedBoard + AD-FMCOMMS2/3 — RX1 Path)</text>
+<rect x="50" y="114" width="240" height="112" rx="8" fill="#21181c" stroke="#f0883e" stroke-width="1.6"/>
+<text x="170.0" y="136" text-anchor="middle" font-size="13" font-weight="700" fill="#ffb86c">Broadcast / NBFM Antenna</text>
+<text x="170.0" y="154.0" text-anchor="middle" font-size="11" fill="#9da7b3">70 MHz - 6 GHz RF Capture</text>
+<text x="170.0" y="169.5" text-anchor="middle" font-size="11" fill="#9da7b3">87.5 - 108.0 MHz FM Band</text>
+<text x="170.0" y="185.0" text-anchor="middle" font-size="11" fill="#9da7b3">Max RX1 Safe Input: +2.5 dBm</text>
+<text x="170.0" y="200.5" text-anchor="middle" font-size="11" fill="#9da7b3">(Use &gt;= 30 dB atten on bench)</text>
+<rect x="350" y="114" width="280" height="112" rx="8" fill="#161b22" stroke="#f0883e" stroke-width="1.6"/>
+<text x="490.0" y="136" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">AD9361 RX1 Zero-IF Front-End</text>
+<text x="490.0" y="154.0" text-anchor="middle" font-size="11" fill="#9da7b3">f_LO = f_target - 250 kHz (Low-IF)</text>
+<text x="490.0" y="169.5" text-anchor="middle" font-size="11" fill="#9da7b3">2.4 MSPS Baseband (12-bit ADC)</text>
+<text x="490.0" y="185.0" text-anchor="middle" font-size="11" fill="#9da7b3">1.8 MHz Analog RF Bandwidth</text>
+<text x="490.0" y="200.5" text-anchor="middle" font-size="11" fill="#9da7b3">Manual (-3..73 dB) or slow_attack</text>
+<rect x="690" y="114" width="280" height="112" rx="8" fill="#161b22" stroke="#bc8cff" stroke-width="1.6"/>
+<text x="830.0" y="136" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">Zynq-7020 PL (Bypass Mode)</text>
+<text x="830.0" y="154.0" text-anchor="middle" font-size="11" fill="#9da7b3">axi_ad9361 @ 0x79020000</text>
+<text x="830.0" y="169.5" text-anchor="middle" font-size="11" fill="#9da7b3">user_slot_0 @ 0x43C00000 (0x83)</text>
+<text x="830.0" y="185.0" text-anchor="middle" font-size="11" fill="#9da7b3">--ensure-pl-bypass over SSH</text>
+<text x="830.0" y="200.5" text-anchor="middle" font-size="11" fill="#9da7b3">Bit-exact 2.4 MSPS IQ -&gt; DMA</text>
+<rect x="1030" y="114" width="280" height="112" rx="8" fill="#161b22" stroke="#bc8cff" stroke-width="1.6"/>
+<text x="1170.0" y="136" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">Zynq-7020 PS7 + iiod</text>
+<text x="1170.0" y="154.0" text-anchor="middle" font-size="11" fill="#9da7b3">Vendor Linux v0.38 / Kuiper</text>
+<text x="1170.0" y="169.5" text-anchor="middle" font-size="11" fill="#9da7b3">axi_ad9361_adc_dma @ 0x7C400000</text>
+<text x="1170.0" y="185.0" text-anchor="middle" font-size="11" fill="#9da7b3">4x 48,000-sample kernel bufs</text>
+<text x="1170.0" y="200.5" text-anchor="middle" font-size="11" fill="#9da7b3">Gigabit Ethernet iiod TCP :30431</text>
+<line x1="290" y1="170" x2="348" y2="170" stroke="#f0883e" stroke-width="1.8" marker-end="url(#arrow-orange)"/>
+<text x="319.0" y="162.0" text-anchor="middle" font-size="10.5" font-weight="600" fill="#f0883e">RF In</text>
+<line x1="630" y1="170" x2="688" y2="170" stroke="#bc8cff" stroke-width="1.8" marker-end="url(#arrow-purple)"/>
+<text x="659.0" y="162.0" text-anchor="middle" font-size="10.5" font-weight="600" fill="#bc8cff">LVDS DDR</text>
+<line x1="970" y1="170" x2="1028" y2="170" stroke="#bc8cff" stroke-width="1.8" marker-end="url(#arrow-purple)"/>
+<text x="999.0" y="162.0" text-anchor="middle" font-size="10.5" font-weight="600" fill="#bc8cff">AXI HP1</text>
+<rect x="30" y="312" width="1300" height="276" rx="8" fill="#111a16" stroke="#2ea043" stroke-width="1.5" stroke-dasharray="6,4"/>
+<rect x="320" y="312" width="1010" height="28" rx="8" fill="#13261b" stroke="#2ea043" stroke-width="1.4"/>
+<text x="825.0" y="330.5" text-anchor="middle" font-size="12" font-weight="700" fill="#7ee787">HOST RX WORKSTATION  (RX/fm_rx.py + fm_radio_common.py + fm_radio_ui.py)</text>
+<path d="M 1170 226 L 1170 276 L 170 276 L 170 350" fill="none" stroke="#3fb950" stroke-width="2.0" marker-end="url(#arrow-green)"/>
+<rect x="465" y="264" width="410" height="22" rx="6" fill="#0d1117" stroke="#2ea043" stroke-width="1.0"/>
+<text x="670" y="279" text-anchor="middle" font-size="11" font-weight="700" fill="#7ee787">Gigabit Ethernet TCP :30431  (2.4 MSPS int16 IQ, 48,000 samples / 20 ms)</text>
+<rect x="50" y="354" width="240" height="122" rx="8" fill="#161b22" stroke="#3fb950" stroke-width="1.6"/>
+<text x="170.0" y="376" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">PlutoFmRxDevice (libiio)</text>
+<text x="170.0" y="394.0" text-anchor="middle" font-size="11" fill="#9da7b3">ctypes libiio TCP client</text>
+<text x="170.0" y="409.5" text-anchor="middle" font-size="11" fill="#9da7b3">48,000-sample block (20 ms)</text>
+<text x="170.0" y="425.0" text-anchor="middle" font-size="11" fill="#9da7b3">int16 / 2048.0 -&gt; complex64</text>
+<text x="170.0" y="440.5" text-anchor="middle" font-size="11" fill="#9da7b3">RSSI &amp; hw_gain_db poller</text>
+<rect x="335" y="354" width="325" height="122" rx="8" fill="#161b22" stroke="#3fb950" stroke-width="1.6"/>
+<text x="497.5" y="376" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">FmDemodulator &amp; FmBandScanner</text>
+<text x="497.5" y="394.0" text-anchor="middle" font-size="11" fill="#9da7b3">20th-Pct Wideband Noise Est (+/-750 kHz)</text>
+<text x="497.5" y="409.5" text-anchor="middle" font-size="11" fill="#9da7b3">Pre-Filter Digital Fine AFC + 5x/10x FIR</text>
+<text x="497.5" y="425.0" text-anchor="middle" font-size="11" fill="#9da7b3">Polar Discrim + Click Blanker + Wave Lock</text>
+<text x="497.5" y="440.5" text-anchor="middle" font-size="11" fill="#9da7b3">19/38 kHz Stereo MPX + Hi-Blend + De-emph</text>
+<rect x="705" y="354" width="290" height="122" rx="8" fill="#161b22" stroke="#3fb950" stroke-width="1.6"/>
+<text x="850.0" y="376" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">AudioDspChain &amp; SINAD</text>
+<text x="850.0" y="394.0" text-anchor="middle" font-size="11" fill="#9da7b3">480-pt sqrt-Hann STFT Wiener NR</text>
+<text x="850.0" y="409.5" text-anchor="middle" font-size="11" fill="#9da7b3">Voice / Warm / Flat RBJ Biquad EQ</text>
+<text x="850.0" y="425.0" text-anchor="middle" font-size="11" fill="#9da7b3">Squelch-gated RMS AGC + tanh Limiter</text>
+<text x="850.0" y="440.5" text-anchor="middle" font-size="11" fill="#9da7b3">12,000-pt 1 kHz SINAD / SNR / THD</text>
+<rect x="1040" y="354" width="270" height="122" rx="8" fill="#161b22" stroke="#58a6ff" stroke-width="1.6"/>
+<text x="1175.0" y="376" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">Non-Blocking Sinks &amp; Qt UI</text>
+<text x="1175.0" y="394.0" text-anchor="middle" font-size="11" fill="#9da7b3">LocalAudioPlayer (deque maxlen=12)</text>
+<text x="1175.0" y="409.5" text-anchor="middle" font-size="11" fill="#9da7b3">pw-play --raw / paplay / aplay (48k)</text>
+<text x="1175.0" y="425.0" text-anchor="middle" font-size="11" fill="#9da7b3">UDP Audio :9950 (raw / fmau) + WAV</text>
+<text x="1175.0" y="440.5" text-anchor="middle" font-size="11" fill="#9da7b3">UDP Telemetry JSON :9952 + Qt5 GUI</text>
+<line x1="290" y1="415" x2="333" y2="415" stroke="#3fb950" stroke-width="1.8" marker-end="url(#arrow-green)"/>
+<text x="311.5" y="407.0" text-anchor="middle" font-size="10.5" font-weight="600" fill="#3fb950">IQ</text>
+<line x1="660" y1="415" x2="703" y2="415" stroke="#3fb950" stroke-width="1.8" marker-end="url(#arrow-green)"/>
+<text x="681.5" y="407.0" text-anchor="middle" font-size="10.5" font-weight="600" fill="#3fb950">PCM</text>
+<line x1="995" y1="415" x2="1038" y2="415" stroke="#58a6ff" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+<text x="1016.5" y="407.0" text-anchor="middle" font-size="10.5" font-weight="600" fill="#58a6ff">Out</text>
+<rect x="50" y="496" width="1260" height="74" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.6"/>
+<text x="680.0" y="518" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">Offline Calibrated Receiver Verification Modes (No RF Hardware Needed)</text>
+<text x="680.0" y="536.0" text-anchor="middle" font-size="11" fill="#9da7b3">--simulate-dbm &lt;INPUT_DBM&gt;  : SimulatedFmChannel (kTB = -174 dBm/Hz, NF = 4 dB, Zero-IF DC spike, 12-bit ADC quantization)</text>
+<text x="680.0" y="551.5" text-anchor="middle" font-size="11" fill="#9da7b3">--simulate-band --scan      : MultiStationSimSource (91.0 / 99.9 / 104.5 MHz modulated FM stations + 100.0 MHz CW/SPUR rejection)</text>
+<rect x="30" y="606" width="1300" height="90" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.6"/>
+<text x="680.0" y="628" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">Receiver Engineering Contracts &amp; Calibration Notes</text>
+<text x="680.0" y="646.0" text-anchor="middle" font-size="11" fill="#c9d1d9">1. Integer Rate Chain: 2.4 MSPS (AD9361 &gt;= 2.083334 MSPS min) -&gt; 5x FIR -&gt; 480 kSPS (IF / MPX) -&gt; 10x -&gt; 48 kSPS (Audio); 1 block = 20 ms.</text>
+<text x="680.0" y="661.5" text-anchor="middle" font-size="11" fill="#c9d1d9">2. Low-IF (+250 kHz) + Order-Statistic Noise: Tunes f_LO = f_c - 250 kHz so 0 Hz LO DC stays out of the IF band; 20th-pct noise ignores +/-200 kHz neighbors.</text>
+<text x="680.0" y="677.0" text-anchor="middle" font-size="11" fill="#c9d1d9">3. Decoupled Audio Sink: LocalAudioSink drains a bounded deque(maxlen=12) on a dedicated thread so speaker backpressure never stalls AD9361 IIO reads.</text>
+</svg>

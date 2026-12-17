@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1380" height="790" viewBox="0 0 1380 790" font-family="Inter, Segoe UI, Liberation Sans, sans-serif">
+<title>FM Radio RX Multi-Rate DSP Datapath and Frequency Plan</title>
+<defs>
+  <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#8b949e"/>
+  </marker>
+  <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#58a6ff"/>
+  </marker>
+  <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#3fb950"/>
+  </marker>
+  <marker id="arrow-orange" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#f0883e"/>
+  </marker>
+  <marker id="arrow-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#bc8cff"/>
+  </marker>
+</defs>
+<rect width="1380" height="790" fill="#0d1117"/>
+<text x="690" y="34" text-anchor="middle" font-size="19" font-weight="700" fill="#f0f6fc">FM Radio Receiver Multi-Rate DSP Datapath &amp; Frequency Plan (20 ms = 48,000 / 9,600 / 960 Samples)</text>
+<text x="35" y="72" font-size="14" font-weight="700" fill="#7ee787">A. FRONT-END, IF FILTERING, AFC &amp; FM DISCRIMINATOR (2.4 MSPS -&gt; 480 kSPS / 48 kSPS)</text>
+<rect x="35" y="90" width="195" height="102" rx="8" fill="#161b22" stroke="#2ea043" stroke-width="1.6"/>
+<text x="132.5" y="112" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">S1a. Wideband Noise</text>
+<text x="132.5" y="130.0" text-anchor="middle" font-size="11" fill="#9da7b3">4096-pt Hann FFT</text>
+<text x="132.5" y="145.5" text-anchor="middle" font-size="11" fill="#9da7b3">|f| &lt;= 750 kHz, |f| &gt; 12k</text>
+<text x="132.5" y="161.0" text-anchor="middle" font-size="11" fill="#9da7b3">Exclude |f-fc| &lt;= 125k</text>
+<text x="132.5" y="176.5" text-anchor="middle" font-size="11" fill="#9da7b3">Q20 / 0.22314 -&gt; ENBW</text>
+<rect x="260" y="90" width="210" height="102" rx="8" fill="#161b22" stroke="#2ea043" stroke-width="1.6"/>
+<text x="365.0" y="112" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">S1b. Low-IF + Fine AFC</text>
+<text x="365.0" y="130.0" text-anchor="middle" font-size="11" fill="#9da7b3">Mix -(250k + afc_hz)</text>
+<text x="365.0" y="145.5" text-anchor="middle" font-size="11" fill="#9da7b3">75-tap FIR @ 215 kHz</text>
+<text x="365.0" y="161.0" text-anchor="middle" font-size="11" fill="#9da7b3">Decim 5x -&gt; 480 kSPS</text>
+<rect x="500" y="90" width="210" height="102" rx="8" fill="#161b22" stroke="#2ea043" stroke-width="1.6"/>
+<text x="605.0" y="112" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">S2. IF Channel Filter</text>
+<text x="605.0" y="130.0" text-anchor="middle" font-size="11" fill="#9da7b3">WBFM @480k: 65-tap FIR</text>
+<text x="605.0" y="145.5" text-anchor="middle" font-size="11" fill="#9da7b3">NBFM: 91-tap 10x -&gt; 48k</text>
+<text x="605.0" y="161.0" text-anchor="middle" font-size="11" fill="#9da7b3">+ 65-tap 6.25 kHz FIR</text>
+<rect x="740" y="90" width="215" height="102" rx="8" fill="#161b22" stroke="#2ea043" stroke-width="1.6"/>
+<text x="847.5" y="112" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">S3a. Polar Discriminator</text>
+<text x="847.5" y="130.0" text-anchor="middle" font-size="11" fill="#9da7b3">angle(z[n] * conj(z[n-1]))</text>
+<text x="847.5" y="145.5" text-anchor="middle" font-size="11" fill="#9da7b3">mpx = (f_inst - cfo)/f_dev</text>
+<text x="847.5" y="161.0" text-anchor="middle" font-size="11" fill="#9da7b3">Blanker: clip |mpx|&gt;1.30</text>
+<rect x="985" y="90" width="200" height="102" rx="8" fill="#161b22" stroke="#2ea043" stroke-width="1.6"/>
+<text x="1085.0" y="112" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">S2b. Wave Lock &amp; AFC</text>
+<text x="1085.0" y="130.0" text-anchor="middle" font-size="11" fill="#9da7b3">C/N + Quieting (68-96k)</text>
+<text x="1085.0" y="145.5" text-anchor="middle" font-size="11" fill="#9da7b3">+ Env Coherence + Mod</text>
+<text x="1085.0" y="161.0" text-anchor="middle" font-size="11" fill="#9da7b3">AFC += 0.45 * block_cfo</text>
+<rect x="1215" y="90" width="130" height="102" rx="8" fill="#161b22" stroke="#2ea043" stroke-width="1.6"/>
+<text x="1280.0" y="112" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">S3b. Squelch</text>
+<text x="1280.0" y="130.0" text-anchor="middle" font-size="11" fill="#9da7b3">C/N &gt;= thresh</text>
+<text x="1280.0" y="145.5" text-anchor="middle" font-size="11" fill="#9da7b3">1.5 dB hyst</text>
+<text x="1280.0" y="161.0" text-anchor="middle" font-size="11" fill="#9da7b3">5 ms ramp</text>
+<line x1="230" y1="141" x2="258" y2="141" stroke="#3fb950" stroke-width="1.8" marker-end="url(#arrow-green)"/>
+<line x1="470" y1="141" x2="498" y2="141" stroke="#3fb950" stroke-width="1.8" marker-end="url(#arrow-green)"/>
+<line x1="710" y1="141" x2="738" y2="141" stroke="#3fb950" stroke-width="1.8" marker-end="url(#arrow-green)"/>
+<line x1="955" y1="141" x2="983" y2="141" stroke="#3fb950" stroke-width="1.8" marker-end="url(#arrow-green)"/>
+<line x1="1185" y1="141" x2="1213" y2="141" stroke="#f0883e" stroke-width="1.8" marker-end="url(#arrow-orange)"/>
+<path d="M 1085 192 L 1085 214 L 365 214 L 365 194" fill="none" stroke="#f0883e" stroke-width="1.5" stroke-dasharray="5,3" marker-end="url(#arrow-orange)"/>
+<text x="725" y="230" text-anchor="middle" font-size="10.5" font-weight="600" fill="#f0883e">Pre-filter AFC Loop Feedback (clamped +/-75 kHz WBFM, +/-6 kHz NBFM)</text>
+<path d="M 847 192 L 847 246 L 145 246 L 145 312" fill="none" stroke="#3fb950" stroke-width="1.7" marker-end="url(#arrow-green)"/>
+<rect x="330" y="236" width="230" height="17" rx="4" fill="#0d1117"/>
+<text x="445" y="248" text-anchor="middle" font-size="10" font-weight="600" fill="#7ee787">MPX Baseband @ 480 kSPS (WBFM)</text>
+<path d="M 1280 192 L 1280 266 L 735 266 L 735 312" fill="none" stroke="#f0883e" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arrow-orange)"/>
+<rect x="920" y="256" width="165" height="17" rx="4" fill="#0d1117"/>
+<text x="1002" y="268" text-anchor="middle" font-size="10" font-weight="600" fill="#f0883e">5 ms Squelch Gate Ramp</text>
+<text x="170" y="296" font-size="13.5" font-weight="700" fill="#79c0ff">B. STEREO MPX, DE-EMPHASIS, VOICE DSP &amp; SINAD (480 -&gt; 48 kSPS)</text>
+<rect x="35" y="314" width="220" height="106" rx="8" fill="#161b22" stroke="#388bfd" stroke-width="1.6"/>
+<text x="145.0" y="336" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">S3c. L+R &amp; 19k Pilot</text>
+<text x="145.0" y="354.0" text-anchor="middle" font-size="11" fill="#9da7b3">8th-ord Elliptic 15.2 kHz</text>
+<text x="145.0" y="369.5" text-anchor="middle" font-size="11" fill="#9da7b3">&gt;=68 dB stop @ 20 kHz</text>
+<text x="145.0" y="385.0" text-anchor="middle" font-size="11" fill="#9da7b3">19k PLL: 2nd 150 Hz LPF</text>
+<rect x="285" y="314" width="230" height="106" rx="8" fill="#161b22" stroke="#388bfd" stroke-width="1.6"/>
+<text x="400.0" y="336" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">S3d. Coherent 38k &amp; Blend</text>
+<text x="400.0" y="354.0" text-anchor="middle" font-size="11" fill="#9da7b3">c38 = 2*Re((e^jw19 * p_unit)^2)</text>
+<text x="400.0" y="369.5" text-anchor="middle" font-size="11" fill="#9da7b3">Auto Hi-Blend: 18..32 dB C/N</text>
+<text x="400.0" y="385.0" text-anchor="middle" font-size="11" fill="#9da7b3">Decim 10x -&gt; L, R @ 48 kHz</text>
+<rect x="545" y="314" width="210" height="106" rx="8" fill="#161b22" stroke="#388bfd" stroke-width="1.6"/>
+<text x="650.0" y="336" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">S3e. Notch &amp; De-Emph</text>
+<text x="650.0" y="354.0" text-anchor="middle" font-size="11" fill="#9da7b3">19 kHz IIR Notch (Q=25)</text>
+<text x="650.0" y="369.5" text-anchor="middle" font-size="11" fill="#9da7b3">Matched 50/75 us SOS</text>
+<text x="650.0" y="385.0" text-anchor="middle" font-size="11" fill="#9da7b3">Squelch envelope ramp</text>
+<rect x="785" y="314" width="220" height="106" rx="8" fill="#161b22" stroke="#388bfd" stroke-width="1.6"/>
+<text x="895.0" y="336" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">S4a. STFT Wiener NR</text>
+<text x="895.0" y="354.0" text-anchor="middle" font-size="11" fill="#9da7b3">480-pt sqrt-Hann (50% OL)</text>
+<text x="895.0" y="369.5" text-anchor="middle" font-size="11" fill="#9da7b3">Min-stat noise + DD SNR</text>
+<text x="895.0" y="385.0" text-anchor="middle" font-size="11" fill="#9da7b3">Gain floor 0.15 (-16.5 dB)</text>
+<rect x="1035" y="314" width="190" height="106" rx="8" fill="#161b22" stroke="#388bfd" stroke-width="1.6"/>
+<text x="1130.0" y="336" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">S4b. EQ + AGC + Limiter</text>
+<text x="1130.0" y="354.0" text-anchor="middle" font-size="11" fill="#9da7b3">Voice / Warm / Flat SOS</text>
+<text x="1130.0" y="369.5" text-anchor="middle" font-size="11" fill="#9da7b3">RMS AGC target 0.25</text>
+<text x="1130.0" y="385.0" text-anchor="middle" font-size="11" fill="#9da7b3">tanh soft limiter</text>
+<rect x="1245" y="314" width="100" height="106" rx="8" fill="#161b22" stroke="#388bfd" stroke-width="1.6"/>
+<text x="1295.0" y="336" text-anchor="middle" font-size="13" font-weight="700" fill="#f0f6fc">S4c. Sinks</text>
+<text x="1295.0" y="354.0" text-anchor="middle" font-size="11" fill="#9da7b3">12k SINAD</text>
+<text x="1295.0" y="369.5" text-anchor="middle" font-size="11" fill="#9da7b3">pw-play</text>
+<text x="1295.0" y="385.0" text-anchor="middle" font-size="11" fill="#9da7b3">UDP / WAV</text>
+<line x1="255" y1="367" x2="283" y2="367" stroke="#58a6ff" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+<line x1="515" y1="367" x2="543" y2="367" stroke="#58a6ff" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+<line x1="755" y1="367" x2="783" y2="367" stroke="#58a6ff" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+<line x1="1005" y1="367" x2="1033" y2="367" stroke="#58a6ff" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+<line x1="1225" y1="367" x2="1243" y2="367" stroke="#58a6ff" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+<text x="35" y="452" font-size="14" font-weight="700" fill="#d2a8ff">C. RF LOW-IF SPECTRUM PLAN (2.4 MSPS Baseband) &amp; RECEIVED MPX SPECTRUM (480 kSPS)</text>
+<rect x="35" y="468" width="635" height="298" rx="8" fill="#12161f" stroke="#30363d" stroke-width="1.5" stroke-dasharray="6,4"/>
+<rect x="35" y="468" width="635" height="28" rx="8" fill="#18202c" stroke="#30363d" stroke-width="1.4"/>
+<text x="352.5" y="486.5" text-anchor="middle" font-size="12" font-weight="700" fill="#f0f6fc">AD9361 Complex Baseband Spectrum (2.4 MSPS: -1.2 MHz to +1.2 MHz)</text>
+<line x1="65" y1="670" x2="640" y2="670" stroke="#8b949e" stroke-width="1.5"/>
+<rect x="115" y="646" width="475" height="24" fill="#1f2937" opacity="0.85"/>
+<line x1="352" y1="670" x2="352" y2="554" stroke="#f85149" stroke-width="2.5"/>
+<text x="330" y="544" text-anchor="end" font-size="10.5" font-weight="700" fill="#ffa198">0 Hz LO DC Spike</text>
+<text x="352" y="688" text-anchor="middle" font-size="10" fill="#9da7b3">0 (f_LO)</text>
+<path d="M 386 670 Q 412 544 438 670 Z" fill="#2ea043" fill-opacity="0.35" stroke="#3fb950" stroke-width="2"/>
+<text x="435" y="528" text-anchor="middle" font-size="10.5" font-weight="700" fill="#7ee787">Target FM (+250 kHz)</text>
+<text x="412" y="688" text-anchor="middle" font-size="10" fill="#7ee787">+250k</text>
+<path d="M 442 670 Q 460 578 478 670 Z" fill="#d29922" fill-opacity="0.30" stroke="#d29922" stroke-width="1.5"/>
+<text x="525" y="566" text-anchor="middle" font-size="10" fill="#e3b341">Adjacent (+/-200k)</text>
+<line x1="170" y1="712" x2="535" y2="712" stroke="#58a6ff" stroke-width="1.5" marker-start="url(#arrow-blue)" marker-end="url(#arrow-blue)"/>
+<text x="352" y="732" text-anchor="middle" font-size="10.5" fill="#79c0ff">20th-Pct Noise Estimator Span (+/-750 kHz, excludes |f|&lt;12k &amp; |f-250k|&lt;125k)</text>
+<text x="115" y="688" text-anchor="middle" font-size="10" fill="#9da7b3">-750k</text>
+<text x="590" y="688" text-anchor="middle" font-size="10" fill="#9da7b3">+750k</text>
+<rect x="695" y="468" width="650" height="298" rx="8" fill="#12161f" stroke="#30363d" stroke-width="1.5" stroke-dasharray="6,4"/>
+<rect x="695" y="468" width="650" height="28" rx="8" fill="#18202c" stroke="#30363d" stroke-width="1.4"/>
+<text x="1020.0" y="486.5" text-anchor="middle" font-size="12" font-weight="700" fill="#f0f6fc">Post-Discriminator WBFM MPX Spectrum (480 kSPS: 0 to 100 kHz)</text>
+<line x1="725" y1="670" x2="1315" y2="670" stroke="#8b949e" stroke-width="1.5"/>
+<rect x="728" y="582" width="90" height="88" fill="#388bfd" fill-opacity="0.30" stroke="#58a6ff" stroke-width="1.6"/>
+<text x="773" y="572" text-anchor="middle" font-size="10.5" font-weight="700" fill="#79c0ff">L+R (0-15k)</text>
+<line x1="842" y1="670" x2="842" y2="546" stroke="#f0883e" stroke-width="2.5"/>
+<text x="842" y="536" text-anchor="middle" font-size="10.5" font-weight="700" fill="#f0883e">19k Pilot (9%)</text>
+<rect x="865" y="592" width="165" height="78" fill="#2ea043" fill-opacity="0.28" stroke="#3fb950" stroke-width="1.6"/>
+<line x1="947" y1="670" x2="947" y2="574" stroke="#7ee787" stroke-width="1.2" stroke-dasharray="3,3"/>
+<text x="947" y="566" text-anchor="middle" font-size="10.5" font-weight="700" fill="#7ee787">L-R DSB-SC (38 kHz +/-15k)</text>
+<rect x="1105" y="618" width="170" height="52" fill="#bc8cff" fill-opacity="0.22" stroke="#bc8cff" stroke-width="1.5" stroke-dasharray="5,3"/>
+<text x="1190" y="608" text-anchor="middle" font-size="10.5" font-weight="700" fill="#d2a8ff">Ultrasonic Quieting Band</text>
+<text x="1190" y="648" text-anchor="middle" font-size="10" fill="#d2a8ff">68..96 kHz (Wave Lock)</text>
+<text x="728" y="688" text-anchor="middle" font-size="10" fill="#9da7b3">0k</text>
+<text x="818" y="688" text-anchor="middle" font-size="10" fill="#9da7b3">15k</text>
+<text x="842" y="688" text-anchor="middle" font-size="10" fill="#9da7b3">19k</text>
+<text x="947" y="688" text-anchor="middle" font-size="10" fill="#9da7b3">38k</text>
+<text x="1030" y="688" text-anchor="middle" font-size="10" fill="#9da7b3">53k</text>
+<text x="1105" y="688" text-anchor="middle" font-size="10" fill="#9da7b3">68k</text>
+<text x="1275" y="688" text-anchor="middle" font-size="10" fill="#9da7b3">96k</text>
+<text x="1020" y="732" text-anchor="middle" font-size="10.5" fill="#9da7b3">Elliptic 8th-order LPF cuts at 15.2 kHz (-59.9 dB @ 19k, -70.0 dB @ 23k) before 10x decimation to 48 kSPS</text>
+</svg>

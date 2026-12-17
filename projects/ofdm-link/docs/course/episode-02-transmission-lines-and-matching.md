@@ -23,9 +23,9 @@ At `2.495 GHz`, wavelength $\lambda_0 = 120\ \text{mm}$ (`~80 mm` inside FR-4/PT
 
 ```mermaid
 flowchart LR
-    GEN["PlutoSky TX\nZ_s = 50 Ohm\nP_avail"] -->|"Forward Wave V+(z)\nZ0 = 50 Ohm Coax (Loss alpha)"| JUNC["Load Junction Z_L\n(Antenna or Pad)"]
-    JUNC -->|"Delivered Power\nP_L = P_fwd * (1 - |Gamma|^2)"| RAD["Radiated / Absorbed"]
-    JUNC -.->|"Reflected Wave V-(z)\nGamma = (Z_L - Z0)/(Z_L + Z0)"| GEN
+    GEN["PlutoSky TX<br/>Z_s = 50 Ohm<br/>P_avail"] -->|"Forward Wave V+(z)<br/>Z0 = 50 Ohm Coax (Loss alpha)"| JUNC["Load Junction Z_L<br/>(Antenna or Pad)"]
+    JUNC -->|"Delivered Power<br/>P_L = P_fwd * (1 - |Gamma|^2)"| RAD["Radiated / Absorbed"]
+    JUNC -.->|"Reflected Wave V-(z)<br/>Gamma = (Z_L - Z0)/(Z_L + Z0)"| GEN
 ```
 
 Think of $Z_0 = 50\ \Omega$ as the "density" of the pipe:

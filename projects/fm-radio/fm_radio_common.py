@@ -10,12 +10,10 @@ import ctypes
 import ctypes.util
 import math
 import os
-import shlex
 import shutil
 import socket
 import struct
 import subprocess
-import tempfile
 import threading
 import time
 import wave
@@ -328,6 +326,7 @@ class FmDemodulator:
         afc_enabled: bool = True,
         lo_offset_hz: float = DEFAULT_LO_OFFSET_HZ,
         squelch_cnr_db: float = 6.0,
+        pl_dc_active: bool = False,
     ):
         if mode not in FM_MODES:
             raise ValueError(f'Unsupported FM mode: {mode}')
@@ -347,15 +346,26 @@ class FmDemodulator:
         self.afc_enabled = bool(afc_enabled)
         self.lo_offset_hz = float(lo_offset_hz)
         self.squelch_cnr_db = float(squelch_cnr_db)
+        self.pl_dc_active = bool(pl_dc_active)
 
         self._phase_lo = 0.0
         self._phase_19k = 0.0
         self._z_prev = 1.0 + 0.0j
         self._cfo_hz_ema = 0.0
         self._afc_offset_hz = 0.0
+        self._dc_ema_rf: complex | None = None
+        self._nco_shift_hz: float | None = None
+        self._nco_table: np.ndarray | None = None
+        self._rf_fft_cache: dict[int, tuple[np.ndarray, float, np.ndarray]] = {}
+        self._u_fft_cache: dict[tuple[int, str], tuple[np.ndarray, float, np.ndarray]] = {}
+        self._cnr_ema_db: float | None = None
+        self._auto_ch_cut = 110_000.0 if (self.stereo_enabled and self.stereo_mode != 'mono') else 100_000.0
+        self._auto_bw_hold = 0
         self._squelch_open = False
+        self._squelch_close_cnt = 0
         self._squelch_gain = 0.0
         self._noise_dbfs_ema: float | None = None
+        self._noise_jump_cnt = 0
         self._stereo_blend = 1.0 if self.stereo_mode == 'stereo' else 0.0
 
         self._init_filters()
@@ -367,13 +377,15 @@ class FmDemodulator:
     def _init_filters(self):
         # Stage 1: 2.4 MHz -> 480 kHz linear-phase FIR anti-aliasing filter (flat passband <= 185 kHz)
         self._taps_decim5 = signal.firwin(75, 215_000.0, fs=self.rf_fs).astype(np.float64)
-        self._zi_decim5 = np.zeros(len(self._taps_decim5) - 1, dtype=np.complex128)
+        self._decim5_tail = np.zeros(len(self._taps_decim5), dtype=np.complex128)
 
         # Selectable IF channel filter at 480 kHz (WBFM) or 48 kHz (NBFM)
         if self.if_bw_hz > 0.0 and self.mode == 'wbfm':
             ch_cut = min(200_000.0, max(35_000.0, 0.5 * self.if_bw_hz))
         else:
-            ch_cut = 110_000.0 if (self.stereo_enabled and self.stereo_mode != 'mono') else 100_000.0
+            default_cut = 110_000.0 if (self.stereo_enabled and self.stereo_mode != 'mono') else 100_000.0
+            self._auto_ch_cut = default_cut
+            ch_cut = default_cut
         self._taps_wbfm_ch = signal.firwin(65, ch_cut, fs=self.if_fs).astype(np.float64)
         self._zi_wbfm_ch = np.zeros(len(self._taps_wbfm_ch) - 1, dtype=np.complex128)
         self._wbfm_enbw_hz = float(np.sum(self._taps_wbfm_ch ** 2) * self.if_fs)
@@ -418,6 +430,7 @@ class FmDemodulator:
         afc_enabled: bool | None = None,
         deemph_s: float | None = None,
         squelch_cnr_db: float | None = None,
+        pl_dc_active: bool | None = None,
     ):
         reinit = False
         if mode is not None and mode != self.mode:
@@ -455,6 +468,10 @@ class FmDemodulator:
             reinit = True
         if squelch_cnr_db is not None:
             self.squelch_cnr_db = float(squelch_cnr_db)
+        if pl_dc_active is not None:
+            self.pl_dc_active = bool(pl_dc_active)
+            if self.pl_dc_active:
+                self._dc_ema_rf = None
         if reinit:
             self._init_filters()
 
@@ -463,11 +480,17 @@ class FmDemodulator:
         n_fft = min(4096, 1 << int(math.floor(math.log2(max(256, len(iq_rf))))))
         if n_fft < 256:
             return 1e-12
+        cached = self._rf_fft_cache.get(n_fft)
+        if cached is None:
+            win = np.hanning(n_fft)
+            win_norm = float(np.sum(win ** 2) * n_fft)
+            freqs = np.fft.fftfreq(n_fft, d=1.0 / float(self.rf_fs))
+            cached = (win, win_norm, freqs)
+            self._rf_fft_cache[n_fft] = cached
+        win, win_norm, freqs = cached
         seg = iq_rf[:n_fft]
-        win = np.hanning(n_fft)
         spec = np.fft.fft(seg * win, n=n_fft)
-        psd_bin = (np.abs(spec) ** 2) / (np.sum(win ** 2) * n_fft)
-        freqs = np.fft.fftfreq(n_fft, d=1.0 / float(self.rf_fs))
+        psd_bin = (np.abs(spec) ** 2) / win_norm
         sig_center = self.lo_offset_hz + self._afc_offset_hz
         # Exclude 0 Hz LO DC spike, target FM carrier, and rolloff beyond +/-750 kHz
         guard = (
@@ -482,30 +505,104 @@ class FmDemodulator:
         q20 = float(np.percentile(psd_bin[guard], 20.0)) / 0.2231435513142097
         noise_pow = q20 * (bw_hz / bin_df)
         n_dbfs = 10.0 * math.log10(max(noise_pow, 1e-20))
-        if self._noise_dbfs_ema is None or (n_dbfs - self._noise_dbfs_ema) > 6.0:
+        if self._noise_dbfs_ema is None:
             self._noise_dbfs_ema = n_dbfs
+            self._noise_jump_cnt = 0
+        elif (n_dbfs - self._noise_dbfs_ema) > 6.0:
+            self._noise_jump_cnt += 1
+            if self._noise_jump_cnt >= 3:
+                self._noise_dbfs_ema = n_dbfs
+                self._noise_jump_cnt = 0
+            else:
+                self._noise_dbfs_ema = 0.65 * self._noise_dbfs_ema + 0.35 * n_dbfs
         else:
+            self._noise_jump_cnt = 0
             self._noise_dbfs_ema = 0.65 * self._noise_dbfs_ema + 0.35 * n_dbfs
         return 10.0 ** (self._noise_dbfs_ema / 10.0)
+
+    def _update_auto_wbfm_if_bw(self, cnr_db: float):
+        """Adapt WBFM IF FIR bandwidth under low C/N with hysteresis when if_bw='auto'."""
+        self._cnr_ema_db = cnr_db if self._cnr_ema_db is None else (0.85 * self._cnr_ema_db + 0.15 * cnr_db)
+        if self.if_bw_hz > 0.0 or self.mode != 'wbfm':
+            return
+        if self._auto_bw_hold > 0:
+            self._auto_bw_hold -= 1
+            return
+        default_cut = 110_000.0 if (self.stereo_enabled and self.stereo_mode != 'mono') else 100_000.0
+        cur = self._auto_ch_cut
+        c = self._cnr_ema_db
+        new_cut = cur
+        if cur > 90_000.0:
+            if c < 12.0:
+                new_cut = 65_000.0
+            elif c < 16.5:
+                new_cut = 85_000.0
+        elif cur > 75_000.0:
+            if c > 19.0:
+                new_cut = default_cut
+            elif c < 12.0:
+                new_cut = 65_000.0
+        else:
+            if c > 19.0:
+                new_cut = default_cut
+            elif c > 14.5:
+                new_cut = 85_000.0
+        if new_cut != cur:
+            self._auto_ch_cut = new_cut
+            self._auto_bw_hold = 15
+            self._taps_wbfm_ch = signal.firwin(65, new_cut, fs=self.if_fs).astype(np.float64)
+            self._wbfm_enbw_hz = float(np.sum(self._taps_wbfm_ch ** 2) * self.if_fs)
+
+    @staticmethod
+    def _blank_clicks(mpx: np.ndarray, thresh: float = 1.38) -> tuple[np.ndarray, int]:
+        """Interpolate transient FM click/discriminator spikes across clean neighbors."""
+        if len(mpx) == 0:
+            return mpx, 0
+        sp = np.abs(mpx) > thresh
+        blanked = int(np.count_nonzero(sp))
+        if blanked == 0:
+            return mpx, 0
+        out = mpx.copy()
+        good = np.flatnonzero(~sp)
+        if len(good) == 0:
+            return np.clip(out, -1.25, 1.25), blanked
+        out[sp] = np.interp(np.flatnonzero(sp), good, out[good])
+        return out, blanked
+
+    def _decim5_stage1(self, x: np.ndarray) -> np.ndarray:
+        """Polyphase Stage-1 decimation by 5 with exact block-boundary history."""
+        n_in = len(x)
+        if n_in == 0:
+            return np.zeros(0, dtype=np.complex128)
+        taps_len = len(self._taps_decim5)
+        buf = np.concatenate((self._decim5_tail, x))
+        self._decim5_tail = buf[-taps_len:].copy()
+        y = signal.upfirdn(self._taps_decim5, buf, up=1, down=IF_STAGE1_DECIM)
+        off = taps_len // IF_STAGE1_DECIM
+        n_out = (n_in + IF_STAGE1_DECIM - 1) // IF_STAGE1_DECIM
+        return y[off : off + n_out]
 
     def _measure_ultrasonic_quieting(self, mpx: np.ndarray, fs_disc: float) -> float:
         """Measure FM ultrasonic noise quieting (dB) above audio/MPX passband."""
         n_fft = min(2048, 1 << int(math.floor(math.log2(max(256, len(mpx))))))
         if n_fft < 256:
             return 0.0
-        seg = mpx[:n_fft]
-        win = np.hanning(n_fft)
-        spec = np.fft.rfft(seg * win, n=n_fft)
-        pwr = (np.abs(spec) ** 2) / (np.sum(win ** 2) * n_fft)
-        freqs = np.fft.rfftfreq(n_fft, d=1.0 / float(fs_disc))
-        if self.mode == 'wbfm':
-            band = (freqs >= 68_000.0) & (freqs <= 96_000.0)
-            ref_pow = 0.08  # Unquieted Rayleigh phase-noise density in 68..96 kHz
-        else:
-            band = (freqs >= 5_000.0) & (freqs <= 8_000.0)
-            ref_pow = 0.10
+        ukey = (n_fft, self.mode)
+        ucached = self._u_fft_cache.get(ukey)
+        if ucached is None:
+            win = np.hanning(n_fft)
+            win_norm = float(np.sum(win ** 2) * n_fft)
+            freqs = np.fft.rfftfreq(n_fft, d=1.0 / float(fs_disc))
+            band = ((freqs >= 68_000.0) & (freqs <= 96_000.0)) if self.mode == 'wbfm' else ((freqs >= 5_000.0) & (freqs <= 8_000.0))
+            ucached = (win, win_norm, band)
+            self._u_fft_cache[ukey] = ucached
+        win, win_norm, band = ucached
         if not np.any(band):
             return 0.0
+        seg = mpx[:n_fft]
+        spec = np.fft.rfft(seg * win, n=n_fft)
+        pwr = (np.abs(spec) ** 2) / win_norm
+        ref_pow = 0.08 if self.mode == 'wbfm' else 0.10
         p_ultra = float(np.sum(pwr[band]))
         return max(0.0, 10.0 * math.log10(ref_pow / max(p_ultra, 1e-12)))
 
@@ -521,21 +618,30 @@ class FmDemodulator:
         if n_rf == 0:
             return np.zeros((0, 2), dtype=np.float32), {}
 
+        # Separate PL dfe_rf hardware DC blocker from host SW bypass DC removal
+        if not self.pl_dc_active:
+            blk_mean = complex(np.mean(x_raw))
+            self._dc_ema_rf = blk_mean if self._dc_ema_rf is None else (0.80 * self._dc_ema_rf + 0.20 * blk_mean)
+            x_clean = x_raw - self._dc_ema_rf
+        else:
+            x_clean = x_raw
+
         enbw = self._wbfm_enbw_hz if self.mode == 'wbfm' else self._nbfm_enbw_hz
-        noise_pow_ch = self._estimate_noise_power_rf(x_raw, enbw)
+        noise_pow_ch = self._estimate_noise_power_rf(x_clean, enbw)
 
         shift_hz = self.lo_offset_hz + (self._afc_offset_hz if self.afc_enabled else 0.0)
         if shift_hz != 0.0:
             dphi = -2.0 * np.pi * shift_hz / float(self.rf_fs)
-            phi = self._phase_lo + dphi * np.arange(1, n_rf + 1, dtype=np.float64)
-            self._phase_lo = float(phi[-1] % (2.0 * np.pi))
-            x = x_raw * np.exp(1j * phi)
+            if self._nco_table is None or len(self._nco_table) != n_rf or self._nco_shift_hz is None or abs(self._nco_shift_hz - shift_hz) > 1e-3:
+                self._nco_shift_hz = shift_hz
+                self._nco_table = np.exp(1j * (dphi * np.arange(1, n_rf + 1, dtype=np.float64)))
+            x = (x_clean * np.exp(1j * self._phase_lo)) * self._nco_table
+            self._phase_lo = float((self._phase_lo + n_rf * dphi) % (2.0 * np.pi))
         else:
-            x = x_raw
+            x = x_clean
 
-        # Stage 1 decimation -> 480 kHz complex IF
-        z_480_all, self._zi_decim5 = signal.lfilter(self._taps_decim5, 1.0, x, zi=self._zi_decim5)
-        z_480 = z_480_all[::IF_STAGE1_DECIM]
+        # Stage 1 polyphase decimation -> 480 kHz complex IF
+        z_480 = self._decim5_stage1(x)
 
         if self.mode == 'wbfm':
             z_ch, self._zi_wbfm_ch = signal.lfilter(self._taps_wbfm_ch, 1.0, z_480, zi=self._zi_wbfm_ch)
@@ -564,6 +670,7 @@ class FmDemodulator:
 
         sig_pow_ch = max(total_pow_ch - noise_pow_ch, 1e-20)
         cnr_db = 10.0 * math.log10(sig_pow_ch / max(noise_pow_ch, 1e-20))
+        self._update_auto_wbfm_if_bw(cnr_db)
         ch_dbfs = 10.0 * math.log10(max(sig_pow_ch if total_pow_ch > 1.25 * noise_pow_ch else total_pow_ch, 1e-20))
         noise_dbfs = 10.0 * math.log10(max(noise_pow_ch, 1e-20))
         est_rf_power_dbm = ch_dbfs - float(rx_gain_db) + float(cal_offset_db)
@@ -572,11 +679,8 @@ class FmDemodulator:
         blanked_spikes = 0
         if self.mode == 'wbfm':
             mpx = (inst_freq_hz - self._cfo_hz_ema) / self.max_dev_hz
-            if self.blanker_enabled and len(mpx) > 0:
-                sp = np.abs(mpx) > 1.30
-                blanked_spikes = int(np.count_nonzero(sp))
-                if blanked_spikes > 0:
-                    mpx = np.clip(mpx, -1.25, 1.25)
+            if self.blanker_enabled:
+                mpx, blanked_spikes = self._blank_clicks(mpx)
 
             m_sum_480, self._zi_sum = signal.sosfilt(self._aud15k_sos, mpx, zi=self._zi_sum)
             m_sum_48 = m_sum_480[::IF_STAGE2_DECIM]
@@ -618,11 +722,8 @@ class FmDemodulator:
             mpx_vis = mpx.astype(np.float32)
         else:
             mpx = (inst_freq_hz - self._cfo_hz_ema) / self.max_dev_hz
-            if self.blanker_enabled and len(mpx) > 0:
-                sp = np.abs(mpx) > 1.30
-                blanked_spikes = int(np.count_nonzero(sp))
-                if blanked_spikes > 0:
-                    mpx = np.clip(mpx, -1.25, 1.25)
+            if self.blanker_enabled:
+                mpx, blanked_spikes = self._blank_clicks(mpx)
 
             aud_48, self._zi_nbfm_aud = signal.sosfilt(self._nbfm_aud_sos, mpx, zi=self._zi_nbfm_aud)
             left_48 = aud_48
@@ -667,16 +768,22 @@ class FmDemodulator:
             residual_cfo = self._cfo_hz_ema
         total_cfo_hz = self._afc_offset_hz + residual_cfo
 
-        # Multi-criteria squelch with 1.5 dB hysteresis (immune to broadband impulsive noise)
+        # Multi-criteria squelch with 1.5 dB hysteresis + 120 ms hang time (immune to brief fades/bursts)
         sq_open_ok = (cnr_db >= self.squelch_cnr_db) and (
             (self.squelch_cnr_db <= -50.0) or (quieting_db >= 2.0) or (env_coherence >= 0.58)
         )
         if self._squelch_open:
             if cnr_db < (self.squelch_cnr_db - 1.5):
-                self._squelch_open = False
+                self._squelch_close_cnt += 1
+                if self._squelch_close_cnt >= 6:
+                    self._squelch_open = False
+                    self._squelch_close_cnt = 0
+            else:
+                self._squelch_close_cnt = 0
         else:
             if sq_open_ok:
                 self._squelch_open = True
+                self._squelch_close_cnt = 0
 
         target_sq = 1.0 if self._squelch_open else 0.0
         n_aud = len(left_48)
@@ -713,6 +820,7 @@ class FmDemodulator:
             'stereo_blend_pct': round(self._stereo_blend * 100.0, 1),
             'blanked_spikes': blanked_spikes,
             'if_bw_hz': enbw,
+            'dc_mode': 'pl_dfe' if self.pl_dc_active else 'host_sw',
             'squelch_open': bool(self._squelch_open),
             'z_if480': z_480.astype(np.complex64),
             'z_ch': z_ch.astype(np.complex64),
@@ -834,6 +942,7 @@ class AudioDspChain:
         self.agc_enabled = bool(agc_enabled)
         self.volume = float(volume)
         self.denoiser = SpectralVoiceDenoiser(audio_fs=self.audio_fs)
+        self._was_squelch_open = True
         self._agc_gain = 1.0
         self.last_agc_db = 0.0
         self._init_eq()
@@ -886,7 +995,10 @@ class AudioDspChain:
         if self.nr_enabled and squelch_open:
             arr = self.denoiser.process(arr, active=True).astype(np.float64)
         else:
+            if self._was_squelch_open and not squelch_open:
+                self.denoiser.reset()
             self.denoiser.last_reduction_db = 0.0
+        self._was_squelch_open = bool(squelch_open)
 
         if self._eq_sos is not None:
             l_out, self._zi_l = signal.sosfilt(self._eq_sos, arr[:, 0], zi=self._zi_l)
@@ -895,8 +1007,8 @@ class AudioDspChain:
 
         if self.agc_enabled and squelch_open:
             rms = max(float(np.sqrt(np.mean(arr * arr))), 1e-4)
-            target_rms = 0.25  # -12 dBFS voice target
-            desired = min(6.3, max(0.5, target_rms / rms))
+            target_rms = 0.18  # -14.9 dBFS voice target with headroom above soft limiter
+            desired = min(6.3, max(0.25, target_rms / rms))
             alpha = 0.25 if desired < self._agc_gain else 0.08
             self._agc_gain = (1.0 - alpha) * self._agc_gain + alpha * desired
         elif not self.agc_enabled:
@@ -904,7 +1016,7 @@ class AudioDspChain:
 
         arr = arr * self._agc_gain * self.volume
         if self.agc_enabled or self.volume != 1.0 or self.profile != 'flat':
-            arr = np.tanh(arr * 0.95) / math.tanh(0.95) * 0.95
+            arr = 0.95 * np.tanh(arr / 0.95)
 
         self.last_agc_db = 20.0 * math.log10(max(self._agc_gain, 1e-6))
         return np.clip(arr, -1.0, 1.0).astype(np.float32), {
@@ -1431,7 +1543,7 @@ class LocalAudioPlayer:
         self.backend = 'none'
         self._muted = False
         self._closed = False
-        self._queue: deque[bytes] = deque(maxlen=12)
+        self._queue: deque[bytes] = deque(maxlen=24)
         self._cond = threading.Condition()
         self._failed_backends: set[str] = set()
         self._proc_started_ts = 0.0
@@ -1461,17 +1573,17 @@ class LocalAudioPlayer:
     def _start_player(self):
         self._last_start_ts = time.monotonic()
         cmds = []
-        if shutil.which('pw-play'):
-            cmds.append(('pw-play', [
-                'pw-play', '--raw', '--format=s16',
-                f'--rate={self.sample_rate}', f'--channels={self.channels}',
-                '--latency=60ms', '-',
-            ]))
         if shutil.which('paplay'):
             cmds.append(('paplay', [
                 'paplay', '--raw', '--format=s16le',
                 f'--rate={self.sample_rate}', f'--channels={self.channels}',
-                '--latency-msec=60',
+                '--latency-msec=120',
+            ]))
+        if shutil.which('pw-play'):
+            cmds.append(('pw-play', [
+                'pw-play', '--raw', '--format=s16',
+                f'--rate={self.sample_rate}', f'--channels={self.channels}',
+                '--latency=40ms', '-',
             ]))
         if shutil.which('aplay'):
             cmds.append(('aplay', [
@@ -1479,7 +1591,7 @@ class LocalAudioPlayer:
                 '-r', str(self.sample_rate), '-c', str(self.channels), '-',
             ]))
 
-        probe_pcm = b'\x00' * (int(self.sample_rate * 0.01) * self.channels * 2)
+        probe_pcm = b'\x00' * (int(self.sample_rate * 0.06) * self.channels * 2)
         for name, cmd in cmds:
             if name in self._failed_backends:
                 continue
@@ -1509,13 +1621,31 @@ class LocalAudioPlayer:
         self.backend = 'none'
 
     def _writer_loop(self):
+        primed = False
         while True:
             with self._cond:
                 while not self._queue and not self._closed:
+                    primed = False
                     self._cond.wait(timeout=0.25)
                 if self._closed:
                     break
-                pcm = self._queue.popleft()
+                if not primed:
+                    # Wait briefly (up to 120 ms) to accumulate 6 blocks and burst-prime sink ring
+                    deadline = time.monotonic() + 0.12
+                    while len(self._queue) < 6 and not self._closed:
+                        rem = deadline - time.monotonic()
+                        if rem <= 0.0:
+                            break
+                        self._cond.wait(timeout=rem)
+                    if self._closed:
+                        break
+                    primed = True
+                    if not self._queue:
+                        continue
+                    pcm = b''.join(self._queue)
+                    self._queue.clear()
+                else:
+                    pcm = self._queue.popleft()
 
             proc = self.proc
             if proc is None or proc.poll() is not None:
@@ -1812,43 +1942,110 @@ def _enable_iq0(lib, dev, is_output: bool):
     lib.iio_channel_enable(ch_q)
 
 
-def ensure_pl_bypass(uri_or_ip: str, user: str = 'root', password: str = 'analog') -> bool:
-    """Optionally force custom fpga-platform OFDM slot into raw I/Q bypass over SSH (`0x43C00000`)."""
+def _run_board_ssh(
+    uri_or_ip: str,
+    cmd: str,
+    user: str = 'root',
+    password: str | None = None,
+    timeout_s: float = 6.0,
+) -> subprocess.CompletedProcess | None:
+    """Execute one bounded SSH shell command on a PlutoSky board via SSH_ASKPASS."""
     ip = uri_or_ip[3:] if uri_or_ip.startswith('ip:') else uri_or_ip
-    if ':' in ip:
+    if not ip or ':' in ip:
+        return None
+    helper = Path(__file__).resolve().parents[1] / 'fpga-platform' / 'scripts' / 'board-ssh.sh'
+    env = dict(os.environ, BOARD_IP=ip, BOARD_USER=user, FPGA_SSH_TIMEOUT='4')
+    if password is not None:
+        env['BOARD_PASS'] = password
+    return subprocess.run(
+        ['bash', str(helper), cmd], env=env, capture_output=True, text=True, timeout=timeout_s,
+    )
+
+
+
+def fetch_board_dmesg(
+    uri_or_ip: str,
+    lines: int = 80,
+    user: str = 'root',
+    password: str | None = None,
+) -> list[str]:
+    """Fetch recent Linux kernel dmesg lines and PL slot CSR snapshot from PlutoSky."""
+    n = max(10, min(300, int(lines)))
+    cmd = (
+        f'dmesg | tail -n {n}; '
+        'mag=$(devmem 0x43C00000 2>/dev/null || echo N/A); '
+        'if [ "$mag" != "N/A" ]; then '
+        'ctrl=$(devmem 0x43C0000C 2>/dev/null || echo 0); '
+        'clip=$(devmem 0x43C00024 2>/dev/null || echo 0); '
+        'dc=$(devmem 0x43C00030 2>/dev/null || echo 0); '
+        'echo "[PL] MAGIC=$mag CTRL=$ctrl RX_CLIP=$clip RX_DC_EST=$dc"; '
+        'fi'
+    )
+    res = _run_board_ssh(uri_or_ip, cmd, user=user, password=password, timeout_s=6.0)
+    if res is None:
+        return ['[dmesg] Target is not an ip:<host> hardware URI (offline simulator active).']
+    if res.returncode != 0:
+        err = (res.stderr or res.stdout or '').strip()
+        return [f'[dmesg] SSH error (rc={res.returncode}): {err}']
+    out = [ln for ln in res.stdout.splitlines() if ln.strip()]
+    return out or ['[dmesg] (empty output)']
+
+
+def configure_pl_slot(
+    uri_or_ip: str,
+    mode: str = 'bypass',
+    dc_shift: int = 6,
+    user: str = 'root',
+    password: str | None = None,
+) -> bool:
+    """Configure custom fpga-platform user_slot_0 over SSH (`0x43C00000`).
+
+    Modes:
+      - `bypass`: Reset CTRL=0x00000083 (bit-exact RX/TX bypass), OFDM_CTRL=0x01, OFDM_TX_CTRL=0x00.
+      - `dc_blocker`: Enable dfe_rf RX 1st-order DC blocker (RX_BYPASS=0, TX_BYPASS=1, RX_DC_EN=1,
+        RX_DC_SHIFT=clamp(dc_shift, 4..14); e.g. shift=6 -> CTRL=0x00000066). Raises RuntimeError
+        if user_slot_0 (MAGIC 0x44464531) is not loaded on the target.
+    """
+    ip = uri_or_ip[3:] if uri_or_ip.startswith('ip:') else uri_or_ip
+    if not ip or ':' in ip:
         return False
-    tmp_dir = tempfile.mkdtemp(prefix='fm_ssh_')
-    ask_path = os.path.join(tmp_dir, 'ask.sh')
-    try:
-        with open(ask_path, 'w') as fh:
-            fh.write(f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(password)}\n")
-        os.chmod(ask_path, 0o700)
-        env = os.environ.copy()
-        env['SSH_ASKPASS'] = ask_path
-        env['SSH_ASKPASS_REQUIRE'] = 'force'
+    mode_norm = str(mode).strip().lower()
+    if mode_norm not in ('bypass', 'dc_blocker'):
+        raise ValueError(f'Unsupported PL slot mode: {mode}')
+    shift = max(4, min(14, int(dc_shift)))
+    ctrl_dc = (shift << 4) | 0x06
+    if mode_norm == 'dc_blocker':
+        cmd = (
+            'mag=$(devmem 0x43C00000 2>/dev/null || echo ERR); '
+            'if [ "$mag" != "0x44464531" ]; then echo "NO_DFE_SLOT:$mag" >&2; exit 42; fi; '
+            f'devmem 0x43C0000C 32 0x{ctrl_dc:08X}; '
+            'devmem 0x43C00018 32 0x00000001'
+        )
+    else:
         cmd = (
             'mag=$(devmem 0x43C00000 2>/dev/null || echo 0); '
-            'case "$mag" in 0x*) '
+            'case "$mag" in 0x44464531) '
             'devmem 0x43C0000C 32 0x00000083; '
-            'devmem 0x43C00050 32 0x00000001; '
+            'devmem 0x43C00050 32 0x00000001 2>/dev/null || true; '
             'devmem 0x43C00090 32 0x00000000 2>/dev/null || true;; '
-            'esac'
+            '*) exit 42;; esac'
         )
-        subprocess.run(
-            [
-                'ssh', '-o', 'StrictHostKeyChecking=accept-new',
-                '-o', f'UserKnownHostsFile={os.path.join(tmp_dir, "known_hosts")}',
-                '-o', 'ConnectTimeout=4', '-o', 'LogLevel=ERROR',
-                f'{user}@{ip}', cmd,
-            ],
-            env=env,
-            capture_output=True,
-            timeout=6.0,
-            check=True,
-        )
-        return True
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+    res = _run_board_ssh(uri_or_ip, cmd, user=user, password=password, timeout_s=6.0)
+    if res is None:
+        return False
+    if res.returncode != 0:
+        err_msg = (res.stderr or res.stdout or '').strip()
+        if res.returncode == 42:
+            raise RuntimeError(
+                f'--pl-dc-blocker requires dfe_rf bitstream loaded on {ip} ({err_msg})'
+            )
+        raise RuntimeError(f'SSH PL setup on {ip} failed (rc={res.returncode}): {err_msg}')
+    return True
+
+
+def ensure_pl_bypass(uri_or_ip: str, user: str = 'root', password: str | None = None) -> bool:
+    """Force custom fpga-platform user_slot_0 into raw I/Q bypass over SSH (`0x43C00000`)."""
+    return configure_pl_slot(uri_or_ip, mode='bypass', user=user, password=password)
 
 
 class PlutoFmRxDevice:
@@ -1902,7 +2099,7 @@ class PlutoFmRxDevice:
             if not rx_dev:
                 raise RuntimeError('cf-ad9361-lpc device not found')
             _enable_iq0(lib, rx_dev, is_output=False)
-            lib.iio_device_set_kernel_buffers_count(rx_dev, 4)
+            lib.iio_device_set_kernel_buffers_count(rx_dev, 8)
             self.rx_buf = lib.iio_device_create_buffer(rx_dev, self.buf_samples, False)
             if not self.rx_buf:
                 raise RuntimeError(f'Failed to create RX IIO buffer ({self.buf_samples} samples)')
@@ -1969,9 +2166,12 @@ class PlutoFmRxDevice:
                 return np.zeros(0, dtype=np.complex64)
             raise RuntimeError(f'iio_buffer_refill failed (rc={n_bytes})')
         ptr = lib.iio_buffer_start(self.rx_buf)
-        raw = ctypes.string_at(ptr, int(n_bytes))
-        iq_i16 = np.frombuffer(raw, dtype='<i2').reshape(-1, 2)
-        return (iq_i16[:, 0].astype(np.float32) + 1j * iq_i16[:, 1].astype(np.float32)) / 2048.0
+        n_samp = int(n_bytes) // 4
+        if not ptr or n_samp <= 0:
+            return np.zeros(0, dtype=np.complex64)
+        arr_t = (ctypes.c_int16 * (n_samp * 2)).from_address(int(ptr))
+        iq_i16 = np.ctypeslib.as_array(arr_t).reshape(n_samp, 2)
+        return (iq_i16[:, 0].astype(np.float32) + 1j * iq_i16[:, 1].astype(np.float32)) * (1.0 / 2048.0)
 
     def close(self):
         self.cancel()

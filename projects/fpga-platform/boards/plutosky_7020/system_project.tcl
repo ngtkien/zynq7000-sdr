@@ -19,7 +19,12 @@ fpga_platform_clear_board_part
 set _fpga_proj_files [list \
   "system_top.v" \
   "system_constr.xdc" \
+  "system_constr_impl.xdc" \
   "$ad_hdl_dir/library/common/ad_iobuf.v"]
+
+if {[info exists ::env(FPGA_PLATFORM_DIR)]} {
+  lappend _fpga_proj_files "$::env(FPGA_PLATFORM_DIR)/boards/common/adi_methodology_waivers.xdc"
+}
 
 if {[info exists ::env(FPGA_PLATFORM_PROFILE)] && $::env(FPGA_PLATFORM_PROFILE) eq "dfe_rf"} {
   lappend _fpga_proj_files "$::env(FPGA_PLATFORM_DIR)/rtl/user_slot/user_slot_cdc.xdc"
@@ -29,10 +34,22 @@ if {[info exists ::env(FPGA_PLATFORM_PROFILE)] && $::env(FPGA_PLATFORM_PROFILE) 
 
 adi_project_files plutosky_7020 $_fpga_proj_files
 
+# OOC blackbox constraints (user_slot_0 CDC, axi_ad9361 false_path, and
+# adi_fir_filter_constr.xdc) emit pre-link Vivado 12-180 / Project 1-498
+# warnings during synth_1; keep them for implementation and post-synth open_run.
+foreach _xdc_pat {*system_constr_impl.xdc *adi_fir_filter_constr.xdc *user_slot_cdc.xdc *ofdm_phy_cdc.xdc *ofdm_trx_siso_cdc.xdc *ofdm_mimo_cdc.xdc} {
+  set _xdc_f [get_files -quiet $_xdc_pat]
+  if {$_xdc_f ne ""} {
+    set_property USED_IN_SYNTHESIS false $_xdc_f
+  }
+}
+
 fpga_platform_impl_tune
 
 if {[info exists ::env(FPGA_PLATFORM_PROJECT_ONLY)] && $::env(FPGA_PLATFORM_PROJECT_ONLY) ne ""} {
   puts "INFO: FPGA_PLATFORM_PROJECT_ONLY — project on disk, skipping synth/implementation."
+} elseif {[info exists ::env(FPGA_PLATFORM_SYNTH_ONLY)] && $::env(FPGA_PLATFORM_SYNTH_ONLY) ne ""} {
+  fpga_platform_synth_only plutosky_7020
 } else {
   adi_project_run plutosky_7020
   fpga_platform_signoff_reports

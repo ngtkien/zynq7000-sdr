@@ -39,10 +39,88 @@ proc fpga_platform_signoff_reports {} {
   } else {
     puts "INFO: wrote ${outdir}/fpga_platform_bus_skew.rpt"
   }
-  if {[catch {report_cdc -file ${outdir}/fpga_platform_cdc.rpt}]} {
+  if {[catch {report_cdc -details -file ${outdir}/fpga_platform_cdc.rpt}]} {
     puts "WARNING: report_cdc failed (see Vivado log)"
   } else {
     puts "INFO: wrote ${outdir}/fpga_platform_cdc.rpt"
+  }
+}
+
+# Synthesis-only run + constraint/CDC/timing audit reports (no impl_1/bitstream).
+proc fpga_platform_synth_only {project_name} {
+  global ADI_USE_OOC_SYNTHESIS
+  global ADI_MAX_OOC_JOBS
+
+  if {[info exists ::env(ADI_MAX_THREADS)] && $::env(ADI_MAX_THREADS) ne ""} {
+    set_param general.maxThreads ${::env(ADI_MAX_THREADS)}
+    puts "INFO: maxThreads set to ${::env(ADI_MAX_THREADS)}"
+  }
+
+  set jobs 1
+  if {[info exists ::env(ADI_MAX_OOC_JOBS)] && $::env(ADI_MAX_OOC_JOBS) ne ""} {
+    set jobs $::env(ADI_MAX_OOC_JOBS)
+  } elseif {[info exists ADI_MAX_OOC_JOBS] && $ADI_MAX_OOC_JOBS ne ""} {
+    set jobs $ADI_MAX_OOC_JOBS
+  }
+
+  set use_ooc 1
+  if {[info exists ADI_USE_OOC_SYNTHESIS]} {
+    set use_ooc $ADI_USE_OOC_SYNTHESIS
+  }
+
+  set synth_runs [list synth_1]
+  if {$use_ooc == 1} {
+    set ooc_runs [get_runs -quiet system_*_synth_1]
+    if {[llength $ooc_runs] > 0} {
+      set synth_runs [concat $ooc_runs [list synth_1]]
+    }
+  }
+
+  launch_runs -jobs $jobs {*}$synth_runs
+  wait_on_run synth_1
+
+  set run_obj [get_runs synth_1]
+  set prog [get_property PROGRESS $run_obj]
+  set status [get_property STATUS $run_obj]
+  puts "INFO: synth_1 finished: project=$project_name progress=$prog status='$status'"
+  if {$prog ne "100%" || [string match "*ERROR*" $status]} {
+    error "ERROR: synth_1 failed for $project_name (progress=$prog, status='$status')"
+  }
+
+  open_run synth_1
+  set outdir [pwd]
+
+  report_timing_summary -delay_type min_max -report_unconstrained -check_timing_verbose -max_paths 20 -input_pins -file ${outdir}/timing_synth.log
+  puts "INFO: wrote ${outdir}/timing_synth.log"
+
+  if {[catch {report_clocks -file ${outdir}/fpga_platform_synth_clocks.rpt} err]} {
+    puts "WARNING: report_clocks failed: $err"
+  } else {
+    puts "INFO: wrote ${outdir}/fpga_platform_synth_clocks.rpt"
+  }
+
+  if {[catch {report_exceptions -file ${outdir}/fpga_platform_synth_exceptions.rpt} err]} {
+    puts "WARNING: report_exceptions failed: $err"
+  } else {
+    puts "INFO: wrote ${outdir}/fpga_platform_synth_exceptions.rpt"
+  }
+
+  if {[catch {report_bus_skew -warn_on_violation -file ${outdir}/fpga_platform_synth_bus_skew.rpt} err]} {
+    puts "WARNING: report_bus_skew failed: $err"
+  } else {
+    puts "INFO: wrote ${outdir}/fpga_platform_synth_bus_skew.rpt"
+  }
+
+  if {[catch {report_cdc -details -file ${outdir}/fpga_platform_synth_cdc.rpt} err]} {
+    puts "WARNING: report_cdc failed: $err"
+  } else {
+    puts "INFO: wrote ${outdir}/fpga_platform_synth_cdc.rpt"
+  }
+
+  if {[catch {report_methodology -file ${outdir}/fpga_platform_synth_methodology.rpt} err]} {
+    puts "WARNING: report_methodology failed: $err"
+  } else {
+    puts "INFO: wrote ${outdir}/fpga_platform_synth_methodology.rpt"
   }
 }
 

@@ -14,7 +14,8 @@ set_msg_config -id {Common 17-55} -new_severity INFO
 set_msg_config -id {BD 5-230} -new_severity INFO
 
 # Upstream pluto BD uses pin-level PS7 GPIO/SPI overrides (not full interface hookup).
-# Same pattern as stock ADI pluto; BD 41-1306 is already WARNING in adi_xilinx_msg.tcl.
+# Clear the earlier WARNING rule from adi_xilinx_msg.tcl first so INFO takes precedence.
+catch {reset_msg_config -quiet -id {BD 41-1306} -default_severity}
 set_msg_config -id {BD 41-1306} -new_severity INFO
 
 # Transient during BD build when user IP repo is still packaging (build-libs.sh).

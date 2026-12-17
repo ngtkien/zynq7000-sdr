@@ -34,10 +34,10 @@ Both arms now push charge up and down **in the same direction**, so their electr
 
 ```mermaid
 flowchart LR
-    Z_IN["Feedpoint Z_A = R_r + R_L + jX_A"] -->|"Efficiency eta = R_r/(R_r+R_L)"| RAD["Radiated Pattern D(theta,phi)\nHPBW Az x El"]
-    RAD -->|"Gain G = eta * D\nRealized G = (1-|Gamma|^2)*G"| EFF["Capture Aperture\nA_e = (lambda^2 / 4pi) * G"]
-    EFF -->|"Fixed G (e.g. 2.15 dBi dipole)"| LO["Lower f Wins! (A_e ~ 1/f^2)\n915 MHz beats 2.495 GHz by +8.7 dB"]
-    EFF -->|"Fixed Dish Size D (A_phys constant)"| HI["Higher f Wins! (G ~ D^2 * f^2)\nBut beamwidth ~ 70*lam/D shrinks"]
+    Z_IN["Feedpoint Z_A = R_r + R_L + jX_A"] -->|"Efficiency eta = R_r/(R_r+R_L)"| RAD["Radiated Pattern D(theta,phi)<br/>HPBW Az x El"]
+    RAD -->|"Gain G = eta * D<br/>Realized G = (1-|Gamma|^2)*G"| EFF["Capture Aperture<br/>A_e = (lambda^2 / 4pi) * G"]
+    EFF -->|"Fixed G (e.g. 2.15 dBi dipole)"| LO["Lower f Wins! (A_e ~ 1/f^2)<br/>915 MHz beats 2.495 GHz by +8.7 dB"]
+    EFF -->|"Fixed Dish Size D (A_phys constant)"| HI["Higher f Wins! (G ~ D^2 * f^2)<br/>But beamwidth ~ 70*lam/D shrinks"]
 ```
 
 ![Figure 3.1 — Antenna Patterns, Far-Field Zones, and the Effective Aperture Frequency Tradeoff](assets/ep03_antenna_patterns_zones_aperture.svg)

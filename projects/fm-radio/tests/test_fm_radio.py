@@ -109,8 +109,14 @@ class TestFmRadioDspAndMeasurement(unittest.TestCase):
         m = sinad.measure(1000.0)
         self.assertGreater(m['sinad_db'], 32.0)
 
-        # Feed noise well below squelch threshold and verify audio mutes
+        # Feed 2 brief noise blocks (< 120 ms hang time): squelch must hold open to avoid cutting Stage S4 audio
         rng = np.random.default_rng(7)
+        for _ in range(2):
+            noise_iq = (1e-4 * (rng.standard_normal(48_000) + 1j * rng.standard_normal(48_000))).astype(np.complex64)
+            _, dip_meta = demod.demodulate_block(noise_iq, rx_gain_db=55.0)
+        self.assertTrue(dip_meta['squelch_open'])
+
+        # Sustained noise (>= 120 ms) mutes audio cleanly
         muted_aud = None
         last_meta = {}
         for _ in range(8):
@@ -495,6 +501,129 @@ class TestFmRadioDspAndMeasurement(unittest.TestCase):
             self.assertIn('MUTED', player.status_label())
         finally:
             player.close()
+
+    def test_pl_dc_blocker_enables_and_restores_bypass(self):
+        from unittest import mock
+        if str(FM_DIR / 'RX') not in sys.path:
+            sys.path.insert(0, str(FM_DIR / 'RX'))
+        import fm_rx
+
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            env = kwargs['env']
+            self.assertEqual(Path(argv[-2]).name, 'board-ssh.sh')
+            calls.append((f"{env['BOARD_USER']}@{env['BOARD_IP']}", argv[-1]))
+            return subprocess.CompletedProcess(argv, 0, stdout='', stderr='')
+
+        with mock.patch.object(fmc.subprocess, 'run', side_effect=fake_run):
+            ok = fmc.configure_pl_slot('ip:192.168.5.201', mode='dc_blocker', dc_shift=6)
+            self.assertTrue(ok)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][0], 'root@192.168.5.201')
+            self.assertIn('0x44464531', calls[0][1])
+            self.assertIn('0x00000066', calls[0][1])
+
+        calls.clear()
+        with mock.patch.object(fmc.subprocess, 'run', side_effect=fake_run), \
+             mock.patch.object(fmc, 'PlutoFmRxDevice') as mock_dev:
+            mock_dev.return_value.close = mock.MagicMock()
+            args = fm_rx.build_parser().parse_args([
+                '--rx-uri', 'ip:192.168.5.201',
+                '--freq', '95.6e6',
+                '--rx-gain', '55',
+                '--pl-dc-blocker',
+                '--no-local-audio',
+                '--headless',
+            ])
+            fm_rx._resolve_dsp_defaults(args)
+            eng = fm_rx.FmRxEngine(args)
+            self.assertIn('0x00000066', calls[0][1])
+            eng.close()
+            self.assertEqual(len(calls), 2)
+            self.assertIn('0x00000083', calls[1][1])
+
+    def test_bypass_vs_dfe_dc_separation_and_auto_if_bw(self):
+        # 1. Separate DC path: bypass (pl_dc_active=False) tracks & subtracts complex LO DC on host,
+        # while pl_dfe (pl_dc_active=True) trusts FPGA dfe_dc_blocker and skips redundant host subtraction.
+        mod = fmc.FmModulator(mode='wbfm', stereo=False, deemph_s=50e-6)
+        chan = fmc.SimulatedFmChannel(target_dbm=-80.0, rx_gain_db=50.0, dc_offset_dbfs=-25.0, seed=31)
+        d_bypass = fmc.FmDemodulator(mode='wbfm', stereo_enabled=False, pl_dc_active=False, squelch_cnr_db=-100.0)
+        d_dfe = fmc.FmDemodulator(mode='wbfm', stereo_enabled=False, pl_dc_active=True, squelch_cnr_db=-100.0)
+        sinad = fmc.AudioSinadAnalyzer()
+        t_idx = np.arange(960, dtype=np.float64)
+        for blk in range(18):
+            t = (blk * 960 + t_idx) / float(fmc.AUDIO_SAMPLE_RATE)
+            tone = np.sin(2.0 * np.pi * 1000.0 * t).astype(np.float32)
+            iq_tx, _ = mod.modulate_block(np.column_stack([tone, tone]), dev_scale=0.30)
+            iq_rx = chan.apply(iq_tx)
+            aud_b, meta_b = d_bypass.demodulate_block(iq_rx, rx_gain_db=50.0)
+            _, meta_d = d_dfe.demodulate_block(iq_rx, rx_gain_db=50.0)
+            if blk >= 5:
+                sinad.push(aud_b)
+        self.assertEqual(meta_b['dc_mode'], 'host_sw')
+        self.assertEqual(meta_d['dc_mode'], 'pl_dfe')
+        self.assertIsNotNone(d_bypass._dc_ema_rf)
+        self.assertGreater(abs(d_bypass._dc_ema_rf), 0.02)
+        self.assertIsNone(d_dfe._dc_ema_rf)
+        self.assertGreater(sinad.measure(1000.0)['sinad_db'], 40.0)
+
+        # 2. Adaptive WBFM auto-IF BW narrows cleanly below 12 dB C/N and widens back above 19 dB C/N
+        chan_weak = fmc.SimulatedFmChannel(target_dbm=-108.0, rx_gain_db=50.0, seed=41)
+        chan_strong = fmc.SimulatedFmChannel(target_dbm=-80.0, rx_gain_db=50.0, seed=42)
+        d_auto = fmc.FmDemodulator(mode='wbfm', if_bw_hz=0.0, stereo_enabled=True, squelch_cnr_db=-100.0)
+        enbw_start = d_auto._wbfm_enbw_hz
+        zero_tone = np.zeros((960, 2), dtype=np.float32)
+        for _ in range(18):
+            iq_tx, _ = mod.modulate_block(zero_tone)
+            d_auto.demodulate_block(chan_weak.apply(iq_tx), rx_gain_db=50.0)
+        enbw_weak = d_auto._wbfm_enbw_hz
+        self.assertLess(enbw_weak, enbw_start * 0.75)
+
+        for _ in range(25):
+            iq_tx, _ = mod.modulate_block(zero_tone)
+            d_auto.demodulate_block(chan_strong.apply(iq_tx), rx_gain_db=50.0)
+        enbw_strong = d_auto._wbfm_enbw_hz
+        self.assertAlmostEqual(enbw_strong, enbw_start, delta=100.0)
+
+    def test_gui_log_console_and_board_dmesg_helper(self):
+        from unittest import mock
+        if str(FM_DIR / 'RX') not in sys.path:
+            sys.path.insert(0, str(FM_DIR / 'RX'))
+        import fm_rx
+
+        with mock.patch.object(
+            fmc.subprocess,
+            'run',
+            return_value=subprocess.CompletedProcess(['ssh'], 0, stdout='[    0.00] Booting Linux\n[PL] MAGIC=0x44464531 CTRL=0x00000066\n', stderr=''),
+        ):
+            lines = fmc.fetch_board_dmesg('ip:192.168.5.201', lines=40)
+            self.assertEqual(len(lines), 2)
+            self.assertIn('0x44464531', lines[1])
+
+        args = fm_rx.build_parser().parse_args([
+            '--simulate-dbm', '-80.0',
+            '--log-level', 'TRACE',
+            '--headless',
+            '--no-local-audio',
+        ])
+        fm_rx._resolve_dsp_defaults(args)
+        eng = fm_rx.FmRxEngine(args)
+        try:
+            init_logs = eng.drain_logs()
+            self.assertTrue(any('[INFO] [INIT]' in ln for ln in init_logs))
+            for _ in range(10):
+                eng.step_once()
+            trace_logs = eng.drain_logs()
+            self.assertTrue(any('[TRACE] [PIPE]' in ln for ln in trace_logs))
+            eng.set_log_level('WARN')
+            eng.log_event('TEST', 'suppressed trace', level='TRACE')
+            eng.log_event('TEST', 'visible warn', level='WARN')
+            recs = eng.drain_log_records()
+            self.assertFalse(any('suppressed trace' in ln for (_, ln) in recs))
+            self.assertTrue(any('visible warn' in ln for (_, ln) in recs))
+        finally:
+            eng.close()
 
 
 if __name__ == '__main__':

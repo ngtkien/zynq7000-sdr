@@ -24,10 +24,10 @@ Now shake those electrons back and forth `2.495 billion times per second` (`2.49
 
 ```mermaid
 flowchart LR
-    AC["Time-Varying Current J_s(t)\n2.495 GHz AC on Antenna"] -->|"Ampere-Maxwell Law:\ndE/dt creates curling H"| H["Magnetic Field H(t)"]
-    H -->|"Faraday's Law:\n-dB/dt creates curling E"| E["Electric Field E(t)"]
-    E -->|"Displacement Current j*w*eps*E\nin Air/Vacuum (sigma = 0)"| H2["Next Magnetic Loop H(t)"]
-    H2 -->|"Self-sustaining TEM Wave\nPropagates at c (~3e8 m/s)"| SPACE["Far-Field Energy Escapes\nImpedance eta0 = 377 Ohm"]
+    AC["Time-Varying Current J_s(t)<br/>2.495 GHz AC on Antenna"] -->|"Ampere-Maxwell Law:<br/>dE/dt creates curling H"| H["Magnetic Field H(t)"]
+    H -->|"Faraday's Law:<br/>-dB/dt creates curling E"| E["Electric Field E(t)"]
+    E -->|"Displacement Current j*w*eps*E<br/>in Air/Vacuum (sigma = 0)"| H2["Next Magnetic Loop H(t)"]
+    H2 -->|"Self-sustaining TEM Wave<br/>Propagates at c (~3e8 m/s)"| SPACE["Far-Field Energy Escapes<br/>Impedance eta0 = 377 Ohm"]
 ```
 
 Why doesn't the field need copper wire in the air? Because Maxwell added **displacement current** ($\partial \mathbf{D}/\partial t = j\omega\varepsilon \mathbf{E}$) to Ampère's Law: even in pure vacuum ($\sigma = 0$, zero electrons), a changing electric field creates a curling magnetic field, which by Faraday's Law creates a new changing electric field right ahead of it. They leapfrog outward at speed $c$.

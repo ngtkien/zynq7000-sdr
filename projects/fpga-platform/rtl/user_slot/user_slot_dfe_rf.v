@@ -8,7 +8,7 @@
 module user_slot_dfe_rf (
   // AXI4-Lite slave (sys_cpu_clk = 100 MHz)
   (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 s_axi_aclk CLK" *)
-  (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axi, ASSOCIATED_RESET s_axi_aresetn" *)
+  (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axi, ASSOCIATED_RESET s_axi_aresetn, FREQ_HZ 100000000" *)
   input  wire        s_axi_aclk,
   (* X_INTERFACE_INFO = "xilinx.com:signal:reset:1.0 s_axi_aresetn RST" *)
   (* X_INTERFACE_PARAMETER = "POLARITY ACTIVE_LOW" *)
@@ -50,39 +50,37 @@ module user_slot_dfe_rf (
   (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 s_axi RREADY" *)
   input  wire        s_axi_rready,
 
-  // AD9361 datapath clock and reset
-  (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 l_clk CLK" *)
-  (* X_INTERFACE_PARAMETER = "ASSOCIATED_RESET l_rst" *)
+  // AD9361 datapath clock and reset (plain wires — avoid bogus IP Integrator bus inference)
+  (* X_INTERFACE_IGNORE = "true" *)
   input  wire        l_clk,
-  (* X_INTERFACE_INFO = "xilinx.com:signal:reset:1.0 l_rst RST" *)
-  (* X_INTERFACE_PARAMETER = "POLARITY ACTIVE_HIGH" *)
+  (* X_INTERFACE_IGNORE = "true" *)
   input  wire        l_rst,
 
   // RX channel-0 splice (axi_ad9361 -> user_slot_0 -> rx_fir_decimator)
-  input  wire        rx_in_valid_i0,
-  input  wire        rx_in_enable_i0,
-  input  wire [15:0] rx_in_data_i0,
-  input  wire        rx_in_valid_q0,
-  input  wire        rx_in_enable_q0,
-  input  wire [15:0] rx_in_data_q0,
+  (* X_INTERFACE_IGNORE = "true" *) input  wire        rx_in_valid_i0,
+  (* X_INTERFACE_IGNORE = "true" *) input  wire        rx_in_enable_i0,
+  (* X_INTERFACE_IGNORE = "true" *) input  wire [15:0] rx_in_data_i0,
+  (* X_INTERFACE_IGNORE = "true" *) input  wire        rx_in_valid_q0,
+  (* X_INTERFACE_IGNORE = "true" *) input  wire        rx_in_enable_q0,
+  (* X_INTERFACE_IGNORE = "true" *) input  wire [15:0] rx_in_data_q0,
 
-  output reg         rx_out_valid_i0,
-  output reg         rx_out_enable_i0,
-  output reg  [15:0] rx_out_data_i0,
-  output reg         rx_out_valid_q0,
-  output reg         rx_out_enable_q0,
-  output reg  [15:0] rx_out_data_q0,
+  (* X_INTERFACE_IGNORE = "true" *) output reg         rx_out_valid_i0,
+  (* X_INTERFACE_IGNORE = "true" *) output reg         rx_out_enable_i0,
+  (* X_INTERFACE_IGNORE = "true" *) output reg  [15:0] rx_out_data_i0,
+  (* X_INTERFACE_IGNORE = "true" *) output reg         rx_out_valid_q0,
+  (* X_INTERFACE_IGNORE = "true" *) output reg         rx_out_enable_q0,
+  (* X_INTERFACE_IGNORE = "true" *) output reg  [15:0] rx_out_data_q0,
 
   // TX channel-0 splice (tx_fir_interpolator -> user_slot_0 -> axi_ad9361)
-  input  wire        tx_valid_i0,
-  input  wire        tx_enable_i0,
-  input  wire [15:0] tx_in_data_i0,
-  input  wire        tx_valid_q0,
-  input  wire        tx_enable_q0,
-  input  wire [15:0] tx_in_data_q0,
+  (* X_INTERFACE_IGNORE = "true" *) input  wire        tx_valid_i0,
+  (* X_INTERFACE_IGNORE = "true" *) input  wire        tx_enable_i0,
+  (* X_INTERFACE_IGNORE = "true" *) input  wire [15:0] tx_in_data_i0,
+  (* X_INTERFACE_IGNORE = "true" *) input  wire        tx_valid_q0,
+  (* X_INTERFACE_IGNORE = "true" *) input  wire        tx_enable_q0,
+  (* X_INTERFACE_IGNORE = "true" *) input  wire [15:0] tx_in_data_q0,
 
-  output reg  [15:0] tx_out_data_i0,
-  output reg  [15:0] tx_out_data_q0
+  (* X_INTERFACE_IGNORE = "true" *) output reg  [15:0] tx_out_data_i0,
+  (* X_INTERFACE_IGNORE = "true" *) output reg  [15:0] tx_out_data_q0
 );
 
   // Synced control signals from CSR

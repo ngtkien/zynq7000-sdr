@@ -71,9 +71,23 @@ not gate progress.
 | TC-OFDM-SIM-19 `[V]` | Phase C3 SFO `6 Mbps` `800 B` @ `+-150 ppm` multi-slip | Both `+-150 ppm` `800 B` `6 Mbps` bursts decode `fcs_ok` with `>= 2` integer CP sample slips per packet in `OFDM_SFO_STATUS` | BLOCKS merge |
 | TC-OFDM-SIM-20 `[V]` | `OFDM_CTRL[11]` `sfo_track_en` A/B isolation | `sfo_track_en=0` (`0x101`) fails `+-50 ppm` `1500 B` `54 Mbps` burst cleanly; re-enabling `sfo_track_en=1` (`0x901`) recovers `fcs_ok` | BLOCKS merge |
 
+#### `sa_fft` RTL simulation (`projects/fpga-platform/tests/sim/run-sim-sa.sh`, v1.0)
+
+| ID | Title | Pass criterion | Type |
+|----|-------|----------------|------|
+| TC-SA-01 `[V]` | `sa_fft` CSR identity & defaults | `MAGIC=0x44464531`, `VERSION=0x0001000A`, `CTRL=0x1`, `DECIM=4`, `FFT_CFG=0xC1`, `l_clk_alive=1`, RO immune | BLOCKS merge |
+| TC-SA-02 `[V]` | RX pass-through bit-exactness | 1024 random I/Q samples match at 1 `l_clk` latency | BLOCKS merge |
+| TC-SA-03 `[V]` | DDC + 4096-pt FFT tone | 960 kHz tone → peak bin 256, `-18.49 dBFS` (theory `-18.44`), far bin at the `-327.68 dBFS` floor, banked buffer readback matches | BLOCKS merge |
+| TC-SA-04 `[V]` | `l_clk` loss/restart immunity | AXI transactions complete with the clock stopped, watchdog reports dead, recovers on restart | BLOCKS merge |
+| TC-SA-05 `[V]` | Rectangular window + bank ping-pong | peak `-12.46 dBFS` (`+6 dB` vs Hann), committed bank flips after the second frame | BLOCKS merge |
+| TC-SA-06 `[V]` | PL max-hold trace | held bin 256 survives a silent frame (`-18.5 dBFS`), `TRACE` clear returns it to the floor | BLOCKS merge |
+| TC-SA-07 `[V]` | PL zero-span power trace + trigger | DC input amplitude 8000 with `deem=4` reads `-12.25 dBFS` (theory `-12.26`), frame commits, `STATUS[3]=1`; rising trigger at `-50 dBFS` latches `TRIG_TS` at the first bin above the level | BLOCKS merge |
+| TC-SA-08 `[V]` | `sa_fft8k` 8192-pt FFT | `VERSION=0x0001000B`, `FFT_CFG[7:4]=13`; tone peaks at bin 512, `-18.48 dBFS` (Hann), bank readback matches | BLOCKS merge |
+
 Rationale for ordering: 01–04 are the bugs that corrupt silicon behavior;
 05–06 are refinement. (`bypass` itself has no custom slot RTL; `dfe_rf` activates
-`TC-SIM-01..08` and `ofdm_phy` adds `TC-OFDM-SIM-01..20`.)
+`TC-SIM-01..08`, `sa_fft`/`sa_fft8k` add `TC-SA-01..08`, and `ofdm_phy` adds
+`TC-OFDM-SIM-01..20`.)
 
 ### Tier 2 — implementation signoff (OFFLINE) — per released bitstream
 

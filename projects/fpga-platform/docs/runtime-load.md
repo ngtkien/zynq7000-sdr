@@ -34,6 +34,30 @@ helper removed on exit. Host keys are pinned with `StrictHostKeyChecking=accept-
 in `output/fpga-platform/board_known_hosts` (override with `FPGA_KNOWN_HOSTS`).
 Use `scp -O` (boards lack SFTP).
 
+## Loading a DSP profile (`dfe_rf` / `sa_fft` / `sa_fft8k` / `ofdm_phy` / ...)
+
+```bash
+# Build the profile and package its bitstream (release dir contains
+# system_top.bit.bin, the byte-swapped FPGA-manager payload)
+projects/fpga-platform/scripts/build.sh plutosky_7020 sa_fft
+projects/fpga-platform/scripts/load-fpga.sh --ip 192.168.5.200 --profile sa_fft \
+  --bit output/fpga-platform/plutosky_7020-sa_fft/release/system_top.bit.bin
+```
+
+`sdr-node-ctl` reports `sa_fft` for `VERSION=0x0001000A` (4096-bin) and
+`0x0001000B` (`sa_fft8k`, 8192-bin; build/load with `--profile sa_fft8k`). The loader deploys
+the bitstream as `fpga_plutosky_7020_<profile>.bit.bin` in `/lib/firmware`
+(RAM on the vendor rootfs — recopy after every reboot).
+
+For `sa_fft`, start the spectrum daemon after the PL load and the IIO rebind:
+
+```bash
+BOARD_IP=192.168.5.200 projects/fpga-platform/scripts/deploy-sa-daemon.sh
+```
+
+The daemon validates `MAGIC`/`VERSION`, enables the SA engine (`CTRL=0x5`) and
+streams frames on UDP 9902. See [`sa-fft-slot.md`](sa-fft-slot.md).
+
 ## Driver unbind order (do not improvise)
 
 Validated on vendor kernel 5.15 (2026-12-01):

@@ -29,19 +29,38 @@ set _fpga_proj_files [list \
   "$ad_hdl_dir/library/common/ad_iobuf.v" \
   "$ad_hdl_dir/projects/common/zed/zed_system_constr.xdc"]
 
+if {[info exists ::env(FPGA_PLATFORM_DIR)]} {
+  lappend _fpga_proj_files "$::env(FPGA_PLATFORM_DIR)/boards/common/adi_methodology_waivers.xdc"
+}
+
 if {$_fpga_profile eq "dfe_rf" || $_fpga_profile eq "ofdm_phy" || $_fpga_profile eq "ofdm_trx_siso" || $_fpga_profile eq "ofdm_rx_mimo"} {
   lappend _fpga_proj_files "$::env(FPGA_PLATFORM_DIR)/rtl/user_slot/user_slot_cdc.xdc"
 }
 if {$_fpga_profile eq "ofdm_phy" || $_fpga_profile eq "ofdm_trx_siso" || $_fpga_profile eq "ofdm_rx_mimo"} {
   lappend _fpga_proj_files "system_constr_ofdm.xdc"
+} else {
+  lappend _fpga_proj_files "system_constr_clk250.xdc"
 }
 
 adi_project_files zedboard_fmcomms2 $_fpga_proj_files
+
+# Upstream zed_system_constr.xdc targets PS7 EMIOSPI* pins inside the BD, and
+# user_slot_0 CDC XDCs target cells inside the OOC user_slot_0 blackbox, which
+# emit pre-link OOC synth_1 Vivado 12-180/12-508 + Project 1-498 warnings; keep
+# them for implementation/post-link timing without false synthesis warnings.
+foreach _xdc_pat {*zed_system_constr.xdc *user_slot_cdc.xdc *ofdm_phy_cdc.xdc *ofdm_trx_siso_cdc.xdc *ofdm_mimo_cdc.xdc} {
+  set _xdc_f [get_files -quiet $_xdc_pat]
+  if {$_xdc_f ne ""} {
+    set_property USED_IN_SYNTHESIS false $_xdc_f
+  }
+}
 
 fpga_platform_impl_tune
 
 if {[info exists ::env(FPGA_PLATFORM_PROJECT_ONLY)] && $::env(FPGA_PLATFORM_PROJECT_ONLY) ne ""} {
   puts "INFO: FPGA_PLATFORM_PROJECT_ONLY — project on disk, skipping synth/implementation."
+} elseif {[info exists ::env(FPGA_PLATFORM_SYNTH_ONLY)] && $::env(FPGA_PLATFORM_SYNTH_ONLY) ne ""} {
+  fpga_platform_synth_only zedboard_fmcomms2
 } else {
   adi_project_run zedboard_fmcomms2
   fpga_platform_signoff_reports
