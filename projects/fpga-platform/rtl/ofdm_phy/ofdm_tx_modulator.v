@@ -10,7 +10,9 @@
 //   - PREAMBLE_320 ROM (STF 16x10 + LTF GI2+T1+T2) in Q3.12 (4096 = 1.0)
 //   - Unsigned Q2.10 tx_gain_q10 scaling (1024 = 1.0x), symmetric sat12 [-2047..2047],
 //     and 64-entry output skid FIFO feeding u_tx_to_dac_fifo ({is_last, i12, q12})
-module ofdm_tx_modulator (
+module ofdm_tx_modulator #(
+  parameter integer PAIR_DATA = 0  // Append pilots only when DATA has odd length.
+) (
   input  wire        clk,
   input  wire        rst,
   input  wire        clear_cnt_pulse,
@@ -532,6 +534,10 @@ module ofdm_tx_modulator (
   reg  [5:0]  bin_cnt;
   reg         cur_sym_is_lsig;
   reg         cur_sym_is_last;
+  reg         pad_pending, cur_pad;
+  // L-SIG uses bank 0. Odd numbered DATA symbols therefore use bank 1.
+  wire need_pad = PAIR_DATA && !pad_pending && ifft_bank && bank_is_last[ifft_bank];
+  wire final_symbol = pad_pending || (bank_is_last[ifft_bank] && !need_pad);
   reg         cur_pol_pos;
   reg  [1:0]  fft_sym_in_flight;
   reg  [3:0]  sym_tag_last_q;
@@ -630,9 +636,9 @@ module ofdm_tx_modulator (
   };
   wire [31:0] feed_data_iq_w = map_const_q12(feed_sc_bits_w, cur_sym_is_lsig ? 4'd1 : lat_nbpsc);
   wire signed [15:0] pilot_val_w = (cur_pol_pos ^ bin_pilot_neg_w) ? 16'sd4096 : -16'sd4096;
-  wire signed [15:0] feed_x_i_w  = bin_is_data_w  ? $signed(feed_data_iq_w[31:16]) :
+  wire signed [15:0] feed_x_i_w  = (bin_is_data_w && !cur_pad) ? $signed(feed_data_iq_w[31:16]) :
                                    (bin_is_pilot_w ? pilot_val_w : 16'sd0);
-  wire signed [15:0] feed_x_q_w  = bin_is_data_w  ? $signed(feed_data_iq_w[15:0])  : 16'sd0;
+  wire signed [15:0] feed_x_q_w  = (bin_is_data_w && !cur_pad) ? $signed(feed_data_iq_w[15:0])  : 16'sd0;
 
   // -------------------------------------------------------------------------
   // 6. Gain Scaling (Q2.10), sat12 [-2047..2047], and 64-entry Output Skid
@@ -764,6 +770,8 @@ module ofdm_tx_modulator (
       bin_cnt             <= 6'd0;
       cur_sym_is_lsig     <= 1'b0;
       cur_sym_is_last     <= 1'b0;
+      pad_pending         <= 1'b0;
+      cur_pad             <= 1'b0;
       cur_pol_pos         <= 1'b1;
       fft_sym_in_flight   <= 2'd0;
       sym_tag_last_q      <= 4'd0;
@@ -1041,11 +1049,13 @@ module ofdm_tx_modulator (
           end
 
           TXF_WAIT_SYM: begin
-            if (bank_full[ifft_bank] && (skid_count <= 7'd32) && (fft_sym_in_flight < 2'd2)) begin
+            if ((bank_full[ifft_bank] || pad_pending) && (skid_count <= 7'd32) && (fft_sym_in_flight < 2'd2)) begin
               cur_sym_is_lsig            <= bank_is_lsig[ifft_bank];
-              cur_sym_is_last            <= bank_is_last[ifft_bank];
+              cur_sym_is_last            <= final_symbol;
+              cur_pad                    <= pad_pending;
+              pad_pending                <= need_pad;
               cur_pol_pos                <= PILOT_POL_VEC[pilot_idx];
-              sym_tag_last_q[sym_tag_wr] <= bank_is_last[ifft_bank];
+              sym_tag_last_q[sym_tag_wr] <= final_symbol;
               sym_tag_wr                 <= sym_tag_wr + 2'd1;
               pilot_idx                  <= (pilot_idx == 7'd126) ? 7'd0 : (pilot_idx + 7'd1);
               bin_cnt                    <= 6'd0;

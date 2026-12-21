@@ -6,6 +6,10 @@ Evidence reports and architecture notes for `projects/ofdm-link/`, grouped by to
 
 | Report | Milestone | Status | Summary |
 |---|---|---|---|
+| [920 MHz dual-path bench](rf-demos/m1-920-dual-path.md) | M1 | Partial | 2×2 cable transfer verified, continuous video pending |
+| [Video link sweep](rf-demos/video-link-sweep.md) | D1 | Conducted | Frequency, sample rate, modulation and HEVC selection |
+| [Long-range field plan](rf-demos/long-range-ota-test-plan.md) | Phase 1 | Plan | Site checks, telemetry and acceptance criteria |
+| [10 km & 15 km link proof](rf-demos/long-range-10km-15km-proof.md) | Phase 1 | Conducted | 920 MHz 2×2 sensitivity, 10/15 km TX power budgets and live 720p15 video at deployable path loss |
 | [ofdm-ota-2board.md](rf-demos/ofdm-ota-2board.md) | OFDM-OTA (`ofdm_phy` v3.2) | Done | Two-PlutoSky hybrid FPGA+Host 802.11a OFDM OTA link: multi-rate 6..36 Mbps, >=256 KB SHA-256 file transfer, and 720p MJPEG live video |
 | [live-video-qpsk-e2e-report.md](rf-demos/live-video-qpsk-e2e-report.md) | M-D1-GR / M-D1b | Done | End-to-end technical report: QPSK live JPEG video architecture, DSP, 13-run sweep, and accepted metrics (~8 fps, ~161–165 ms median latency, 98–100% delivery) |
 | [live-video-stages-capture.md](rf-demos/live-video-stages-capture.md) | M-D1b | Done | Real over-the-air stage capture & waveform/constellation/packet plots (`Stage D`, `F1-F5`, `G1-G3`) at 2.45 GHz |

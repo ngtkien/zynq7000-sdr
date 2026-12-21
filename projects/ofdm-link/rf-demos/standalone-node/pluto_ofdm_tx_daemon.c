@@ -24,6 +24,7 @@
  *   0x800..0xFFC MAILBOX : 512 x 32-bit LE TX PSDU words on AXI write
  */
 
+#define ALAMOUTI_VERSION 0x00060004U
 #define TX_MODE_IDLE      0
 #define TX_MODE_BENCH     1
 #define TX_MODE_UDP       2
@@ -601,6 +602,7 @@ static void print_json_status(const tx_cfg_t *cfg, const tx_stats_t *st) {
 static void print_usage(const char *prog) {
     fprintf(stderr,
             "Usage: %s [options]\n"
+            "  --alamouti              Require dual TX image 0x00060004 (rates 6..54)\n"
             "  --mmio-file <path>      Use 4 KiB backing file instead of /dev/mem\n"
             "  --phys-addr <hex>       Physical base address for /dev/mem (default 0x43C00000)\n"
             "  --rate <6..54|72>       OFDM data rate in Mbps (default 24)\n"
@@ -638,12 +640,15 @@ int main(int argc, char **argv) {
     cfg.eof_beacons = 2U;
 
     int mode_count = 0;
+    int alamouti = 0;
 
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             print_usage(argv[0]);
             return 0;
+        } else if (strcmp(a, "--alamouti") == 0) {
+            alamouti = 1;
         } else if (strcmp(a, "--mmio-file") == 0 && i + 1 < argc) {
             cfg.mmio_file = argv[++i];
         } else if (strcmp(a, "--phys-addr") == 0 && i + 1 < argc) {
@@ -790,7 +795,13 @@ int main(int argc, char **argv) {
         }
         return 1;
     }
-    if ((stats.version & 0xFFU) != OFDM_PROFILE_SISO) {
+    if (alamouti && (stats.version != ALAMOUTI_VERSION || cfg.rate_mbps == 72)) {
+        fprintf(stderr, "error: --alamouti requires VERSION 0x00060004 and a 6..54 Mbps rate\n");
+        mmio_close_unmap(&mmio);
+        if (udp_sock >= 0) close(udp_sock);
+        return 1;
+    }
+    if (!alamouti && (stats.version & 0xFFU) != OFDM_PROFILE_SISO) {
         fprintf(stderr,
                 "error: hardware TX requires SISO TRX profile 0x%02X (got VERSION 0x%08" PRIX32 ")\n",
                 OFDM_PROFILE_SISO, stats.version);
@@ -826,7 +837,19 @@ int main(int argc, char **argv) {
 
     /* Wait briefly for the last frame to drain before restoring tx_phy_en=0 */
     if (stats.packets_tx > 0U) {
-        (void)wait_tx_ready(mmio.mmio32, mmio.is_mmio_file, mmio.is_mmio_file ? 100U : 2000U, 1);
+        if (alamouti && !mmio.is_mmio_file) {
+            // SIGINT stops input. Drain the current frame before disabling
+            // the slot, which rejects register changes while transmitting.
+            unsigned int i;
+            for (i = 0; i < 2000U; ++i) {
+                if (!(mmio_read32(mmio.mmio32, REG_OFDM_TX_STATUS) & 1U)) break;
+                struct timespec delay = {0, 100000L};
+                nanosleep(&delay, NULL);
+            }
+            if (i == 2000U) run_rc = -1;
+        } else {
+            (void)wait_tx_ready(mmio.mmio32, mmio.is_mmio_file, mmio.is_mmio_file ? 100U : 2000U, 1);
+        }
     }
 
     stats.tx_phy_en_on_exit = cfg.keep_tx_phy_en ? 1 : 0;
@@ -838,6 +861,10 @@ int main(int argc, char **argv) {
     }
 
     stats.tx_status_raw = mmio_read32(mmio.mmio32, REG_OFDM_TX_STATUS);
+    if (alamouti && (stats.tx_status_raw & 0xCU)) {
+        fprintf(stderr, "error: dual TX underrun or rejected register write\n");
+        run_rc = -1;
+    }
     stats.tx_busy = (int)(stats.tx_status_raw & 0x1U);
     stats.tx_fifo_afull = (int)((stats.tx_status_raw >> 1) & 0x1U);
     stats.tx_pkt_done_cnt = (stats.tx_status_raw >> 16) & 0xFFFFU;

@@ -50,6 +50,7 @@ OLRV_CHUNK_BYTES = TS_PKTS_PER_CHUNK * TS_PKT_BYTES  # 1,128 B
 OLRV_PAYLOAD_BYTES = OLRV_HDR.size + OLRV_CHUNK_BYTES  # 1,148 B -> 1,152 B PSDU
 MPEGTS_NULL_PKT = b'\x47\x1f\xff\x10' + (b'\xff' * 184)
 
+VERSION_OFDM_TX_MIMO = 0x00060004
 VERSION_OFDM_TRX_SISO = 0x00050002
 VERSION_OFDM_RX_MIMO = 0x00050103
 
@@ -93,7 +94,7 @@ def _s20(v: int) -> int:
     return v - 0x100000 if (v & 0x80000) else v
 
 
-def compute_link_metrics(rate_mbps: int, sample_rate_hz: int, frame_bytes: int = OLRV_PAYLOAD_BYTES + 4) -> dict:
+def compute_link_metrics(rate_mbps: int, sample_rate_hz: int, frame_bytes: int = OLRV_PAYLOAD_BYTES + 4, *, alamouti=False) -> dict:
     """Return effective PHY rate, CP duration, noise-floor gain, and air-time estimate."""
     scale = float(sample_rate_hz) / 20_000_000.0
     eff_mbps = float(rate_mbps) * scale
@@ -102,6 +103,9 @@ def compute_link_metrics(rate_mbps: int, sample_rate_hz: int, frame_bytes: int =
     bw_gain_db = -10.0 * math.log10(max(scale, 1e-6))
     # The RX helper starts at T1. TX also emits the 160-sample STF and 32-sample GI2.
     samples_20m = 192 + phy.compute_frame_samples(frame_bytes, rate_mbps)
+    if alamouti:
+        symbols = phy.compute_n_data_syms(frame_bytes, rate_mbps)
+        samples_20m = 336 + 160 + 160 * ((symbols + 1) // 2)
     air_ms = (samples_20m / float(sample_rate_hz)) * 1000.0
     return {
         'lsig_rate_mbps': int(rate_mbps),
@@ -1137,6 +1141,23 @@ def render_ansi_halfblock_frame(
     return '\n'.join(lines)
 
 
+def _dual_tx_attenuation(ip, first, second):
+    """Program both channels and verify the readback, including on shutdown."""
+    failures = []
+    for channel, attenuation in enumerate((first, second)):
+        cmd = ['iio_attr', '-u', f'ip:{ip}', '-o', '-c', 'ad9361-phy',
+               f'voltage{channel}', 'hardwaregain']
+        try:
+            subprocess.run([*cmd, str(-attenuation)], check=True, capture_output=True, timeout=5)
+            value = float(subprocess.check_output(cmd, text=True, timeout=5).split()[0])
+            if abs(value + attenuation) > .01:
+                failures.append(channel)
+        except (OSError, subprocess.SubprocessError, IndexError, ValueError):
+            failures.append(channel)
+    if failures:
+        raise RuntimeError(f'TX attenuation check failed for channels {failures}')
+
+
 class LongRangeHwController:
     """Manages 2-board PlutoSky 7020 FPGA profiles, AD9361 RF, Polar CFR, 1x2 MRC, and daemons."""
 
@@ -1161,9 +1182,12 @@ class LongRangeHwController:
         auto_load_bitstream: bool = True,
         rx1_whiten: bool = True,
         rx0_fade_db: float = 0.0,
+        tx_branch: str = 'both',
     ):
         if role not in ('both', 'rx', 'tx'):
             raise ValueError(f'Invalid role {role}; expected both, rx, or tx')
+        if tx_branch not in ('both', 'tx0', 'tx1'):
+            raise ValueError(f'Invalid tx_branch {tx_branch}; expected both, tx0, or tx1')
         self.role = role
         self.tx_ip = str(tx_ip).replace('ip:', '').strip()
         self.rx_ip = str(rx_ip).replace('ip:', '').strip()
@@ -1183,10 +1207,19 @@ class LongRangeHwController:
         self.auto_load_bitstream = bool(auto_load_bitstream)
         self.rx1_whiten = bool(rx1_whiten)
         self.rx0_fade_db = max(0.0, float(rx0_fade_db))
+        self.tx_branch = str(tx_branch)
         self.rx0_gain_actual_db = float(rx_gain_db)
         self.rx1_gain_actual_db = float(rx_gain_db)
         self.idle_noise_imbalance_db = 0.0
 
+        self.dual_tx = self.mimo_mode == 'alamouti'
+        self.dual_ready = False
+        if self.dual_tx and (role != 'both' or self.sample_rate != 2500000 or
+                             self.rate_mbps != 6 or self.freq_hz != 920e6 or
+                             self.tx_atten_db != 70 or self.auto_load_bitstream):
+            raise ValueError('Alamouti requires the conducted dual-pad preset and preloaded profiles')
+        if self.dual_tx and not (0 <= self.polar_clip_thresh <= 0x7FFF):
+            raise ValueError(f'Alamouti polar_clip_thresh 0x{self.polar_clip_thresh:X} exceeds 15-bit range (0..0x7FFF)')
         self.tx_csr = link.BoardCSR(self.tx_ip) if self.role in ('both', 'tx') else None
         self.rx_csr = link.BoardCSR(self.rx_ip) if self.role in ('both', 'rx') else None
         self.cleanup_errors = []
@@ -1195,6 +1228,13 @@ class LongRangeHwController:
         self._started = False
 
     def _ensure_bitstreams(self):
+        if self.dual_tx:
+            if (self.tx_csr.read_version(force=True) != VERSION_OFDM_TX_MIMO or
+                    self.rx_csr.read_version(force=True) != VERSION_OFDM_RX_MIMO):
+                raise RuntimeError('Preload ofdm_tx_mimo on TX and ofdm_rx_mimo on RX')
+            self.dual_ready = True
+            _dual_tx_attenuation(self.tx_ip, 89.75, 89.75)
+            return
         if self.tx_csr is not None:
             tx_ver = self.tx_csr.read_version()
             if tx_ver != VERSION_OFDM_TRX_SISO:
@@ -1223,6 +1263,8 @@ class LongRangeHwController:
         self._ensure_bitstreams()
         tx_arm, rx_arm = _ensure_arm_binaries()
 
+        if self.dual_tx:
+            self._started = True  # clean up partial setup on an exception
         if self.rx_csr is not None:
             _deploy_daemon_binary(self.rx_csr, rx_arm, '/tmp/pluto_ofdm_rx_daemon', 'pluto_ofdm_rx_daemon')
             _configure_board_ad9361(
@@ -1267,21 +1309,37 @@ class LongRangeHwController:
             _deploy_daemon_binary(self.tx_csr, tx_arm, '/tmp/pluto_ofdm_tx_daemon', 'pluto_ofdm_tx_daemon')
             _configure_board_ad9361(
                 self.tx_ip, self.sample_rate, self.freq_hz,
-                tx_atten_db=self.tx_atten_db, rx_gain_db=None, mute_tx1=True,
+                tx_atten_db=89.75 if self.dual_tx else self.tx_atten_db, rx_gain_db=None, mute_tx1=True,
             )
             self.apply_tx_csr()
+            tx_option = '--alamouti ' if self.dual_tx else ''
             self.tx_csr._run_ssh(
                 'rm -f /tmp/pluto_lr_tx.json /tmp/pluto_lr_tx.err /tmp/pluto_lr_tx.pid; '
-                f'/tmp/pluto_ofdm_tx_daemon --udp-listen {self.tx_udp_port} '
+                f'/tmp/pluto_ofdm_tx_daemon {tx_option}--udp-listen {self.tx_udp_port} '
                 f'--rate {self.rate_mbps} --gap-smp {self.gap_smp} --gap-us 0 '
                 '</dev/null >/tmp/pluto_lr_tx.json 2>/tmp/pluto_lr_tx.err & '
                 'echo $! >/tmp/pluto_lr_tx.pid'
             )
 
+            if self.dual_tx:
+                time.sleep(.15)
+                if self.tx_csr.read(REG_OFDM_TX_CTRL) & 1 == 0 or self.tx_csr.read(0x98) & 0xd:
+                    raise RuntimeError('Dual TX failed to enter idle hardware mode')
+                atten_pair = {'both': (70, 81), 'tx0': (70, 89.75), 'tx1': (89.75, 81)}[self.tx_branch]
+                _dual_tx_attenuation(self.tx_ip, *atten_pair)
         self._started = True
 
     def apply_tx_csr(self):
         self.tx_csr.set_loopback(False)
+        if self.dual_tx:
+            if self.tx_csr.read(0x98) & 5:
+                raise RuntimeError('Dual TX busy or underrun latched')
+            trims_word = {'both': 0x04000400, 'tx0': 0x00000400, 'tx1': 0x04000000}[self.tx_branch]
+            self.tx_csr.write_many([(0x98, 8), (0xa0, trims_word),
+                                    (0xa4, 0x8000 | (self.polar_clip_thresh & 0x7FFF) if self.polar_cfr else 0)])
+            self.tx_csr._run_ssh('set -e; for a in 0x79024418 0x79024458 0x79024498 0x790244d8; do '
+                                 'devmem "$a" 32 2; test "$(devmem "$a" 32)" = 0x00000002; done')
+            return
         ctrl = 0x00000289 if self.polar_cfr else 0x00000083
         self.tx_csr.write_many([
             (link.REG_CTRL, ctrl),
@@ -1294,7 +1352,7 @@ class LongRangeHwController:
 
     def apply_rx_csr(self):
         self.rx_csr.set_loopback(False)
-        mimo_ctrl = 0x00000005 if self.mimo_mode == 'mrc' else 0x00000004
+        mimo_ctrl = {'mrc': 5, 'siso': 4, 'alamouti': 6}[self.mimo_mode]
         thresh_val = ((self.pwr_floor & 0xFFFF) << 16) | 0x100B
         self.rx_csr.write_many([
             (link.REG_CTRL, 0x00000084),
@@ -1305,6 +1363,8 @@ class LongRangeHwController:
         ])
 
     def set_tx_atten(self, tx_atten_db: float):
+        if self.dual_tx:
+            raise ValueError('Dual cable attenuation is fixed during a run')
         self.tx_atten_db = float(tx_atten_db)
         iio = link.get_libiio().lib
         ctx = iio.iio_create_network_context(self.tx_ip.encode())
@@ -1318,9 +1378,11 @@ class LongRangeHwController:
                 iio.iio_context_destroy(ctx)
 
     def set_mimo_mode(self, mode: str):
+        if self.dual_tx or mode.lower() == 'alamouti':
+            raise ValueError('Switch profiles only while stopped')
         self.mimo_mode = mode.lower()
         if self.rx_csr is not None:
-            mimo_ctrl = 0x00000005 if self.mimo_mode == 'mrc' else 0x00000004
+            mimo_ctrl = {'mrc': 5, 'siso': 4, 'alamouti': 6}[self.mimo_mode]
             self.rx_csr.write(REG_OFDM_MIMO_CTRL, mimo_ctrl)
 
     def set_rx_gain(self, rx_gain_db: float):
@@ -1513,6 +1575,16 @@ class LongRangeHwController:
         return out
 
     def stop(self):
+        if self.dual_tx:
+            if not self.dual_ready:
+                for csr in (self.tx_csr, self.rx_csr):
+                    if csr is not None:
+                        csr.close()
+                return
+            try:
+                _dual_tx_attenuation(self.tx_ip, 89.75, 89.75)
+            except Exception as exc:
+                self.cleanup_errors.append(str(exc))
         if self._started:
             if self.tx_csr is not None:
                 try:
@@ -1558,6 +1630,12 @@ class LongRangeHwController:
             if csr is None:
                 continue
             try:
+                if self.dual_tx and csr is self.tx_csr:
+                    csr.write(REG_OFDM_TX_CTRL, 0x04005d2c)
+                    if csr.read(REG_OFDM_TX_CTRL) & 1 or csr.read(0x98) & 0xd:
+                        self.cleanup_errors.append('Dual TX shutdown or status check failed')
+                    csr.close()
+                    continue
                 csr.write_many([
                     (link.REG_CTRL, link.SAFE_CTRL_RESET),
                     (REG_TX_CLIP_THRESH, 0x00007FF0),
@@ -1612,6 +1690,7 @@ class LongRangeVideoEngine:
         on_frame_cb=None,
         tx_preview: bool = False,
         capture_iq: bool = False,
+        tx_branch: str = 'both',
     ):
         if role not in ('both', 'rx', 'tx'):
             raise ValueError(f'Invalid role {role}; expected both, rx, or tx')
@@ -1652,7 +1731,7 @@ class LongRangeVideoEngine:
         self.tx_preview = bool(tx_preview)
         self.capture_iq = bool(capture_iq)
 
-        self.link_metrics = compute_link_metrics(self.rate_mbps, self.sample_rate)
+        self.link_metrics = compute_link_metrics(self.rate_mbps, self.sample_rate, alamouti=self.mimo_mode == "alamouti")
         self.pkt_gap_s = max(0.001, self.link_metrics['frame_air_ms'] * 0.00115)
         # A 6+3 BPSK group occupies about 129 ms. Flushing partial groups
         # every 120 ms spends the entire packet budget on padding.
@@ -1675,6 +1754,7 @@ class LongRangeVideoEngine:
                 auto_load_bitstream=self.auto_load_bitstream,
                 rx1_whiten=self.rx1_whiten,
                 rx0_fade_db=self.rx0_fade_db,
+                tx_branch=tx_branch,
             )
 
         self.encoder = (
@@ -2297,7 +2377,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--tx-atten', type=float, default=35.0, help='TX attenuation in dB (default 35.0 -> ~100 dB total path loss)')
     p.add_argument('--rx-gain', type=float, default=55.0, help='RX ch0+ch1 hardware gain in dB (default 55.0)')
     p.add_argument('--gain-mode', default='manual', choices=['manual', 'slow_attack', 'fast_attack'])
-    p.add_argument('--mimo-mode', default='mrc', choices=['mrc', 'siso'])
+    p.add_argument('--mimo-mode', default='mrc', choices=['mrc', 'siso', 'alamouti'])
+    p.add_argument('--tx-branch', default='both', choices=['both', 'tx0', 'tx1'],
+                   help='Active TX branch(es) in alamouti mode (both, tx0, tx1)')
     p.add_argument('--no-rx1-whiten', action='store_true', help='Disable idle ch0/ch1 noise-floor whitening on RX2A')
     p.add_argument('--rx0-fade-db', type=float, default=0.0, help='Emulate primary-antenna fade by attenuating RX0 gain (dB)')
     p.add_argument('--no-polar-cfr', action='store_true', help='Disable TX Polar CORDIC CFR')
@@ -2485,6 +2567,7 @@ def main(argv=None):
             out_mp4=args.out_mp4,
             tx_preview=(not use_cli and args.role == 'tx'),
             capture_iq=(not use_cli),
+            tx_branch=args.tx_branch,
         )
 
     eng = _make_engine()

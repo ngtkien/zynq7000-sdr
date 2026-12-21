@@ -5,6 +5,15 @@ Workstreams: **A** = OS · **B** = radio link · **C** = Octave simulation · **
 
 Legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[!]` blocked
 
+## Long-range video status · 2026-12-17
+
+| ID | Gate | Status | Evidence |
+|---|---|---|---|
+| M1 software | Ten-minute SISO rehearsal at ≥14 fps with zero dropped blocks | [x] | [Software results](reports/rf-demos/m1-920-dual-path.md#software-verification) |
+| M1 cable | Recover a synchronized 2×2 clip byte for byte | [x] | [30 decoded frames](reports/rf-demos/m1-920-dual-path.md#video-clip-over-both-cables) |
+| M1 TX RTL | Verify synchronized DAC playback and byte-exact video packets in simulation | [x] | [Standalone TX RTL](../fpga-platform/docs/alamouti-tx.md) |
+| M1 continuous | Sustain 720p15 for ten minutes over 2×2 hardware, averaging ≥14 fps with gaps below 500 ms and zero dropped blocks | [ ] | [Next steps](reports/rf-demos/m1-920-dual-path.md#acceptance-and-next-steps) |
+
 ## Wave 1 — foundation (host-only, no hardware risk)
 
 | # | ID | Milestone | Gate | Status | Report |

@@ -1,5 +1,7 @@
 # Zynq-7000 SDR (openwifi) — Documentation Collection
 
+[Workspace overview](README.md) · [PlutoSky setup and tests](projects/PLUTOSKY.md)
+
 Two target platforms share this workspace:
 
 | | Board A | Board B |

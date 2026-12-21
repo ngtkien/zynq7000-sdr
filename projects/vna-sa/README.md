@@ -1,5 +1,9 @@
 # PlutoSky 7020 Standalone Spectrum Analyzer & 2R2T Vector Network Analyzer
 
+[PlutoSky operator guide](../PLUTOSKY.md) · [FPGA FFT setup](../fpga-platform/docs/sa-fft-slot.md) · [Bench limits](../fpga-platform/docs/sa-fft-bench-report.md)
+
+For an offline check run `make -C projects/vna-sa test` from the repository root. The loopback fixture below uses one board. The [two-board video fixture](../ofdm-link/reports/rf-demos/m1-920-dual-path.md) uses the same pad values across different boards.
+
 Standalone RF test-instrument suite ([`pluto_vna_sa.py`](pluto_vna_sa.py)) that turns **one PlutoSky 7020** (`70 MHz - 6 GHz`, stock vendor Linux `v0.38` over Gigabit Ethernet `libiio` `:30431`) into a **Spectrum Analyzer (`sa`)**, **2-Port Vector Transmission Analyzer (`s21`)**, or **1-Port Antenna Reflection VNA (`s11` with 3-term SOL calibration & Smith Chart)** — leaving your second PlutoSky dedicated to radio links such as `projects/ofdm-link/` or `projects/fm-radio/`.
 
 It also ships a conducted **2R2T loopback self-test** (`--loopback`) that validates both RX/TX chains against known attenuator pads, and a **multi-modulation simulated signal generator** (`--sim-mod cw|bpsk|qpsk|qam16|ofdm|fm|gmsk`) used by the offline test suite to verify SA power/bandwidth/C-N math against theory.

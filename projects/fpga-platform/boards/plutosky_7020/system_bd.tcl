@@ -290,8 +290,8 @@ ad_connect  axi_ad9361/l_clk axi_ad9361/clk
 
 set fpga_profile [expr {[info exists ::env(FPGA_PLATFORM_PROFILE)] ? $::env(FPGA_PLATFORM_PROFILE) : "bypass"}]
 puts "INFO: fpga-platform profile = $fpga_profile"
-if {$fpga_profile ne "bypass" && $fpga_profile ne "dfe_rf" && $fpga_profile ne "sa_fft" && $fpga_profile ne "sa_fft8k" && $fpga_profile ne "ofdm_phy" && $fpga_profile ne "ofdm_trx_siso" && $fpga_profile ne "ofdm_rx_mimo"} {
-  error "ERROR: unknown FPGA_PLATFORM_PROFILE '$fpga_profile' (expected bypass, dfe_rf, sa_fft, sa_fft8k, ofdm_phy, ofdm_trx_siso, or ofdm_rx_mimo)"
+if {$fpga_profile ne "bypass" && $fpga_profile ne "dfe_rf" && $fpga_profile ne "sa_fft" && $fpga_profile ne "sa_fft8k" && $fpga_profile ne "ofdm_phy" && $fpga_profile ne "ofdm_trx_siso" && $fpga_profile ne "ofdm_rx_mimo" && $fpga_profile ne "ofdm_tx_mimo"} {
+  error "ERROR: unknown FPGA_PLATFORM_PROFILE '$fpga_profile' (expected bypass, dfe_rf, sa_fft, sa_fft8k, ofdm_phy, ofdm_trx_siso, ofdm_tx_mimo, or ofdm_rx_mimo)"
 }
 
 ad_connect axi_ad9361/l_clk rx_fir_decimator/aclk
@@ -516,7 +516,28 @@ ad_connect rx_fir_decimator/active decim_slice/Dout
 
 ad_connect  axi_ad9361/l_clk tx_fir_interpolator/aclk
 
-if {$fpga_profile eq "dfe_rf"} {
+if {$fpga_profile eq "ofdm_tx_mimo"} {
+  set _rtl [file join $::env(FPGA_PLATFORM_DIR) rtl]
+  foreach src {ofdm_phy/ofdm_fft_sdf ofdm_phy/ofdm_tx_modulator ofdm_phy/ofdm_async_fifo
+               user_slot/dfe_tx_cfr_ramp ofdm_mimo/ofdm_tx_alamouti ofdm_mimo/ofdm_tx_pair_dac
+               ofdm_mimo/ofdm_tx_mimo ofdm_mimo/user_slot_ofdm_tx_mimo} {
+    add_files -norecurse [file join $_rtl $src.v]
+  }
+  add_files -fileset constrs_1 -norecurse [file join $_rtl ofdm_mimo ofdm_tx_mimo_cdc.xdc]
+  update_compile_order -fileset sources_1
+  create_bd_cell -type module -reference user_slot_ofdm_tx_mimo user_slot_0
+  ad_connect axi_ad9361/l_clk user_slot_0/l_clk
+  ad_connect axi_ad9361/rst user_slot_0/l_rst
+  ad_connect axi_ad9361/dac_valid_i0 user_slot_0/sample_tick
+  foreach {lane index} {i0 0 q0 1} {
+    ad_connect axi_ad9361/dac_enable_$lane tx_fir_interpolator/dac_enable_$index
+    ad_connect axi_ad9361/dac_valid_$lane tx_fir_interpolator/dac_valid_$index
+    ad_connect tx_fir_interpolator/data_out_$index user_slot_0/raw_$lane
+  }
+  foreach lane {i0 q0 i1 q1} {
+    ad_connect user_slot_0/dac_$lane axi_ad9361/dac_data_$lane
+  }
+} elseif {$fpga_profile eq "dfe_rf"} {
   # TX ch0 splice: tx_fir_interpolator -> user_slot_0 -> axi_ad9361
   ad_connect axi_ad9361/dac_enable_i0 tx_fir_interpolator/dac_enable_0
   ad_connect axi_ad9361/dac_valid_i0  tx_fir_interpolator/dac_valid_0
@@ -564,9 +585,15 @@ ad_connect  tx_upack/fifo_rd_data_1  tx_fir_interpolator/data_in_1
 ad_connect  tx_upack/enable_1  tx_fir_interpolator/enable_out_1
 
 ad_connect axi_ad9361/dac_enable_i1 tx_upack/enable_2
-ad_connect axi_ad9361/dac_data_i1 tx_upack/fifo_rd_data_2
+
 ad_connect axi_ad9361/dac_enable_q1 tx_upack/enable_3
-ad_connect axi_ad9361/dac_data_q1 tx_upack/fifo_rd_data_3
+if {$fpga_profile eq "ofdm_tx_mimo"} {
+  ad_connect tx_upack/fifo_rd_data_2 user_slot_0/raw_i1
+  ad_connect tx_upack/fifo_rd_data_3 user_slot_0/raw_q1
+} else {
+  ad_connect axi_ad9361/dac_data_i1 tx_upack/fifo_rd_data_2
+  ad_connect axi_ad9361/dac_data_q1 tx_upack/fifo_rd_data_3
+}
 
 ad_connect tx_upack/s_axis  axi_ad9361_dac_dma/m_axis
 
@@ -628,7 +655,7 @@ ad_cpu_interconnect 0x7C430000 axi_spi
 ad_cpu_interconnect 0x7C440000 axi_tdd_0
 if {$fpga_profile eq "dfe_rf" || $fpga_profile eq "sa_fft" || $fpga_profile eq "sa_fft8k"} {
   ad_cpu_interconnect 0x43C00000 user_slot_0 s_axi
-} elseif {$fpga_profile eq "ofdm_phy" || $fpga_profile eq "ofdm_trx_siso" || $fpga_profile eq "ofdm_rx_mimo"} {
+} elseif {$fpga_profile eq "ofdm_phy" || $fpga_profile eq "ofdm_trx_siso" || $fpga_profile eq "ofdm_rx_mimo" || $fpga_profile eq "ofdm_tx_mimo"} {
   ad_cpu_interconnect 0x43C00000 user_slot_0 s_axi
 }
 

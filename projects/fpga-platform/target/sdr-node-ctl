@@ -149,6 +149,32 @@ stop_proc() {
   killall -9 "$_name" >/dev/null 2>&1 || true
 }
 
+IIOD_FFS_DIR=/dev/iio_ffs
+USB_GADGET_DIR=/sys/kernel/config/usb_gadget
+
+iiod_ffs_mounted() {
+  awk -v d="$IIOD_FFS_DIR" '$2 == d && $3 == "functionfs" {f = 1} END {exit !f}' /proc/mounts 2>/dev/null
+}
+
+# Killing a FunctionFS-backed iiod unbinds the whole USB gadget, NCM/ACM included.
+rebind_usb_gadget() {
+  _tries=30
+  while [ ! -e "$IIOD_FFS_DIR/ep1" ] && [ "$_tries" -gt 0 ]; do
+    sleep 0.1
+    _tries=$((_tries - 1))
+  done
+  [ -e "$IIOD_FFS_DIR/ep1" ] || { echo "sdr-node-ctl: WARN: $IIOD_FFS_DIR not ready; USB gadget left unbound" >&2; return 0; }
+  _udc=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+  [ -n "$_udc" ] || return 0
+  for _g in "$USB_GADGET_DIR"/*; do
+    [ -f "$_g/UDC" ] || continue
+    [ -z "$(read_txt "$_g/UDC" "")" ] || continue
+    set -- "$_g"/configs/*/ffs.*
+    [ -e "$1" ] || continue
+    printf '%s\n' "$_udc" > "$_g/UDC" 2>/dev/null || echo "sdr-node-ctl: WARN: failed binding $_g to $_udc" >&2
+  done
+}
+
 start_iiod_if_missing() {
   if [ -n "$SYSROOT" ]; then
     mkdir -p "$SYSROOT/var/run"
@@ -166,12 +192,22 @@ start_iiod_if_missing() {
     fi
   done
   [ -n "$_bin" ] || return 0
+  _ffs=0
+  set -- -D
+  if iiod_ffs_mounted; then
+    _ffs=1
+    _eps=$(set +eu; [ -r /etc/device_config ] && . /etc/device_config >/dev/null 2>&1; printf '%s' "${ENDPOINTS:-}") || _eps=""
+    case "$_eps" in ''|*[!0-9]*) ;; *) set -- "$@" -n "$_eps" ;; esac
+    set -- "$@" -F "$IIOD_FFS_DIR"
+  fi
   if command -v start-stop-daemon >/dev/null 2>&1; then
-    start-stop-daemon -S -b -q -m -p /var/run/iiod.pid -x "$_bin" -- -D >/dev/null 2>&1 </dev/null || true
+    start-stop-daemon -S -b -q -m -p /var/run/iiod.pid -x "$_bin" -- "$@" >/dev/null 2>&1 </dev/null || true
   else
-    "$_bin" -D >/dev/null 2>&1 </dev/null &
+    "$_bin" "$@" >/dev/null 2>&1 </dev/null &
   fi
   sleep 0.5
+  [ "$_ffs" -eq 1 ] && rebind_usb_gadget
+  return 0
 }
 
 detect_board() {
@@ -268,6 +304,10 @@ detect_fpga_slot() {
         0x00050002)
           FPGA_PROFILE="ofdm_trx_siso"
           RX_CHANNELS_CPACK=1
+          ;;
+        0x00060004)
+          FPGA_PROFILE="ofdm_tx_mimo"
+          RX_CHANNELS_CPACK=2
           ;;
         0x00050103)
           FPGA_PROFILE="ofdm_rx_mimo"
@@ -520,6 +560,7 @@ do_load_fpga() {
   if [ -z "$_prof_hint" ]; then
     case "$_fw_name" in
       *ofdm_trx_siso*) _prof_hint="ofdm_trx_siso" ;;
+      *ofdm_tx_mimo*)  _prof_hint="ofdm_tx_mimo" ;;
       *ofdm_rx_mimo*)  _prof_hint="ofdm_rx_mimo" ;;
       *ofdm_phy*)      _prof_hint="ofdm_phy" ;;
       *sa_fft*)        _prof_hint="sa_fft" ;;
@@ -529,6 +570,9 @@ do_load_fpga() {
   fi
 
   discover_sysfs_bindings
+
+  # The SSH session may ride the USB NCM link that drops while iiod restarts.
+  [ -z "$SYSROOT" ] && trap '' HUP
 
   stop_proc pluto_ofdm_tx_daemon
   stop_proc pluto_ofdm_rx_daemon

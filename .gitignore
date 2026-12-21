@@ -75,3 +75,4 @@ projects/*/refs/**/*.pdf
 
 projects/ofdm-link/results/*
 /projects/sdr-lab/lab-nodes.env
+.qoder/*

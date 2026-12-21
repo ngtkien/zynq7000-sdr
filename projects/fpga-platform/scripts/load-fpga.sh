@@ -5,7 +5,7 @@
 #
 # Usage:
 #   load-fpga.sh --ip <board_ip> [--board <plutosky_7020|zedboard_fmcomms2>] \
-#                [--profile <bypass|dfe_rf|sa_fft|sa_fft8k|ofdm_phy|ofdm_trx_siso|ofdm_rx_mimo>] \
+#                [--profile <bypass|dfe_rf|sa_fft|sa_fft8k|ofdm_phy|ofdm_trx_siso|ofdm_tx_mimo|ofdm_rx_mimo>] \
 #                [--bit <path/to/system_top.bit.bin>] [--user root]
 #
 # Environment fallbacks:

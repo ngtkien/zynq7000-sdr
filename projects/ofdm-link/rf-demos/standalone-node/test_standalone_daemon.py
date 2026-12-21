@@ -1011,6 +1011,22 @@ class StandaloneDaemonTest(unittest.TestCase):
         self.assertEqual(st_bad["sha256_fail"], 1)
         self.assertFalse((reasm_bad / "corrupt.bin").exists())
 
+    def test_dual_tx_requires_explicit_profile_and_standard_rate(self):
+        mmio = self._make_work_dir("dual") / "mmio.bin"
+        for version, args, success in (
+            (0x00060004, [], False),
+            (VER_V5_0, ["--alamouti"], False),
+            (VER_V5_1, ["--alamouti"], False),
+            (0x00060004, ["--alamouti", "--rate", "72"], False),
+            (0x00060004, ["--alamouti", "--rate", "6"], True),
+        ):
+            buf = bytearray(4096)
+            struct.pack_into("<II", buf, REG_MAGIC_ID, MAGIC_DFE1, version)
+            mmio.write_bytes(buf)
+            proc = subprocess.run([str(self.tx_bin), "--mmio-file", str(mmio), *args],
+                                  capture_output=True, timeout=5)
+            self.assertEqual(proc.returncode == 0, success, (version, args, proc.stderr))
+
     def test_12_tx_rejects_mimo_profile_0x03(self) -> None:
         work = self._make_work_dir("t12")
         mmio = work / "mmio_mimo.bin"

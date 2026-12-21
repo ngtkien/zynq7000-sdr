@@ -1,0 +1,5 @@
+tx1_att,tx2_att,rx1_dbfs,rx2_dbfs,siso_pairs,siso_valid,siso_evm_db,stbc_lts1,stbc_lts2,stbc_pairs,stbc_valid,stbc_evm_db,stbc_block_exact
+60,70,-29.6,-27.34,8,8,-21.32,0.0,0.815,9,9,-19.95,True
+60,72,-29.65,-29.5,8,8,-21.91,0.0,0.993,9,9,-19.66,True
+65,77,-34.57,-34.51,8,8,-15.69,0.0,0.8,9,9,-16.34,True
+70,82,-39.55,-39.3,8,8,-14.35,0.0,0.979,9,9,-11.8,True

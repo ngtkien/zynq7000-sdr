@@ -107,6 +107,70 @@ class TestFieldVerdict(unittest.TestCase):
         with self.assertRaises(ValueError):
             lr.LongRangeVideoEngine(hw_setup=False, k_chunks=0, m_parity=0)
 
+    def test_m1_conducted_preset(self):
+        args = field.build_parser().parse_args(['--m1-bench'])
+        plan = field.m1_plan(args)
+        self.assertEqual((args.freq, args.rate, args.sample_rate), (920e6, 6, 2500000))
+        self.assertEqual((plan['pad_db'], args.tx_atten, args.rx_gain), (30, 70, 55))
+        self.assertIsNone(args.distance_m)
+        self.assertNotIn('fspl_db', plan)
+        self.args = args
+        self.assertEqual(self.verdict(rx_fps_avg=14.5, duration_s=600), 'PASS')
+        self.assertEqual(self.verdict(rx_fps_avg=14.5, duration_s=599), 'FAIL')
+        self.assertNotEqual(self.verdict(rx_fps_avg=14.5, duration_s=600, max_frame_gap_s=.5), 'PASS')
+
+    def test_m1_attenuation(self):
+        args = field.build_parser().parse_args(['--m1-bench', '--tx-atten', '80'])
+        self.assertEqual(field.m1_plan(args)['tx_atten_db'], 80)
+        for value in (69, 90, float('nan')):
+            args.tx_atten = value
+            with self.assertRaises(SystemExit):
+                field.m1_plan(args)
+
+    def test_m1_stops_before_radio_setup(self):
+        with mock.patch.object(lr, 'LongRangeVideoEngine') as engine, \
+                mock.patch('m1_bench.check_boards', return_value=['duplicate MAC']) as check:
+            with self.assertRaisesRegex(SystemExit, 'physical'):
+                field.main(['--m1-bench', '--video', __file__])
+            check.assert_not_called()
+            with self.assertRaisesRegex(SystemExit, 'duplicate MAC'):
+                field.main(['--m1-bench', '--confirm-30db-pad', '--video', __file__])
+            engine.assert_not_called()
+
+    def test_m1_alamouti_preset_and_status_checks(self):
+        args = field.build_parser().parse_args(['--m1-alamouti'])
+        plan = field.m1_alamouti_plan(args)
+        self.assertEqual((args.freq, args.rate, args.sample_rate, args.mimo_mode), (920e6, 6, 2500000, 'alamouti'))
+        self.assertEqual((plan['tx_atten_pair_db'], args.rx_gain, args.duration), ((70.0, 81.0), 55.0, 600.0))
+        self.assertTrue(args.no_auto_load)
+        self.args = args
+        good_tx = dict(tx_phy_en_on_exit=False, tx_busy=False, packets_tx=18, tx_status_raw='0x00120000')
+        self.assertEqual(self.verdict(rx_fps_avg=14.5, duration_s=600, hw_tx_daemon=good_tx), 'PASS')
+        self.assertEqual(self.verdict(rx_fps_avg=14.5, duration_s=599, hw_tx_daemon=good_tx), 'FAIL')
+        for bad_st in ('0x00120004', '0x00120008', None):
+            bad_tx = dict(good_tx, tx_status_raw=bad_st)
+            self.assertEqual(self.verdict(rx_fps_avg=14.5, duration_s=600, hw_tx_daemon=bad_tx), 'FAIL')
+
+    def test_m1_alamouti_short_run_and_branch_guard(self):
+        args = field.build_parser().parse_args(['--m1-alamouti', '--duration', '20', '--tx-branch', 'tx0'])
+        plan = field.m1_alamouti_plan(args)
+        self.assertEqual(plan['tx_atten_pair_db'], (70.0, 89.75))
+        self.args = args
+        good_tx = dict(tx_phy_en_on_exit=False, tx_busy=False, packets_tx=18, tx_status_raw='0x00120000')
+        self.assertEqual(self.verdict(rx_fps_avg=14.5, duration_s=20, hw_tx_daemon=good_tx), 'PASS')
+        with self.assertRaises(ValueError):
+            lr.LongRangeHwController(
+                tx_ip='192.168.5.201', rx_ip='192.168.5.200', sample_rate=2500000,
+                freq_hz=920e6, rate_mbps=6, tx_atten_db=70.0, mimo_mode='alamouti',
+                auto_load_bitstream=False, polar_clip_thresh=0x8000,
+            )
+        with self.assertRaises(ValueError):
+            lr.LongRangeHwController(
+                tx_ip='192.168.5.201', rx_ip='192.168.5.200', sample_rate=2500000,
+                freq_hz=920e6, rate_mbps=6, tx_atten_db=70.0, mimo_mode='alamouti',
+                auto_load_bitstream=False, tx_branch='bad',
+            )
+
     def test_invalid_plan_never_starts_hardware(self):
         with mock.patch.object(lr, 'LongRangeVideoEngine') as engine:
             with self.assertRaisesRegex(SystemExit, 'exceeds'):

@@ -1,11 +1,14 @@
 # fpga-platform — reusable Zynq-7000 + AD9361 FPGA base
 
+[PlutoSky operator guide](../PLUTOSKY.md) · [Video and instrument review](docs/long-range-video-review.md) · [FFT profile](docs/sa-fft-slot.md) · [Analyzer measurements](docs/sa-fft-bench-report.md)
+
 Reusable FPGA platform: one base shell per board, a standardized user DSP
 slot, built purely from TCL/RTL sources in this repository. See
 `docs/ofdm-link/fpga-platform-plan.md` for the full plan and phase gates.
 
 | Doc | Contents |
 |---|---|
+| [Synchronized Alamouti TX](docs/alamouti-tx.md) | Standalone dual-channel transmitter RTL, xsim and out-of-context routing results. Board integration pending. |
 | [`docs/block-design.md`](docs/block-design.md) | Datapath, clocks, addresses, Fishball-aligned traps |
 | [`docs/runtime-load.md`](docs/runtime-load.md) | Load bypass onto vendor `v0.38` via FPGA manager |
 | [`docs/test-plan.md`](docs/test-plan.md) | Tiered tests + execution log |

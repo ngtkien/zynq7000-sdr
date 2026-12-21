@@ -1,16 +1,16 @@
 # ofdm-link
 
-Two-PlutoSky RF demos (QPSK file transfer, QPSK live JPEG video, multi-waveform lab) and host-side IEEE 802.11a/g OFDM reference PHY models.
+[Operator guide](../PLUTOSKY.md) · [Examples](EXAMPLES.md) · [Reports](reports/README.md) · [Milestones](milestones.md)
 
-## Hardware truth & active architecture
+Two PlutoSky boards carry files and video using host and FPGA implementations. Choose the path by application. The bench defaults are TX `192.168.5.201` and RX `192.168.5.200`, both R1 CLG400 with vendor v0.38.
 
-| Layer | Active path | Notes |
+| Application | Processing path | Start here |
 |---|---|---|
-| **Boards** | 2× **PlutoSky 7020** (`XC7Z020 clg400`) | Vendor firmware **`v0.38`** on SD; keep QSPI factory |
-| **RF defaults** | `2.45 GHz`, TX atten `10 dB`, RX gain `35 dB` | Bench IPs: TX `ip:192.168.5.201`, RX `ip:192.168.5.200` |
-| **Live RF DSP** | **Host PCs** (GNU Radio 3.10+ over Ethernet/libiio) | Boards act as AD9361 I/Q front-ends |
-| **802.11a/g PHY** | **Host simulation** (`sim/octave/` + `sim/refdec/`) | Reference specification for future PL work |
-| **openwifi path** | **Blocked** (`legacy/`) | Upstream `plutosky_r2` targets `clg484`, not `clg400` |
+| Long-range H.265 video | OLRV transport with FPGA SISO TX and SISO or 1×2 MRC reception | [Mode selection](reports/rf-demos/video-link-sweep.md) |
+| 2×2 transmit diversity | Host Alamouti replay and synchronized dual-channel cable bursts | [Reference and tests](rf-demos/ofdm-mimo/README.md) · [Results](reports/rf-demos/m1-920-dual-path.md) |
+| OFDM file and MJPEG demos | Hybrid FPGA timing and host codec | [Hybrid link](rf-demos/ofdm-ota/README.md) |
+| QPSK files and live JPEG | GNU Radio and libiio | [File demo](rf-demos/qpsk-file-transfer/README.md) · [Video demo](rf-demos/qpsk-live-video/README.md) |
+| PHY verification | Octave reference and independent Python capture decoder | [Simulation](sim/octave/README.md) |
 
 See [`../../docs/ofdm-link/system-specification.md`](../../docs/ofdm-link/system-specification.md) for the full specification and [`reports/hardware-openwifi/clg400-vs-clg484-rootcause.md`](reports/hardware-openwifi/clg400-vs-clg484-rootcause.md) for the hardware mismatch root cause.
 

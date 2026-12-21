@@ -1,5 +1,9 @@
 # Two-Board Hybrid FPGA+Host IEEE 802.11a OFDM OTA Link (`ofdm_phy` v3.2)
 
+[Operator guide](../../../PLUTOSKY.md) · [Host Alamouti tests](../ofdm-mimo/README.md) · [Conducted sweep](../../reports/rf-demos/video-link-sweep.md)
+
+The v3.2 description below documents the original hybrid demo. Check the [current profile versions](../../../fpga-platform/docs/ofdm-phy-slot.md) before configuring hardware. For the 920 MHz SISO baseline use `run_long_range_field.py --m1-bench --plan-only`. For software-only 2×2 tests use `replay_video_channel.py --alamouti` with the arguments in the host guide.
+
 End-to-end real-RF IEEE 802.11a/g burst OFDM link running across two PlutoSky
 7020 boards (`192.168.5.201` TX -> `192.168.5.200` RX via `bench-env.sh`) using the `ofdm_phy` v3.2
 FPGA slot (`@0x43C00000`, `VERSION = 0x00030002`) for hardware STF/LTS packet

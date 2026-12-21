@@ -37,7 +37,7 @@
 
 - Octave regression: `./projects/ofdm-link/ofdm-link sim` (or `cd projects/ofdm-link/sim/octave && flatpak run org.octave.Octave --no-gui --quiet test_loopback.m`) — expect `== 12/12 gates passed ==`
 - Full Octave + Python `refdec` validation: `./projects/ofdm-link/ofdm-link sim all && ./projects/ofdm-link/ofdm-link refdec` (7/7 conducted golden captures)
-- `fpga-platform` RTL simulation (`xsim` / Vivado): `projects/fpga-platform/tests/sim/run-sim.sh` (`dfe_rf`, 8/8) and `projects/fpga-platform/tests/sim/run-sim-ofdm.sh` (`ofdm_phy`, 20/20)
+- `fpga-platform` RTL simulation (`xsim` / Vivado): `projects/fpga-platform/tests/sim/run-sim.sh` (`dfe_rf`, 8/8), `projects/fpga-platform/tests/sim/run-sim-ofdm.sh` (`ofdm_phy`, 20/20), and `projects/fpga-platform/tests/sim/run-sim-sa.sh` (`sa_fft`, TC-SA-01..08)
 - Octave runs via flatpak (user scope): `flatpak run org.octave.Octave`
 
 ## Hardware access
@@ -79,6 +79,58 @@
   the openwifi plutosky_r2 bitstream targets clg484. Read
   `projects/ofdm-link/reports/hardware-openwifi/clg400-vs-clg484-rootcause.md` before any
   openwifi work. The hybrid FIT control experiment is complete and positive.
+- **sa_fft PL spectrum analyzer v1.0 (`0x0001000A`) is live on `.200`** (build
+  2026-12-14, post-route WNS `+0.025 ns`/WHS `+0.041 ns`, all constraints met;
+  slot 3.4k LUT / 19 RAMB36 / 24 DSP; bitstream
+  `output/fpga-platform/plutosky_7020-sa_fft/release/system_top.bit.bin`).
+  `sa_daemon` streams frames on UDP 9902; host `--source pl` via
+  `make sa-pl` (GUI) or `make pl-peek` (terminal ASCII). Default operating point
+  is 61.44 MSPS / DECIM=2^6 -> 0.96 MHz span, 234.375 Hz RBW (DECIM=2^7 ->
+  117.19 Hz, 480 kHz span; the AXI-Lite daemon copy cannot fit the 2.13 ms
+  window at DECIM=2^5); PL max-hold trace `TRACE`/`SAFFHOLD`/`--pl-hold` and
+  the RTL clear are live-validated; host LO-step stitching handles spans above
+  1.05x fs_dec. PL zero-span power trace (`ZSPAN` + `STATUS[3]` frame type,
+  `SAFFZS`, `tools/pl_zerospan.py`) is live: 10 ms/100 ms pulse -> width
+  10.67 ms, period 100.00 ms, duty 10.8% at deem=8, PL rise/fall trigger
+  (`TRIG_CFG`/`TRIG_TS`, `SAFFTRIG`, `--trig-level-db`) live-validated; 7/7
+  RTL gates (`TC-SA-01..07`). The sparse noise floor without a signal is the 1/N integer FFT
+  quantization floor (~-90 dBFS; -86 dBFS with Hann normalization), not missing data.
+  dBFS calibration: the DDC scales the 12-bit ADC stream (full scale +-2048)
+  x16 and the daemon adds the Hann +4.26 dB window normalization, so PL bins
+  match the libiio PSD scale (CW: PL -10.28 vs libiio -9.85 dBFS; 16.6 MHz
+  OFDM channel power PL -46.42 vs libiio -45.54 dBm); PL ACPR is floor-limited
+  (-18.4 vs -34.7 dBc) — use the libiio path for ACPR/DANL.
+  `sa_fft8k` profile (VERSION `0x0001000B`, 8192-pt FFT, `LOG2_N=13`) is built
+  and live-validated (calibrated build, post-route WNS `+0.166 ns`/WHS
+  `+0.014 ns`): daemon auto-detects N from `FFT_CFG[7:4]`; at DECIM=2^6 8192
+  bins give 117.19 Hz RBW over 0.96 MHz (CW 1000.300234 MHz -10.72 dBFS,
+  two-tone 50.039 kHz = 427 bins), at DECIM=2^7 58.59 Hz over 480 kHz (CW
+  1000.100312 MHz). 8/8 RTL gates (`TC-SA-01..08`). 16384-pt does not fit the
+  128 KiB AXI window; the board was restored to `sa_fft` (0x0001000A).
+  Docs: `projects/fpga-platform/docs/sa-fft-slot.md` and the bench
+  characterization report `docs/sa-fft-bench-report.md` (limits 70 MHz-6 GHz,
+  29 Hz RBW, -80 dBFS PL floor, modulation/OFDM results, ACPR caveat).
+- **Long-range UAV review (2026-12-14):** `user_slot_dfe_rf` v2.1 RTL sim 8/8 re-verified;
+  `.200`/`.201` currently run `ofdm_rx_mimo` `0x00050103` / `ofdm_trx_siso` `0x00050002`
+  (long-range bench profiles; sa_fft needs a reload if returning to SA work). Conducted
+  SISO sweep (30 dB pad + TX atten, 2.495 GHz, RX gain 55, Polar CFR ON): reliable
+  equivalent path loss 96 dB (5 MSPS QPSK 1/2, 3 Mbps), 100 dB (2.5 MSPS QPSK 1/2,
+  1.5 Mbps), **103 dB (2.5 MSPS BPSK 1/2, 0.75 Mbps)**; 100 dB BPSK run 679/679 FCS-OK +
+  110 decoded 720p frames (13.6 fps). 1x2 MRC +2.2..3.0 dB anchors; link budget 14.6 km
+  @10 dB fade margin with 14 dBi antennas + 1x2 MRC. Phase 1 >1 km OTA test plan
+  (Vietnam QCVN 54:2020/BTTTT 2.4 GHz limits — EIRP <=23 dBm/200 mW, PSD <=10 dBm/MHz,
+  continuous non-adaptive EIRP <10 dBm; 2.495 GHz out-of-ISM; site/Fresnel geometry,
+  alignment, logging, pass/fail, bench-to-field checklist) and one-command field runner
+  (TX+RX+logs+plots, clean stop): `projects/ofdm-link/reports/rf-demos/long-range-ota-test-plan.md`,
+  `rf-demos/ofdm-ota/run_long_range_field.py`, `scripts/run-long-range-field.sh`; sensitivity
+  grid CSV in `results/long-range-modulation-review-2026-12-14/long-range-sensitivity-table.csv`;
+  10-minute 100 dB BPSK soak PASS (`8,820` frames / 14.55 fps, `41,727/41,728` FCS-OK,
+  0 dropped blocks; `results/.../soak-bpsk-100db-10min/`). Report:
+  `projects/ofdm-link/reports/rf-demos/long-range-modulation-review.md` (§3.3 compares AD9361
+  vs commercial Wi-Fi 6 MediaTek/Realtek/Qualcomm: band-limited 2.4/5/6 GHz, module
+  sensitivity, NF/theoretical-floor and power-calibration caveat), calculator
+  `rf-demos/ofdm-ota/long_range_link_budget.py`, results
+  `results/long-range-modulation-review-2026-12-14/`.
 - Active RF application paths:
   - GNU Radio QPSK file transfer (`projects/ofdm-link/rf-demos/qpsk-file-transfer/`,
     `projects/ofdm-link/reports/rf-demos/file-transfer-qpsk.md`) and 360p live video

@@ -110,6 +110,18 @@ class TestMimoWaveformsAndRefDecode(unittest.TestCase):
         self.assertEqual(mrc['rate'], 24)
         self.assertEqual(mrc['psdu'][:-4], payload)
 
+    def test_video_packet_phase_tracking(self):
+        payload = bytes((i * 17 + 9) & 255 for i in range(1148))
+        tx0, tx1, *_ = mh.build_tx_2x2_alamouti(payload, rate=6)
+        for offset in (-276, 190, 276):
+            rot = np.exp(2j * np.pi * offset * np.arange(len(tx0)) / 2_500_000)
+            # Direct cables with residual gain/phase mismatch and small leakage.
+            r0 = (tx0 + .02j * tx1) * rot
+            r1 = (.75j * tx1 + .01 * tx0) * rot
+            res = mh.decode_2x2_alamouti(r0, r1, 192, track_phase=True)
+            self.assertTrue(res and res['service_ok'] and res['fcs_ok'])
+            self.assertEqual(res['payload'], payload)
+
     def test_2x2_alamouti_preamble_and_multipath_decode(self):
         phy = mh._get_phy()
         h00 = np.array([1.0, 0, 0, 0.65 * np.exp(1j * 0.4)], dtype=np.complex64)

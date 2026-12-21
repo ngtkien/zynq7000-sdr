@@ -79,6 +79,12 @@ def utc_now() -> str:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description='Phase 1 >1 km long-range OFDM field test runner (TX + RX + logging + plots)')
+    p.add_argument('--m1-bench', action='store_true',
+                   help='Fixed 600 s conducted profile at 920 MHz with a 30 dB pad')
+    p.add_argument('--m1-alamouti', action='store_true',
+                   help='Conducted 2x2 Alamouti preset at 920 MHz (TX1 30 dB pad + TX2 20 dB pad)')
+    p.add_argument('--confirm-30db-pad', action='store_true',
+                   help='Confirm TX1 is physically connected to RX1 through the bench pad')
     p.add_argument('--role', choices=['both', 'rx', 'tx'], default='both')
     p.add_argument('--tx-ip', '--tx-uri', dest='tx_ip', default=lr.link.DEFAULT_TX_IP)
     p.add_argument('--rx-ip', '--rx-uri', dest='rx_ip', default=lr.link.DEFAULT_RX_IP)
@@ -121,7 +127,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--width', type=int, default=1280)
     p.add_argument('--height', type=int, default=720)
     p.add_argument('--fps', type=float, default=15.0)
-    p.add_argument('--mimo-mode', choices=['mrc', 'siso'], default='mrc')
+    p.add_argument('--mimo-mode', choices=['mrc', 'siso', 'alamouti'], default='mrc')
+    p.add_argument('--tx-branch', choices=['both', 'tx0', 'tx1'], default='both',
+                   help='Active TX branch(es) in alamouti mode (both, tx0, tx1)')
     p.add_argument('--tx-atten', type=float, default=None,
                    help='TX attenuation (dB); default auto from EIRP limit')
     p.add_argument('--rx-gain', type=float, default=None,
@@ -139,8 +147,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--rx-tcp-port', type=int, default=9901)
     p.add_argument('--record-mp4', action='store_true', help='Save remuxed last-video.mp4 on RX')
     p.add_argument('--no-auto-load', action='store_true')
-    p.add_argument('--duration', type=float, default=120.0,
-                   help='Run duration in seconds (0 = until Ctrl+C)')
+    p.add_argument('--duration', type=float, default=None,
+                   help='Run duration in seconds (default 120, or 600 for M1 presets; 0 = until Ctrl+C)')
     p.add_argument('--log-interval', type=float, default=1.0)
     p.add_argument('--out-dir', default='')
     p.add_argument('--quiet', action='store_true')
@@ -156,6 +164,68 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--min-lts-locked', type=int, default=1,
                    help='Pass criterion: minimum observed lts_locked samples (0 disables)')
     return p
+
+
+def _apply_m1_common(args, *, site: str, mimo_mode: str):
+    if args.role != 'both' or args.board_ip:
+        raise SystemExit('The M1 bench preset requires both boards')
+    # These are programmed settings, not a free-space link budget.
+    args.site = site
+    args.distance_m = None
+    args.freq, args.sample_rate, args.rate = 920e6, 2_500_000, 6
+    args.mimo_mode, args.gain_mode = mimo_mode, 'manual'
+    args.codec, args.bitrate_kbps = 'h265', 275
+    args.width, args.height, args.fps = 1280, 720, 15
+    args.k_chunks, args.m_parity = 6, 3
+    args.min_fps, args.max_outage_s, args.max_dropped_blocks = 14, 0.5, 0
+    args.rx_gain = 55.0
+
+
+def m1_plan(args):
+    _apply_m1_common(args, site='m1-920-conducted', mimo_mode='siso')
+    args.duration = 600
+    if args.tx_atten is None:
+        args.tx_atten = 70.0
+    elif not 70 <= args.tx_atten <= 89.75:
+        raise SystemExit('M1 TX attenuation must be between 70 and 89.75 dB')
+    return dict(path='conducted', pad_db=30, tx_atten_db=args.tx_atten,
+                rx_gain_db=args.rx_gain, mode_label='2.5 MSPS BPSK 1/2')
+
+
+def m1_alamouti_plan(args):
+    _apply_m1_common(args, site='m1-920-alamouti', mimo_mode='alamouti')
+    args.no_auto_load = True
+    if args.duration is None:
+        args.duration = 600.0
+    elif args.duration <= 0 or not math.isfinite(args.duration):
+        raise SystemExit('M1 Alamouti duration must be > 0')
+    if args.tx_atten is not None and abs(args.tx_atten - 70.0) > 1e-6:
+        raise SystemExit('M1 Alamouti fixes nominal TX1 attenuation at 70 dB (TX2 at 81 dB)')
+    args.tx_atten = 70.0
+    atten_pair = {'both': (70.0, 81.0), 'tx0': (70.0, 89.75), 'tx1': (89.75, 81.0)}[args.tx_branch]
+    return dict(path='conducted-2x2', pad_db=(30, 20), tx_atten_db=args.tx_atten,
+                tx_atten_pair_db=atten_pair, tx_branch=args.tx_branch,
+                rx_gain_db=args.rx_gain, mode_label='2.5 MSPS Alamouti BPSK 1/2')
+
+
+def check_m1_ready(args):
+    import m1_bench
+    if not args.confirm_30db_pad:
+        raise SystemExit('Confirm the physical 30 dB pad with --confirm-30db-pad before M1')
+    issues = m1_bench.check_boards(args.tx_ip, args.rx_ip, lr.link._project_known_hosts())
+    if issues:
+        raise SystemExit('M1 network preflight failed. ' + '. '.join(issues))
+    # The boot supervisor would otherwise respawn the clip daemon mid-test.
+    tx = lr.link.BoardCSR(args.tx_ip)
+    try:
+        status = tx._run_ssh(
+            'pid=$(cat /var/run/tx920-autostart.pid 2>/dev/null); '
+            'if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo active; '
+            'else echo idle; fi')
+        if status != 'idle':
+            raise SystemExit('Check and stop the TX autostart supervisor before M1')
+    finally:
+        tx.close()
 
 
 def plan_link(args) -> dict:
@@ -335,14 +405,23 @@ def collect_sample(eng, args, plan, prev_fcs):
 
 def evaluate(metrics, samples, args, plan):
     reasons = list(metrics.get('cleanup_errors', []))
+    tx_status_raw = None
     if args.role in ('tx', 'both'):
         tx = metrics.get('hw_tx_daemon') or {}
+        tx_status_raw = tx.get('tx_status_raw')
         if tx.get('tx_phy_en_on_exit') is not False or tx.get('tx_busy') is not False:
             reasons.append('TX shutdown unconfirmed')
         if metrics.get('tx_send_errors') or tx.get('tx_errors') or tx.get('udp_rx_dropped'):
             reasons.append('TX packet errors or drops')
         if not metrics.get('tx_packets') or not tx.get('packets_tx'):
             reasons.append('no confirmed TX packets')
+        if args.mimo_mode == 'alamouti':
+            try:
+                tx_st_val = int(str(tx_status_raw), 0) if tx_status_raw is not None else -1
+            except ValueError:
+                tx_st_val = -1
+            if tx_st_val < 0 or (tx_st_val & 0xC):
+                reasons.append(f'dual TX underrun or rejected write ({tx_status_raw})')
     if args.role == 'tx':
         return {'verdict': 'FAIL' if reasons else 'TX_ONLY', 'reasons': reasons, 'metrics': {}}
     hw = metrics.get('hw_live', {}) or {}
@@ -362,11 +441,15 @@ def evaluate(metrics, samples, args, plan):
     lts_locked_samples = sum(1 for s in samples if s.get('lts_locked'))
     if not metrics.get('hw_rx_daemon'):
         reasons.append('RX shutdown unconfirmed')
+    if (args.m1_bench or (args.m1_alamouti and args.duration >= 600)) and not metrics.get('duration_s', 0) >= 600:
+        reasons.append('M1 ended before ten minutes')
     run_error = bool(reasons)
     for key in ('max_rx_gap_s', 'max_frame_gap_s'):
         gap = metrics.get(key)
         if gap is None:
             reasons.append(f'missing {key}')
+        elif (args.m1_bench or args.m1_alamouti) and key == 'max_frame_gap_s' and gap >= args.max_outage_s:
+            reasons.append('M1 frame gap reached 500 ms')
         elif gap > args.max_outage_s:
             reasons.append(f'{key} {gap:.3f} > {args.max_outage_s:.3f}')
     if fec.get('blocks_crc_err'):
@@ -405,6 +488,7 @@ def evaluate(metrics, samples, args, plan):
             'max_frame_gap_s': metrics.get('max_frame_gap_s'),
             'mrc_gain_db': mrc, 'cfo_hz': cfo,
             'sfo_ppm_est': sfo, 'lts_locked_samples': lts_locked_samples,
+            'tx_status_raw': tx_status_raw,
         },
     }
 
@@ -534,12 +618,29 @@ def main(argv=None):
             args.tx_ip = args.board_ip
         else:
             raise SystemExit('error: use --tx-ip and --rx-ip when --role=both')
+    if args.m1_bench and args.m1_alamouti:
+        raise SystemExit('Specify at most one of --m1-bench and --m1-alamouti')
     if args.bitrate_kbps == 0:
         args.bitrate_kbps = lr.auto_bitrate_kbps(args.rate, args.sample_rate, 350)
     if args.bitrate_kbps < 0 or args.max_outage_s <= 0 or not math.isfinite(args.max_outage_s):
         raise SystemExit('Invalid bitrate or outage threshold')
-    plan = plan_link(args)
-
+    if not args.m1_bench and not args.m1_alamouti and args.duration is None:
+        args.duration = 120.0
+    if args.m1_bench:
+        plan = m1_plan(args)
+    elif args.m1_alamouti:
+        plan = m1_alamouti_plan(args)
+    else:
+        plan = plan_link(args)
+    if args.m1_bench and (args.plan_only or not args.quiet):
+        print('[M1] TX1 through 30 dB pad to RX1, 920 MHz, 2.5 MSPS BPSK 1/2, SISO, '
+              f'TX attenuation {args.tx_atten:g} dB, RX gain 55 dB, H.265 720p15 at 275 kbps for 600 s')
+    if args.m1_alamouti and (args.plan_only or not args.quiet):
+        print('[M1-ALAMOUTI] TX1 (30 dB pad)->RX1 and TX2 (20 dB pad)->RX2, 920 MHz, 2.5 MSPS Alamouti BPSK 1/2, '
+              f'branch={args.tx_branch} atten={plan["tx_atten_pair_db"]} dB, RX gain 55 dB, '
+              f'H.265 720p15 at 275 kbps for {args.duration:g} s')
+    if (args.m1_bench or args.m1_alamouti) and args.plan_only:
+        return 0
     if args.plan_only:
         print(f'[plan] site={args.site} role={args.role} distance={args.distance_m:.0f} m '
               f'freq={args.freq/1e6:.3f} MHz fs={args.sample_rate/1e6:.2f} MSPS '
@@ -559,10 +660,12 @@ def main(argv=None):
         return 0
 
     if args.role != 'rx':
-        if not plan['within_cap']:
+        if not (args.m1_bench or args.m1_alamouti) and not plan['within_cap']:
             raise SystemExit('TX exceeds the planned EIRP cap. Check the plan with --plan-only.')
         if not Path(args.video).is_file():
             raise SystemExit('Missing video input. Specify a readable file with --video.')
+    if args.m1_bench or args.m1_alamouti:
+        check_m1_ready(args)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%SZ')
     outdir = Path(args.out_dir) if args.out_dir else (DEFAULT_OUT_ROOT / f'{stamp}-{args.site}')
     outdir.mkdir(parents=True, exist_ok=True)
@@ -572,7 +675,7 @@ def main(argv=None):
     plot_path = outdir / 'field-plot.png'
     frame_path = outdir / 'last-frame.png'
 
-    if not args.quiet:
+    if not args.quiet and not (args.m1_bench or args.m1_alamouti):
         print(f'[field] site={args.site} role={args.role} distance={args.distance_m:.0f} m '
               f'freq={args.freq/1e6:.3f} MHz fs={args.sample_rate/1e6:.2f} MSPS '
               f'rate={args.rate} mimo={args.mimo_mode}')
@@ -618,6 +721,7 @@ def main(argv=None):
         out_mp4=str(outdir / 'last-video.mp4') if args.record_mp4 else '',
         tx_preview=False,
         capture_iq=False,
+        tx_branch=args.tx_branch,
     )
 
     def on_signal(_sig, _frame):

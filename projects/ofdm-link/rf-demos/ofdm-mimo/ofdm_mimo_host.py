@@ -222,25 +222,23 @@ def build_tx_2x2_alamouti(
     tx0_sig = np.concatenate([_ifft_cp(f_sig), _ifft_cp(-np.conj(f_sig))])
     tx1_sig = np.concatenate([_ifft_cp(f_sig), _ifft_cp(np.conj(f_sig))])
 
-    # Alamouti DATA pairs: [F0, -conj(F1); F1, conj(F0)]
-    npairs = n_data_syms_tx // 2
-    tx0_chunks = [stf_tx0, ltf_tx0, tx0_sig]
-    tx1_chunks = [stf_tx1, ltf_tx1, tx1_sig]
-    for m in range(npairs):
-        sa = 2 * m
-        sb = 2 * m + 1
-        pol_a = phy.POLARITY[(sa + 1) % 127]
-        pol_b = phy.POLARITY[(sb + 1) % 127]
-        f0 = np.zeros(64, dtype=np.complex64)
-        f1 = np.zeros(64, dtype=np.complex64)
-        f0[phy.DATA_BINS] = data_syms[sa]
-        f0[phy.PILOT_BINS] = phy.PILOT_BASE * pol_a
-        f1[phy.DATA_BINS] = data_syms[sb]
-        f1[phy.PILOT_BINS] = phy.PILOT_BASE * pol_b
-        tx0_chunks.append(_ifft_cp(f0))
-        tx0_chunks.append(_ifft_cp(-np.conj(f1)))
-        tx1_chunks.append(_ifft_cp(f1))
-        tx1_chunks.append(_ifft_cp(np.conj(f0)))
+    # Batch all symbol pairs. TX0 sends [A, -B*], TX1 sends [B, A*].
+    freq = np.zeros((n_data_syms_tx, 64), dtype=np.complex64)
+    freq[:, phy.DATA_BINS] = data_syms
+    pilots = np.asarray(phy.POLARITY)[(np.arange(n_data_syms_tx) + 1) % 127]
+    freq[:, phy.PILOT_BINS] = pilots[:, None] * phy.PILOT_BASE
+    left = freq.copy()
+    right = np.empty_like(freq)
+    left[1::2] = -freq[1::2].conj()
+    right[::2] = freq[1::2]
+    right[1::2] = freq[::2].conj()
+
+    def symbols(bins):
+        td = np.fft.ifft(bins, axis=1).astype(np.complex64)
+        return np.concatenate((td[:, -16:], td), axis=1).ravel()
+
+    tx0_chunks = [stf_tx0, ltf_tx0, tx0_sig, symbols(left)]
+    tx1_chunks = [stf_tx1, ltf_tx1, tx1_sig, symbols(right)]
 
     scale = (1.0 / math.sqrt(2.0)) if tx_power_norm else 1.0
     tx0 = (scale * np.concatenate(tx0_chunks)).astype(np.complex64)
@@ -308,7 +306,8 @@ def decode_1x2_mrc(rx0: np.ndarray, rx1: np.ndarray, pre_ltf_samples: int = 160)
     return res
 
 
-def decode_2x2_alamouti(rx0: np.ndarray, rx1: np.ndarray, pre_ltf_samples: int = 160) -> dict:
+def decode_2x2_alamouti(rx0: np.ndarray, rx1: np.ndarray, pre_ltf_samples: int = 160,
+                        *, track_phase: bool = False) -> dict:
     """Offline host reference 2x2 Alamouti STBC decoder reusing the C99 soft Viterbi/FCS engine."""
     phy = _get_phy()
     n = min(len(rx0), len(rx1))
@@ -317,9 +316,6 @@ def decode_2x2_alamouti(rx0: np.ndarray, rx1: np.ndarray, pre_ltf_samples: int =
     if n < pre_ltf_samples + 144 + 160:
         return None
     # Orthogonal LTF T1 at [p0:p0+64], T2 at [p0+80:p0+144] (lag 80 due to 16-smp gi1)
-    corr0 = np.vdot(r0[pre_ltf_samples:pre_ltf_samples + 64], r0[pre_ltf_samples + 80:pre_ltf_samples + 144])
-    corr1 = np.vdot(r1[pre_ltf_samples:pre_ltf_samples + 64], r1[pre_ltf_samples + 80:pre_ltf_samples + 144])
-    _ = corr0, corr1
     t1_0 = np.fft.fft(r0[pre_ltf_samples:pre_ltf_samples + 64])[phy.SUB_BINS]
     t2_0 = np.fft.fft(r0[pre_ltf_samples + 80:pre_ltf_samples + 144])[phy.SUB_BINS]
     t1_1 = np.fft.fft(r1[pre_ltf_samples:pre_ltf_samples + 64])[phy.SUB_BINS]
@@ -331,37 +327,40 @@ def decode_2x2_alamouti(rx0: np.ndarray, rx1: np.ndarray, pre_ltf_samples: int =
     h11 = 0.5 * (t1_1 - t2_1) * phy.LTS_REF_ARR
     denom = np.maximum(np.abs(h00) ** 2 + np.abs(h01) ** 2 + np.abs(h10) ** 2 + np.abs(h11) ** 2, 1e-12)
 
-    out_chunks = [np.zeros(128, dtype=np.complex64), phy.LTF_160.astype(np.complex64)]
-    # Alamouti L-SIG pair at pre_ltf_samples + 144 .. + 304
+    # The first pair carries L-SIG twice. Remaining pairs carry independent data.
     pos = pre_ltf_samples + 144
-    y0a = np.fft.fft(r0[pos + 16:pos + 80])[phy.SUB_BINS]
-    y0b = np.fft.fft(r0[pos + 96:pos + 160])[phy.SUB_BINS]
-    y1a = np.fft.fft(r1[pos + 16:pos + 80])[phy.SUB_BINS]
-    y1b = np.fft.fft(r1[pos + 96:pos + 160])[phy.SUB_BINS]
-    x0_sig = (np.conj(h00) * y0a + h01 * np.conj(y0b) + np.conj(h10) * y1a + h11 * np.conj(y1b)) / denom
-    x1_sig = (np.conj(h01) * y0a - h00 * np.conj(y0b) + np.conj(h11) * y1a - h10 * np.conj(y1b)) / denom
-    x_sig = 0.5 * (x0_sig + x1_sig)
-    f_sig = np.zeros(64, dtype=np.complex64)
-    f_sig[phy.SUB_BINS] = x_sig
-    td_sig = np.fft.ifft(f_sig, 64).astype(np.complex64)
-    out_chunks.append(np.concatenate([td_sig[48:64], td_sig]))
-    pos += 160
+    count = (n - pos) // 160
 
-    while pos + 160 <= n:
-        y0a = np.fft.fft(r0[pos + 16:pos + 80])[phy.SUB_BINS]
-        y0b = np.fft.fft(r0[pos + 96:pos + 160])[phy.SUB_BINS]
-        y1a = np.fft.fft(r1[pos + 16:pos + 80])[phy.SUB_BINS]
-        y1b = np.fft.fft(r1[pos + 96:pos + 160])[phy.SUB_BINS]
-        x0 = (np.conj(h00) * y0a + h01 * np.conj(y0b) + np.conj(h10) * y1a + h11 * np.conj(y1b)) / denom
-        x1 = (np.conj(h01) * y0a - h00 * np.conj(y0b) + np.conj(h11) * y1a - h10 * np.conj(y1b)) / denom
-        for xh in (x0, x1):
-            ff = np.zeros(64, dtype=np.complex64)
-            ff[phy.SUB_BINS] = xh
-            td = np.fft.ifft(ff, 64).astype(np.complex64)
-            out_chunks.append(np.concatenate([td[48:64], td]))
-        pos += 160
+    def unpack(channel):
+        pairs = channel[pos:pos + 160 * count].reshape(count, 2, 80)
+        return np.fft.fft(pairs[:, :, 16:], axis=2)[:, :, phy.SUB_BINS]
 
-    combined = np.concatenate(out_chunks)
+    y0, y1 = unpack(r0), unpack(r1)
+    if track_phase:
+        # Track common phase before conjugating the second symbol of each pair.
+        # A post-combiner correction cannot undo opposite rotations in A and B.
+        pilot_idx = np.flatnonzero(np.isin(phy.SUB_BINS, phy.PILOT_BINS))
+        pa = np.asarray(phy.POLARITY)[np.maximum(0, 2 * np.arange(count) - 1) % 127]
+        pb = np.asarray(phy.POLARITY)[(2 * np.arange(count)) % 127]
+        p0 = np.column_stack((pa, -pb))[:, :, None] * phy.PILOT_BASE
+        p1 = np.column_stack((pb, pa))[:, :, None] * phy.PILOT_BASE
+        pred0 = h00[pilot_idx] * p0 + h01[pilot_idx] * p1
+        pred1 = h10[pilot_idx] * p0 + h11[pilot_idx] * p1
+        corr = (pred0.conj() * y0[:, :, pilot_idx] + pred1.conj() * y1[:, :, pilot_idx]).sum(axis=2)
+        rot = np.exp(-1j * np.angle(corr))[:, :, None]
+        y0 *= rot
+        y1 *= rot
+    a, b = y0[:, 0], y0[:, 1].conj()
+    c, d = y1[:, 0], y1[:, 1].conj()
+    x0 = (h00.conj() * a + h01 * b + h10.conj() * c + h11 * d) / denom
+    x1 = (h01.conj() * a - h00 * b + h11.conj() * c - h10 * d) / denom
+    bins = np.zeros((2 * count - 1, 64), dtype=np.complex64)
+    bins[0, phy.SUB_BINS] = (x0[0] + x1[0]) * .5
+    bins[1::2, phy.SUB_BINS] = x0[1:]
+    bins[2::2, phy.SUB_BINS] = x1[1:]
+    td = np.fft.ifft(bins, axis=1).astype(np.complex64)
+    symbols = np.concatenate((td[:, -16:], td), axis=1).ravel()
+    combined = np.concatenate((np.zeros(128, dtype=np.complex64), phy.LTF_160, symbols))
     return phy.decode_gated_frame(combined * 512.0, pre_ltf_samples=160, cfo_comp_done=True)
 
 

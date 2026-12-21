@@ -7,19 +7,19 @@ Register map compatibility is required (see `block-design.md`).
 ## Prerequisites
 
 ```bash
-# Build + package (once)
+# Run from the repository root after the one-time ADI library build.
 projects/fpga-platform/scripts/build.sh plutosky_7020 bypass
-# bit.bin only (BOOT.BIN optional):
-python3 - <<'PY'  # or scripts/package-boot.sh …
-# … see package-boot.sh bit→bit.bin step
-PY
-# Artifact expected:
-#   output/fpga-platform/plutosky_7020-bypass/release/system_top.bit.bin
+test -s output/fpga-platform/plutosky_7020-bypass/release/system_top.bit.bin
 ```
 
-`scripts/package-boot.sh` writes `system_top.bit.bin` (byte-swapped payload for
-Zynq FPGA manager). Reboot wipes `/lib/firmware` on the RAM rootfs — recopy
-after every reboot.
+A full [build](../README.md) calls `bit_to_bitbin.py` to create the FPGA
+manager payload and board metadata. Project-only and synthesis-only runs
+stop before this step. The separate `package-boot.sh` workflow also builds
+an SD boot image. Runtime loading needs only the matching release files.
+
+Before loading, follow the [board identification checks](../../PLUTOSKY.md#4-connect-and-identify-the-boards)
+and stop any running TX supervisor, DMA client or analyzer daemon.
+Reboot wipes the RAM firmware directory. Recopy the payload after a restart.
 
 ## One-shot load
 
@@ -70,6 +70,20 @@ Validated on vendor kernel 5.15 (2026-12-01):
    `writing <firmware>` appears after the fresh marker.
 5. Rebind `dma-axi-dmac` (`7c400000.dma`, `7c420000.dma`) → `ad9361` (`spi0.0`) → `cf_axi_dds` + `cf_axi_adc` (retrying on `EAGAIN`), and verify `cf-ad9361-lpc` appears under `/sys/bus/iio/devices/` before starting `iiod`.
 6. Restart `iiod` detached (`start-stop-daemon` / `>/dev/null 2>&1 </dev/null`).
+   When `/dev/iio_ffs` is a mounted FunctionFS (vendor Pluto firmware), restart
+   it exactly like `/etc/init.d/S23udc` (`-D -n $ENDPOINTS -F /dev/iio_ffs`),
+   wait for `/dev/iio_ffs/ep1`, then write the UDC name (`ci_hdrc.0`) back to
+   `/sys/kernel/config/usb_gadget/composite_gadget/UDC`.
+
+**Trap (USB link):** killing a FunctionFS-backed `iiod` makes the kernel unbind
+the whole configfs gadget, so the USB NCM network (`192.168.2xx.1`) and
+`ttyACM0` disappear until step 6 rebinds it. A restart without `-F` leaves the
+board unreachable over USB until a power-cycle. `sdr-node-ctl load-fpga`
+ignores `SIGHUP` so the loader can continue while USB is disconnected. The
+2026-12-18 `ofdm_rx_mimo` reload on RX `192.168.200.1` completed through the
+USB SSH connection; VERSION was `0x00050103`, `iiod` retained its FunctionFS
+arguments, and `ci_hdrc.0` was bound afterward. Reconnect SSH if the client
+session expires during re-enumeration.
 
 **Trap:** Unbinding DMA **before** ADC while the IIO dmaengine buffer is
 still held oopses the kernel (`dma_release_channel` in

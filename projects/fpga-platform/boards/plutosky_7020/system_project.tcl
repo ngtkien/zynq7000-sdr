@@ -37,7 +37,7 @@ adi_project_files plutosky_7020 $_fpga_proj_files
 # OOC blackbox constraints (user_slot_0 CDC, axi_ad9361 false_path, and
 # adi_fir_filter_constr.xdc) emit pre-link Vivado 12-180 / Project 1-498
 # warnings during synth_1; keep them for implementation and post-synth open_run.
-foreach _xdc_pat {*system_constr_impl.xdc *adi_fir_filter_constr.xdc *user_slot_cdc.xdc *ofdm_phy_cdc.xdc *ofdm_trx_siso_cdc.xdc *ofdm_mimo_cdc.xdc} {
+foreach _xdc_pat {*system_constr_impl.xdc *adi_fir_filter_constr.xdc *user_slot_cdc.xdc *ofdm_phy_cdc.xdc *ofdm_trx_siso_cdc.xdc *ofdm_mimo_cdc.xdc *ofdm_tx_mimo_cdc.xdc} {
   set _xdc_f [get_files -quiet $_xdc_pat]
   if {$_xdc_f ne ""} {
     set_property USED_IN_SYNTHESIS false $_xdc_f
